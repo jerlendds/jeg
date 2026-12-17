@@ -1,0 +1,83 @@
+diff --git a/crates/zed/resources/zed.desktop.in b/crates/zed/resources/zed.desktop.in
+index eaace153dd00d97894cf6d6458133ab845605c54..de2d72d9d5fe0f14b7751444e6a12d99034db0ac 100644
+--- a/crates/zed/resources/zed.desktop.in
++++ b/crates/zed/resources/zed.desktop.in
+@@ -9,7 +9,7 @@ StartupNotify=$DO_STARTUP_NOTIFY
+ Exec=$APP_CLI $APP_ARGS
+ Icon=$APP_ICON
+ Categories=Utility;TextEditor;Development;IDE;
+-Keywords=zed;
++Keywords=jeg;zed;
+ # To add Zed to "Open Folder With..." context menu, add `inode/directory` to the MimeType field (semicolon separated)
+ # Arch linux users have reported this setting Zed as default file browser. See https://github.com/zed-industries/zed/pull/39076 and related issues.
+ # If this happens to you, an unconfirmed fix may be to install Arch's `gnome-defaults-list` package.
+diff --git a/script/bundle-linux b/script/bundle-linux
+index 25dc889685b137eb42db81bad4861b67422e55e7..055a00e46d622e9f59c2176c88ea1100535cc7a2 100755
+--- a/script/bundle-linux
++++ b/script/bundle-linux
+@@ -183,13 +183,13 @@ fi
+ # into a temp directory.
+ temp_dir=$(mktemp -d)
+ trap 'rm -rf "$temp_dir"' EXIT
+-zed_dir="${temp_dir}/zed$suffix.app"
++zed_dir="${temp_dir}/jeg$suffix.app"
+ 
+ # Cargo may reuse its outputs on the next invocation. Strip packaging copies
+ # so reruns still upload full ELFs and extract complete debug companions.
+ mkdir -p "${zed_dir}/bin" "${zed_dir}/libexec"
+ llvm-objcopy --strip-unneeded "${target_dir}/${target_triple}/release/zed" "${zed_dir}/libexec/zed-editor"
+-llvm-objcopy --strip-debug --discard-all "${target_dir}/${target_triple}/release/cli" "${zed_dir}/bin/zed"
++llvm-objcopy --strip-debug --discard-all "${target_dir}/${target_triple}/release/cli" "${zed_dir}/bin/jeg"
+ llvm-objcopy --strip-debug --discard-all "${target_dir}/${remote_server_triple}/release/remote-server" "${temp_dir}/remote_server"
+ 
+ # Libs
+@@ -212,26 +212,26 @@ cp $(find_libs) "${zed_dir}/lib"
+ 
+ # Icons
+ mkdir -p "${zed_dir}/share/icons/hicolor/512x512/apps"
+-cp "crates/zed/resources/app-icon$suffix.png" "${zed_dir}/share/icons/hicolor/512x512/apps/zed.png"
++cp "crates/zed/resources/app-icon$suffix.png" "${zed_dir}/share/icons/hicolor/512x512/apps/jeg.png"
+ mkdir -p "${zed_dir}/share/icons/hicolor/1024x1024/apps"
+-cp "crates/zed/resources/app-icon$suffix@2x.png" "${zed_dir}/share/icons/hicolor/1024x1024/apps/zed.png"
++cp "crates/zed/resources/app-icon$suffix@2x.png" "${zed_dir}/share/icons/hicolor/1024x1024/apps/jeg.png"
+ 
+ # .desktop
+ export DO_STARTUP_NOTIFY="true"
+-export APP_CLI="zed"
+-export APP_ICON="zed"
++export APP_CLI="jeg"
++export APP_ICON="jeg"
+ export APP_ARGS="%U"
+ if [[ "$channel" == "preview" ]]; then
+-  export APP_NAME="Zed Preview"
++  export APP_NAME="Jeg Preview"
+   APP_ID="dev.zed.Zed-Preview"
+ elif [[ "$channel" == "nightly" ]]; then
+-  export APP_NAME="Zed Nightly"
++  export APP_NAME="Jeg Nightly"
+   APP_ID="dev.zed.Zed-Nightly"
+ elif [[ "$channel" == "dev" ]]; then
+-  export APP_NAME="Zed Devel"
++  export APP_NAME="Jeg Devel"
+   APP_ID="dev.zed.Zed-Dev"
+ else
+-  export APP_NAME="Zed"
++  export APP_NAME="Jeg"
+   APP_ID="dev.zed.Zed"
+ fi
+ 
+@@ -244,11 +244,11 @@ cp "assets/licenses.md" "${zed_dir}/licenses.md"
+ 
+ # Create archive out of everything that's in the temp directory
+ arch=$(uname -m)
+-archive="zed-linux-${arch}.tar.gz"
++archive="jeg-linux-${arch}.tar.gz"
+ 
+ rm -rf "${archive}"
+-remove_match="zed(-[a-zA-Z0-9]+)?-linux-$(uname -m)\.tar\.gz"
++remove_match="jeg(-[a-zA-Z0-9]+)?-linux-$(uname -m)\.tar\.gz"
+ ls "${target_dir}/release" | grep -E ${remove_match} | xargs -d "\n" -I {} rm -f "${target_dir}/release/{}" || true
+-tar -czvf "${target_dir}/release/$archive" -C ${temp_dir} "zed$suffix.app"
++tar -czvf "${target_dir}/release/$archive" -C ${temp_dir} "jeg$suffix.app"
+ 
+ gzip -f --stdout --best "${temp_dir}/remote_server" > "${target_dir}/zed-remote-server-linux-${arch}.gz"

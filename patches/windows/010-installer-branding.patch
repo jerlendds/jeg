@@ -1,0 +1,107 @@
+diff --git a/crates/zed/resources/windows/zed.iss b/crates/zed/resources/windows/zed.iss
+index 4a0779556bcbadebd2c7904c1b45a4ce3ffbc200..fd9269b4f73567f63201a416935f0c59eeb2bd38 100644
+--- a/crates/zed/resources/windows/zed.iss
++++ b/crates/zed/resources/windows/zed.iss
+@@ -2,10 +2,10 @@
+ AppId={#AppId}
+ AppName={#AppName}
+ AppVerName={#AppDisplayName}
+-AppPublisher=Zed Industries
+-AppPublisherURL=https://www.zed.dev/
+-AppSupportURL=https://www.zed.dev/
+-AppUpdatesURL=https://www.zed.dev/
++AppPublisher=Jeg
++AppPublisherURL=https://github.com/jerlendds/jeg
++AppSupportURL=https://github.com/jerlendds/jeg/issues
++AppUpdatesURL=https://github.com/jerlendds/jeg/releases
+ DefaultGroupName={#AppName}
+ DisableProgramGroupPage=yes
+ DisableReadyPage=yes
+diff --git a/script/bundle-windows.ps1 b/script/bundle-windows.ps1
+index 9c348a7308f6a7c8c0aa76985c140a2aece9dd9d..294a07636682b870ea2d46f72bd28bcd0abd528b 100644
+--- a/script/bundle-windows.ps1
++++ b/script/bundle-windows.ps1
+@@ -255,59 +255,59 @@ function BuildInstaller {
+     $issFilePath = "$innoDir\zed.iss"
+     switch ($channel) {
+         "stable" {
+-            $appId = "{{2DB0DA96-CA55-49BB-AF4F-64AF36A86712}"
++            $appId = "{{34074D6C-4032-5091-854F-CBE4CA9C6F40}"
+             $appIconName = "app-icon"
+-            $appName = "Zed"
+-            $appDisplayName = "Zed"
+-            $appSetupName = "Zed-$Architecture"
++            $appName = "Jeg"
++            $appDisplayName = "Jeg"
++            $appSetupName = "Jeg-$Architecture"
+             # The mutex name here should match the mutex name in crates\zed\src\zed\windows_only_instance.rs
+             $appMutex = "Zed-Stable-Instance-Mutex"
+             $appExeName = "Zed"
+-            $regValueName = "Zed"
++            $regValueName = "Jeg"
+             $appUserId = "ZedIndustries.Zed"
+-            $appShellNameShort = "Z&ed"
++            $appShellNameShort = "&Jeg"
+             $appAppxFullName = "ZedIndustries.Zed_1.0.0.0_neutral__japxn1gcva8rg"
+         }
+         "preview" {
+-            $appId = "{{F70E4811-D0E2-4D88-AC99-D63752799F95}"
++            $appId = "{{993F793B-3082-510F-868C-CC0CF71D6B51}"
+             $appIconName = "app-icon-preview"
+-            $appName = "Zed Preview"
+-            $appDisplayName = "Zed Preview"
+-            $appSetupName = "Zed-$Architecture"
++            $appName = "Jeg Preview"
++            $appDisplayName = "Jeg Preview"
++            $appSetupName = "Jeg-$Architecture"
+             # The mutex name here should match the mutex name in crates\zed\src\zed\windows_only_instance.rs
+             $appMutex = "Zed-Preview-Instance-Mutex"
+             $appExeName = "Zed"
+-            $regValueName = "ZedPreview"
++            $regValueName = "JegPreview"
+             $appUserId = "ZedIndustries.Zed.Preview"
+-            $appShellNameShort = "Z&ed Preview"
++            $appShellNameShort = "&Jeg Preview"
+             $appAppxFullName = "ZedIndustries.Zed.Preview_1.0.0.0_neutral__japxn1gcva8rg"
+         }
+         "nightly" {
+-            $appId = "{{1BDB21D3-14E7-433C-843C-9C97382B2FE0}"
++            $appId = "{{9057D7BE-FEBE-5146-AC0C-0BE25F5E57E3}"
+             $appIconName = "app-icon-nightly"
+-            $appName = "Zed Nightly"
+-            $appDisplayName = "Zed Nightly"
+-            $appSetupName = "Zed-$Architecture"
++            $appName = "Jeg Nightly"
++            $appDisplayName = "Jeg Nightly"
++            $appSetupName = "Jeg-$Architecture"
+             # The mutex name here should match the mutex name in crates\zed\src\zed\windows_only_instance.rs
+             $appMutex = "Zed-Nightly-Instance-Mutex"
+             $appExeName = "Zed"
+-            $regValueName = "ZedNightly"
++            $regValueName = "JegNightly"
+             $appUserId = "ZedIndustries.Zed.Nightly"
+-            $appShellNameShort = "Z&ed Editor Nightly"
++            $appShellNameShort = "&Jeg Editor Nightly"
+             $appAppxFullName = "ZedIndustries.Zed.Nightly_1.0.0.0_neutral__japxn1gcva8rg"
+         }
+         "dev" {
+-            $appId = "{{8357632E-24A4-4F32-BA97-E575B4D1FE5D}"
++            $appId = "{{A834C9F8-C3CF-58ED-BD8B-1474DF1EAEFE}"
+             $appIconName = "app-icon-dev"
+-            $appName = "Zed Dev"
+-            $appDisplayName = "Zed Dev"
+-            $appSetupName = "Zed-$Architecture"
++            $appName = "Jeg Dev"
++            $appDisplayName = "Jeg Dev"
++            $appSetupName = "Jeg-$Architecture"
+             # The mutex name here should match the mutex name in crates\zed\src\zed\windows_only_instance.rs
+             $appMutex = "Zed-Dev-Instance-Mutex"
+             $appExeName = "Zed"
+-            $regValueName = "ZedDev"
++            $regValueName = "JegDev"
+             $appUserId = "ZedIndustries.Zed.Dev"
+-            $appShellNameShort = "Z&ed Dev"
++            $appShellNameShort = "&Jeg Dev"
+             $appAppxFullName = "ZedIndustries.Zed.Dev_1.0.0.0_neutral__japxn1gcva8rg"
+         }
+         default {
