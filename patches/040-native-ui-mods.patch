@@ -1,0 +1,206 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index b7fbdc6..ce26b2d 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -15528,6 +15528,15 @@ version = "0.8.11"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
+ 
++[[package]]
++name = "relative-path"
++version = "2.0.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "bca40a312222d8ba74837cb474edef44b37f561da5f773981007a10bbaa992b0"
++dependencies = [
++ "serde",
++]
++
+ [[package]]
+ name = "release_channel"
+ version = "0.1.0"
+@@ -15998,6 +16007,35 @@ dependencies = [
+  "zstd",
+ ]
+ 
++[[package]]
++name = "rquickjs"
++version = "0.15.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "7a4dcc7db1e888829a16605ecec1c3a9a77aced8f768f2edd8206aabfeeef5eb"
++dependencies = [
++ "rquickjs-core",
++]
++
++[[package]]
++name = "rquickjs-core"
++version = "0.15.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4e1d41096cc0f517c0549e590c4aeca7ddde905b5e8db4a30b184210378f5bc5"
++dependencies = [
++ "hashbrown 0.17.1",
++ "relative-path",
++ "rquickjs-sys",
++]
++
++[[package]]
++name = "rquickjs-sys"
++version = "0.15.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "a0204d8d85764c3e52c58764a91cfcd962d4f3eeb7cba6f37f570e86d4c3a940"
++dependencies = [
++ "cc",
++]
++
+ [[package]]
+ name = "rsa"
+ version = "0.9.10"
+@@ -23105,6 +23143,7 @@ dependencies = [
+  "collab_ui",
+  "collections",
+  "command_palette",
++ "command_palette_hooks",
+  "component_preview",
+  "copilot",
+  "copilot_chat",
+@@ -23194,6 +23233,7 @@ dependencies = [
+  "repl",
+  "reqwest_client",
+  "rope",
++ "rquickjs",
+  "sandbox",
+  "sandbox_linux",
+  "search",
+diff --git a/crates/command_palette/src/command_palette.rs b/crates/command_palette/src/command_palette.rs
+index 44b8b29..eb7607d 100644
+--- a/crates/command_palette/src/command_palette.rs
++++ b/crates/command_palette/src/command_palette.rs
+@@ -11,8 +11,8 @@ use std::{
+ use anyhow::Context as _;
+ use client::parse_zed_link;
+ use command_palette_hooks::{
+-    CommandInterceptItem, CommandInterceptResult, CommandPaletteFilter,
+-    GlobalCommandPaletteInterceptor,
++    CommandInterceptItem, CommandInterceptResult, CommandPaletteContributions,
++    CommandPaletteFilter, GlobalCommandPaletteInterceptor,
+ };
+ use command_palette_settings::CommandPaletteSettings;
+ 
+@@ -133,6 +133,16 @@ impl CommandPalette {
+                     usage: None,
+                 })
+             })
++            .chain(
++                CommandPaletteContributions::commands(cx)
++                    .into_iter()
++                    .filter(|(_, action)| !filter.is_some_and(|filter| filter.is_hidden(&**action)))
++                    .map(|(name, action)| Command {
++                        name,
++                        action,
++                        usage: None,
++                    }),
++            )
+             .collect();
+ 
+         let delegate = CommandPaletteDelegate::new(
+diff --git a/crates/command_palette_hooks/src/command_palette_hooks.rs b/crates/command_palette_hooks/src/command_palette_hooks.rs
+index a137e5f..a08ef77 100644
+--- a/crates/command_palette_hooks/src/command_palette_hooks.rs
++++ b/crates/command_palette_hooks/src/command_palette_hooks.rs
+@@ -6,7 +6,7 @@ use std::{any::TypeId, rc::Rc};
+ 
+ use collections::{HashSet, TypeIdHashSet};
+ use derive_more::{Deref, DerefMut};
+-use gpui::{Action, App, BorrowAppContext, Global, Task, WeakEntity};
++use gpui::{Action, App, BorrowAppContext, Global, SharedString, Task, WeakEntity};
+ use workspace::Workspace;
+ 
+ /// Initializes the command palette hooks.
+@@ -151,3 +151,28 @@ impl GlobalCommandPaletteInterceptor {
+         Some(handler(query, workspace, cx))
+     }
+ }
++
++type ContributionProvider = dyn Fn(&App) -> Vec<(SharedString, Box<dyn Action>)>;
++
++/// Adds named actions to the ordinary fuzzy-matched command list, independently
++/// of the query interceptor used by Vim.
++pub struct CommandPaletteContributions(Box<ContributionProvider>);
++
++impl Global for CommandPaletteContributions {}
++
++impl CommandPaletteContributions {
++    /// Installs the application's provider for additional palette commands.
++    pub fn set(
++        cx: &mut App,
++        provider: impl Fn(&App) -> Vec<(SharedString, Box<dyn Action>)> + 'static,
++    ) {
++        cx.set_global(Self(Box::new(provider)));
++    }
++
++    /// Returns the current contributions, if the application provides any.
++    pub fn commands(cx: &App) -> Vec<(SharedString, Box<dyn Action>)> {
++        cx.try_global::<Self>()
++            .map(|provider| (provider.0)(cx))
++            .unwrap_or_default()
++    }
++}
+diff --git a/crates/zed/Cargo.toml b/crates/zed/Cargo.toml
+index ba87694..431a03d 100644
+--- a/crates/zed/Cargo.toml
++++ b/crates/zed/Cargo.toml
+@@ -92,6 +92,7 @@ codestral.workspace = true
+ collab_ui.workspace = true
+ collections.workspace = true
+ command_palette.workspace = true
++command_palette_hooks.workspace = true
+ component_preview.workspace = true
+ copilot.workspace = true
+ copilot_chat.workspace = true
+@@ -132,6 +133,8 @@ hang_telemetry.workspace = true
+ image = { workspace = true, optional = true }
+ itertools.workspace = true
+ rayon.workspace = true
++# GPUI can render on a grown stack; refresh QuickJS's stack base on every VM entry.
++rquickjs = { version = "=0.15.0", features = ["loader", "parallel"] }
+ semver.workspace = true
+ system_specs.workspace = true
+ tabular_data_preview.workspace = true
+@@ -261,6 +264,7 @@ image.workspace = true
+ pkg-config = "0.3.22"
+ 
+ [dev-dependencies]
++tempfile.workspace = true
+ activity_indicator = { workspace = true, features = ["test-support"] }
+ call = { workspace = true, features = ["test-support"] }
+ editor = { workspace = true, features = ["test-support"] }
+diff --git a/crates/zed/src/zed.rs b/crates/zed/src/zed.rs
+index 2a83644..afe82b4 100644
+--- a/crates/zed/src/zed.rs
++++ b/crates/zed/src/zed.rs
+@@ -10,6 +10,8 @@ mod open_url_modal;
+ mod quick_action_bar;
+ pub mod remote_debug;
+ pub mod telemetry_log;
++#[path = "ui_mods.rs"]
++mod ui_mods;
+ #[cfg(all(target_os = "macos", feature = "visual-tests"))]
+ pub mod visual_tests;
+ #[cfg(target_os = "windows")]
+@@ -436,6 +438,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
+     init_app_appearance(cx);
+     init_reduce_motion(cx);
+     init_global_config_error_notifications(cx);
++    ui_mods::init(cx);
+ 
+     cx.observe_new(|_multi_workspace: &mut MultiWorkspace, window, cx| {
+         let Some(window) = window else {
+@@ -550,6 +553,9 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
+             return;
+         };
+ 
++        #[cfg(not(test))]
++        ui_mods::register(workspace, window, cx);
++
+         let workspace_handle = cx.entity();
+         let center_pane = workspace.active_pane().clone();
+         initialize_pane(workspace, &center_pane, window, cx);

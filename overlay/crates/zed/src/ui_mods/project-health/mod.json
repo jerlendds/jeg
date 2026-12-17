@@ -1,0 +1,6 @@
+{
+  "name": "Project Health",
+  "description": "See workspace error and warning totals and jump to the diagnostics list.",
+  "permissions": ["diagnostics.read", "diagnostics.open", "workspace.open_view"],
+  "commands": [{ "title": "Project Health: Open in Split", "surface": "split" }]
+}
