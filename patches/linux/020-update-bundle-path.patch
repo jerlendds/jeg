@@ -1,0 +1,47 @@
+diff --git a/crates/auto_update/src/auto_update.rs b/crates/auto_update/src/auto_update.rs
+index 206fb2312d5a5482ff3e59c59e413007c018209d..434f2c710777c5f963ad551cbf78840e78a9ca28 100644
+--- a/crates/auto_update/src/auto_update.rs
++++ b/crates/auto_update/src/auto_update.rs
+@@ -1141,8 +1141,6 @@ async fn install_release_linux(
+     channel: &str,
+     running_app_path: PathBuf,
+ ) -> Result<Option<PathBuf>> {
+-    let home_dir = PathBuf::from(env::var("HOME").context("no HOME env var set")?);
+-
+     let extracted = temp_dir.path().join("zed");
+     fs::create_dir_all(&extracted)
+         .await
+@@ -1171,22 +1169,21 @@ async fn install_release_linux(
+     } else {
+         String::default()
+     };
+-    let app_folder_name = format!("zed{}.app", suffix);
++    let app_folder_name = format!("jeg{}.app", suffix);
+ 
+     let from = extracted.join(&app_folder_name);
+-    let mut to = home_dir.join(".local");
+-
+-    let expected_suffix = format!("{}/libexec/zed-editor", app_folder_name);
+-
+-    if let Some(prefix) = running_app_path
+-        .to_str()
+-        .and_then(|str| str.strip_suffix(&expected_suffix))
+-    {
+-        to = PathBuf::from(prefix);
+-    }
++    let expected_suffix = Path::new(&app_folder_name).join("libexec/zed-editor");
++    anyhow::ensure!(
++        running_app_path.ends_with(&expected_suffix),
++        "Jeg updates require an installed Jeg application bundle"
++    );
++    let to = running_app_path
++        .ancestors()
++        .nth(3)
++        .context("Jeg application bundle has no parent directory")?;
+ 
+     let mut cmd = new_command("rsync");
+-    cmd.args(["-av", "--delete"]).arg(&from).arg(&to);
++    cmd.args(["-av", "--delete"]).arg(&from).arg(to);
+     let output = cmd
+         .output()
+         .await

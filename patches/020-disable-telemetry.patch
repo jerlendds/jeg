@@ -1,0 +1,54 @@
+diff --git a/assets/settings/default.json b/assets/settings/default.json
+index 6395cf26ce3aa82b5a75547c4cd4e8989bad6fe2..8fc36e1dcaefe2ba472007fdf705b8dab005e1ee 100644
+--- a/assets/settings/default.json
++++ b/assets/settings/default.json
+@@ -1745,12 +1745,10 @@
+   //
+   // Default: true
+   "word_diff_enabled": true,
+-  // Control what info is collected by Zed.
++  // Jeg disables diagnostic uploads and usage metrics.
+   "telemetry": {
+-    // Send debug info like crash reports.
+-    "diagnostics": true,
+-    // Send anonymized usage data like what languages you're using Zed with.
+-    "metrics": true,
++    "diagnostics": false,
++    "metrics": false,
+     // Allow sending requests to Anthropic models that cannot be offered with
+     // Zero Data Retention
+     "anthropic_retention": false,
+diff --git a/crates/client/src/client.rs b/crates/client/src/client.rs
+index e232d5025210cacc2b9963d7001f2bf9760d69df..c28c8a962d0b538d78c1d8c5bf9e135c522212d4 100644
+--- a/crates/client/src/client.rs
++++ b/crates/client/src/client.rs
+@@ -541,8 +541,8 @@ impl settings::Settings for TelemetrySettings {
+     fn from_settings(content: &SettingsContent) -> Self {
+         let telemetry = content.telemetry.as_ref().unwrap();
+         Self {
+-            diagnostics: telemetry.diagnostics.unwrap(),
+-            metrics: telemetry.metrics.unwrap(),
++            diagnostics: cfg!(test) && telemetry.diagnostics.unwrap(),
++            metrics: cfg!(test) && telemetry.metrics.unwrap(),
+             anthropic_retention: telemetry.anthropic_retention.unwrap(),
+         }
+     }
+diff --git a/crates/client/src/telemetry.rs b/crates/client/src/telemetry.rs
+index a15ed91a672ed61d28f1eb05c24cda177b33e41f..e7f5cc7c74c2bd801953629f04c6f8f698df7f6d 100644
+--- a/crates/client/src/telemetry.rs
++++ b/crates/client/src/telemetry.rs
+@@ -1071,6 +1071,14 @@ mod tests {
+         cx.update(|cx| {
+             let settings_store = SettingsStore::test(cx);
+             cx.set_global(settings_store);
++            <TelemetrySettings as settings::Settings>::override_global(
++                TelemetrySettings {
++                    diagnostics: true,
++                    metrics: true,
++                    anthropic_retention: false,
++                },
++                cx,
++            );
+         });
+     }
+ 

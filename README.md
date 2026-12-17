@@ -3,6 +3,29 @@
 > jeg - Noun (machinery) Alternative form of jig.
 
 **This is not a fork. This is a repository of scripts to automatically build [Zed Industries `zed` repository](https://github.com/zed-industries/zed) into binaries that work with our companion mobile app. We add a new extension surface for custom UI mods, a UI "mods" marketplace, etc.**
+
+## Building Jeg
+
+Use Bash, Git, `curl`, `jq`, and [Zed's platform build prerequisites](https://zed.dev/docs/development).
+
+```sh
+./dev/build.sh --strict --release
+```
+
+`get-repo.sh` resolves the tag in `upstream/stable.json` through the public GitHub API, verifies that it points to the pinned commit, and fetches only that commit at depth 1. The detached checkout lives in the ignored `zed/` directory. Jeg never merges or vendors Zed's history.
+
+To prepare without compiling, run `./get-repo.sh` followed by `./prepare-zed.sh`. Preparation copies `overlay/` into the checkout, then applies `patches/*.patch` followed by `patches/<platform>/*.patch`, each in filename order. Each change is checkpointed only in the disposable checkout. A patch that does not apply stops the build; strict builds do not leave `.rej` files or continue with a partial patch. `JEG_PLATFORM=linux|macos|windows` selects a different patch stack for inspection, not a Cargo cross-compilation target.
+
+Jeg disables client-side diagnostic uploads and usage metrics. This does not change how upstream cloud services handle requests when you use those services. Without a feed, **Check for Updates** and release notes open [Jeg Releases](https://github.com/jerlendds/jeg/releases). Release builders can set `JEG_UPDATE_FEED` at compile time to an HTTPS base URL that serves Jeg packages via `GET /releases/<channel>/latest/asset?os=<os>&arch=<arch>&asset=jeg`, returning `{"version":"<semver>","url":"<https download URL>"}`. Remote server downloads retain their upstream endpoint.
+
+## Updating the upstream pin and repairing patches
+
+1. Change both `tag` and `commit` in `upstream/stable.json`, then run `./dev/build.sh`. If a patch fails, the build stops and leaves rejected hunks (`*.rej`) in `zed/`.
+2. Resolve the hunks against the new source and remove the `.rej` files. Keep only changes that belong to the current patch in the checkout. To compile the current working state without refetching or reapplying patches, run `./dev/build.sh --prepared`.
+3. Run `./dev/update_patches.sh`. It regenerates the current patch against its own baseline, then applies the remaining patches until the stack is ready or another patch needs attention. After the last repair, run `./dev/build.sh --strict` to verify the repaired stack applies from scratch before testing the editor.
+
+To edit just one patch, run `./dev/patch.sh <name.patch>` or `./dev/patch.sh <platform>/<name.patch>`, then use the same save workflow.
+
 <!-- 
 ## Roadmap *(just a braindump atm)*
 

@@ -1,0 +1,144 @@
+diff --git a/crates/auto_update/src/auto_update.rs b/crates/auto_update/src/auto_update.rs
+index d3825d3f0f95d85ef18ce80a9cea40a62c03b958..206fb2312d5a5482ff3e59c59e413007c018209d 100644
+--- a/crates/auto_update/src/auto_update.rs
++++ b/crates/auto_update/src/auto_update.rs
+@@ -6,7 +6,7 @@ use gpui::{
+     App, AppContext as _, AsyncApp, BackgroundExecutor, Context, Entity, EventEmitter, Global,
+     Task, TaskExt, Window, actions,
+ };
+-use http_client::{HttpClient, HttpClientWithUrl};
++use http_client::{HttpClient, HttpClientWithUrl, Url};
+ use paths::remote_servers_dir;
+ use release_channel::{AppCommitSha, ReleaseChannel};
+ use semver::Version;
+@@ -33,6 +33,8 @@ use util::command::new_command;
+ use workspace::Workspace;
+ pub use zed_actions::auto_update::Check;
+ 
++mod jeg_updates;
++
+ const SHOULD_SHOW_UPDATE_NOTIFICATION_KEY: &str = "auto-updater-should-show-updated-notification";
+ 
+ #[derive(Debug)]
+@@ -281,7 +283,8 @@ pub fn init(client: Arc<Client>, cx: &mut App) {
+             .map(|channel| channel.poll_for_updates())
+             .unwrap_or(false);
+ 
+-        if option_env!("ZED_UPDATE_EXPLANATION").is_none()
++        if (cfg!(test) || jeg_updates::UPDATE_FEED.is_some())
++            && option_env!("ZED_UPDATE_EXPLANATION").is_none()
+             && env::var("ZED_UPDATE_EXPLANATION").is_err()
+             && poll_for_updates
+         {
+@@ -313,7 +316,7 @@ pub fn check(_: &Check, window: &mut Window, cx: &mut App) {
+     {
+         drop(window.prompt(
+             gpui::PromptLevel::Info,
+-            "Zed was installed via a package manager.",
++            "Jeg was installed via a package manager.",
+             Some(&message),
+             &["OK"],
+             cx,
+@@ -321,6 +324,11 @@ pub fn check(_: &Check, window: &mut Window, cx: &mut App) {
+         return;
+     }
+ 
++    if !cfg!(test) && jeg_updates::UPDATE_FEED.is_none() {
++        cx.open_url(jeg_updates::RELEASES_URL);
++        return;
++    }
++
+     if !ReleaseChannel::try_global(cx)
+         .map(|channel| channel.poll_for_updates())
+         .unwrap_or(false)
+@@ -341,25 +349,8 @@ pub fn check(_: &Check, window: &mut Window, cx: &mut App) {
+     }
+ }
+ 
+-pub fn release_notes_url(cx: &mut App) -> Option<String> {
+-    let release_channel = ReleaseChannel::try_global(cx)?;
+-    let url = match release_channel {
+-        ReleaseChannel::Stable | ReleaseChannel::Preview => {
+-            let auto_updater = AutoUpdater::get(cx)?;
+-            let auto_updater = auto_updater.read(cx);
+-            let mut current_version = auto_updater.current_version.clone();
+-            current_version.pre = semver::Prerelease::EMPTY;
+-            current_version.build = semver::BuildMetadata::EMPTY;
+-            let release_channel = release_channel.dev_name();
+-            let path = format!("/releases/{release_channel}/{current_version}");
+-            auto_updater.client.http_client().build_url(&path)
+-        }
+-        ReleaseChannel::Nightly => {
+-            "https://github.com/zed-industries/zed/commits/nightly/".to_string()
+-        }
+-        ReleaseChannel::Dev => "https://github.com/zed-industries/zed/commits/main/".to_string(),
+-    };
+-    Some(url)
++pub fn release_notes_url(_cx: &mut App) -> Option<String> {
++    Some(jeg_updates::RELEASES_URL.to_owned())
+ }
+ 
+ pub fn view_release_notes(_: &ViewReleaseNotes, cx: &mut App) -> Option<()> {
+@@ -704,17 +695,29 @@ impl AutoUpdater {
+         let http_client = client.http_client();
+ 
+         let path = format!("/releases/{}/{}/asset", release_channel.dev_name(), version,);
+-        let url = http_client.build_zed_cloud_url_with_query(
+-            &path,
+-            AssetQuery {
+-                os,
+-                arch,
+-                asset,
+-                metrics_id: metrics_id.as_deref(),
+-                system_id: system_id.as_deref(),
+-                is_staff,
+-            },
+-        )?;
++        let jeg_editor = asset == "zed" && !cfg!(test);
++        let url = if jeg_editor {
++            let feed = jeg_updates::UPDATE_FEED.context("Jeg update feed is not configured")?;
++            let url = Url::parse_with_params(
++                &format!("{}{}", feed.trim_end_matches('/'), path),
++                &[("os", os), ("arch", arch), ("asset", "jeg")],
++            )?;
++            anyhow::ensure!(url.scheme() == "https", "Jeg update feed must use HTTPS");
++            url
++        } else {
++            // Remote server downloads still use Zed's upstream release service.
++            http_client.build_zed_cloud_url_with_query(
++                &path,
++                AssetQuery {
++                    os,
++                    arch,
++                    asset,
++                    metrics_id: metrics_id.as_deref(),
++                    system_id: system_id.as_deref(),
++                    is_staff,
++                },
++            )?
++        };
+ 
+         let mut response = http_client
+             .get(url.as_str(), Default::default(), true)
+@@ -728,12 +731,19 @@ impl AutoUpdater {
+             String::from_utf8_lossy(&body),
+         );
+ 
+-        serde_json::from_slice(body.as_slice()).with_context(|| {
++        let release: ReleaseAsset = serde_json::from_slice(&body).with_context(|| {
+             format!(
+                 "error deserializing release {:?}",
+                 String::from_utf8_lossy(&body),
+             )
+-        })
++        })?;
++        if jeg_editor {
++            anyhow::ensure!(
++                Url::parse(&release.url)?.scheme() == "https",
++                "Jeg update asset must use HTTPS"
++            );
++        }
++        Ok(release)
+     }
+ 
+     async fn update(this: Entity<Self>, cx: &mut AsyncApp) -> Result<()> {

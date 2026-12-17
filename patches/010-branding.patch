@@ -1,0 +1,151 @@
+diff --git a/crates/paths/src/paths.rs b/crates/paths/src/paths.rs
+index 9b6f52c341d07d96212d582fa352cd18b2d3ac70..bfaaca697c276afd9197adb28efdb1acc78af384 100644
+--- a/crates/paths/src/paths.rs
++++ b/crates/paths/src/paths.rs
+@@ -15,7 +15,7 @@ pub const EDITORCONFIG_NAME: &str = ".editorconfig";
+ /// and state directory paths.
+ ///
+ /// Forks should change this to avoid colliding with Zed's user data.
+-pub const APP_NAME: &str = "Zed";
++pub const APP_NAME: &str = "Jeg";
+ 
+ /// Lowercased form of [`APP_NAME`], for use in XDG-style paths on
+ /// Linux/FreeBSD and the macOS `~/.config` fallback.
+diff --git a/crates/release_channel/src/lib.rs b/crates/release_channel/src/lib.rs
+index 91c9fc901ad44e8d21353fff3d5bad60c811c626..b594148e9a818bf9cf7f686847666279f9989bee 100644
+--- a/crates/release_channel/src/lib.rs
++++ b/crates/release_channel/src/lib.rs
+@@ -44,10 +44,10 @@ pub static RELEASE_CHANNEL: LazyLock<ReleaseChannel> =
+ #[cfg(target_os = "windows")]
+ pub fn app_identifier() -> &'static str {
+     match *RELEASE_CHANNEL {
+-        ReleaseChannel::Dev => "Zed-Editor-Dev",
+-        ReleaseChannel::Nightly => "Zed-Editor-Nightly",
+-        ReleaseChannel::Preview => "Zed-Editor-Preview",
+-        ReleaseChannel::Stable => "Zed-Editor-Stable",
++        ReleaseChannel::Dev => "Jeg-Editor-Dev",
++        ReleaseChannel::Nightly => "Jeg-Editor-Nightly",
++        ReleaseChannel::Preview => "Jeg-Editor-Preview",
++        ReleaseChannel::Stable => "Jeg-Editor-Stable",
+     }
+ }
+ 
+@@ -205,10 +205,10 @@ impl ReleaseChannel {
+     /// Returns the display name for this [`ReleaseChannel`].
+     pub fn display_name(&self) -> &'static str {
+         match self {
+-            ReleaseChannel::Dev => "Zed Dev",
+-            ReleaseChannel::Nightly => "Zed Nightly",
+-            ReleaseChannel::Preview => "Zed Preview",
+-            ReleaseChannel::Stable => "Zed",
++            ReleaseChannel::Dev => "Jeg Dev",
++            ReleaseChannel::Nightly => "Jeg Nightly",
++            ReleaseChannel::Preview => "Jeg Preview",
++            ReleaseChannel::Stable => "Jeg",
+         }
+     }
+ 
+diff --git a/crates/zed/src/main.rs b/crates/zed/src/main.rs
+index e9ae5831e5b3413dbb68422833e7f52d7e43bb4e..334efbab18be2822d13ff5a9a41a610b7ec18337 100644
+--- a/crates/zed/src/main.rs
++++ b/crates/zed/src/main.rs
+@@ -5,15 +5,8 @@ mod reliability;
+ mod watcher_debug;
+ mod zed;
+ 
+-// Ensure the binary name stays in sync with APP_NAME so that the paths used
+-// at runtime (data dir, config dir, etc.) match what the binary is called.
+-const _: () = assert!(
+-    paths::APP_NAME_LOWERCASE
+-        .as_bytes()
+-        .eq_ignore_ascii_case(env!("CARGO_BIN_NAME").as_bytes()),
+-    "paths::APP_NAME_LOWERCASE must match the binary name. \
+-     Forks: update APP_NAME in crates/paths/src/paths.rs when renaming the binary.",
+-);
++// Jeg keeps the upstream Cargo binary name for packaging compatibility, but
++// uses its own runtime data and configuration directories via paths::APP_NAME.
+ 
+ use agent_ui::AgentPanel;
+ use anyhow::{Context as _, Result};
+@@ -101,7 +94,7 @@ fn build_application() -> Application {
+ }
+ 
+ fn files_not_created_on_launch(errors: HashMap<io::ErrorKind, Vec<&Path>>) {
+-    let message = "Zed failed to launch";
++    let message = "Jeg failed to launch";
+     let error_details = errors
+         .into_iter()
+         .flat_map(|(kind, paths)| {
+@@ -167,7 +160,7 @@ fn fail_to_open_window_async(e: anyhow::Error, cx: &mut AsyncApp) {
+ 
+ fn fail_to_open_window(e: anyhow::Error, _cx: &mut App) {
+     eprintln!(
+-        "Zed failed to open a window: {e:?}. See https://zed.dev/docs/linux for troubleshooting steps."
++        "Jeg failed to open a window: {e:?}. See https://zed.dev/docs/linux for troubleshooting steps."
+     );
+     #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+     {
+@@ -187,7 +180,7 @@ fn fail_to_open_window(e: anyhow::Error, _cx: &mut App) {
+             proxy
+                 .add_notification(
+                     notification_id,
+-                    Notification::new("Zed failed to launch")
++                    Notification::new("Jeg failed to launch")
+                         .body(Some(
+                             format!(
+                                 "{e:?}. See https://zed.dev/docs/linux for troubleshooting steps."
+@@ -328,7 +321,7 @@ fn main() {
+             client::telemetry::guessed_os_name(),
+             client::telemetry::os_version(),
+         );
+-        println!("Zed System Specs (from CLI):\n{}", system_specs);
++        println!("Jeg System Specs (from CLI):\n{}", system_specs);
+         return;
+     }
+ 
+diff --git a/crates/zed/src/zed.rs b/crates/zed/src/zed.rs
+index 944a11c5b0147eb36c6ca0426981ab85667ad4b1..2a836448af78de4ed77462649389b0c7d3f17683 100644
+--- a/crates/zed/src/zed.rs
++++ b/crates/zed/src/zed.rs
+@@ -1736,7 +1736,7 @@ fn open_about_window(cx: &mut App) {
+     let open_window = cx.open_window(
+         WindowOptions {
+             titlebar: Some(TitlebarOptions {
+-                title: Some("About Zed".into()),
++                title: Some("About Jeg".into()),
+                 appears_transparent: true,
+                 traffic_light_position: Some(point(px(12.), px(12.))),
+             }),
+diff --git a/crates/zed/src/zed/app_menus.rs b/crates/zed/src/zed/app_menus.rs
+index aff790d5cce1d206454981df5e81ffa1be9269c7..4d0165fb1b5241b16f54bcecff39c02338f8c211 100644
+--- a/crates/zed/src/zed/app_menus.rs
++++ b/crates/zed/src/zed/app_menus.rs
+@@ -68,10 +68,10 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
+ 
+     vec![
+         Menu {
+-            name: "Zed".into(),
++            name: "Jeg".into(),
+             disabled: false,
+             items: vec![
+-                MenuItem::action("About Zed", zed_actions::About),
++                MenuItem::action("About Jeg", zed_actions::About),
+                 MenuItem::action("Check for Updates", auto_update::Check),
+                 MenuItem::separator(),
+                 MenuItem::submenu(Menu::new("Settings").items([
+@@ -103,13 +103,13 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
+                 MenuItem::action("Install CLI", install_cli::InstallCliBinary),
+                 MenuItem::separator(),
+                 #[cfg(target_os = "macos")]
+-                MenuItem::action("Hide Zed", super::Hide),
++                MenuItem::action("Hide Jeg", super::Hide),
+                 #[cfg(target_os = "macos")]
+                 MenuItem::action("Hide Others", super::HideOthers),
+                 #[cfg(target_os = "macos")]
+                 MenuItem::action("Show All", super::ShowAll),
+                 MenuItem::separator(),
+-                MenuItem::action("Quit Zed", Quit),
++                MenuItem::action("Quit Jeg", Quit),
+             ],
+         },
+         Menu {
