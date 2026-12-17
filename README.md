@@ -1,6 +1,8 @@
 # jeg
 
-> jeg - Noun (machinery) Alternative form of jig.
+> jeg ~ **Noun** (*machinery*)
+>
+> Alternative form of [jig](https://www.merriam-webster.com/dictionary/jig).
 
 **This is not a fork. This is a repository of scripts to automatically build [Zed Industries `zed` repository](https://github.com/zed-industries/zed) into binaries that work with our companion mobile app. We add a new extension surface for custom UI mods, a UI "mods" marketplace, etc.**
 
