@@ -20,6 +20,13 @@ To prepare without compiling, run `./get-repo.sh` followed by `./prepare-zed.sh`
 
 Jeg disables client-side diagnostic uploads and usage metrics. This does not change how upstream cloud services handle requests when you use those services. Without a feed, **Check for Updates** and release notes open [Jeg Releases](https://github.com/jerlendds/jeg/releases). Release builders can set `JEG_UPDATE_FEED` at compile time to an HTTPS base URL that serves Jeg packages via `GET /releases/<channel>/latest/asset?os=<os>&arch=<arch>&asset=jeg`, returning `{"version":"<semver>","url":"<https download URL>"}`. Remote server downloads retain their upstream endpoint.
 
+## Native UI mods
+
+Use **UI Mods: Toggle** in the command palette to open the native mods panel and
+try the bundled **Project Health** mod. Zed's WASM extensions still work as
+before. See [Native UI mods](docs/ui-mods.md) for local installation, permissions,
+and the JavaScript API.
+
 ## Updating the upstream pin and repairing patches
 
 1. Change both `tag` and `commit` in `upstream/stable.json`, then run `./dev/build.sh`. If a patch fails, the build stops and leaves rejected hunks (`*.rej`) in `zed/`.
