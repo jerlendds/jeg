@@ -43,7 +43,7 @@ declare module "jeg" {
 
   export function run(command: "diagnostics.open"): void;
   export function run(command: "pane.split", args?: SplitArgs): void;
-  export function run(command: "tab.open" | "modal.open", args?: ViewArgs): void;
+  export function run(command: "tab.open" | "modal.open" | "overlay.open", args?: ViewArgs): void;
   export function run(command: "notification.show", args: { message: string }): void;
 
   export const commands: { readonly run: typeof run };

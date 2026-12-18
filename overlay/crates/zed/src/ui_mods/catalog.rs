@@ -31,6 +31,7 @@ pub enum Surface {
     Tab,
     Split,
     Modal,
+    Overlay,
 }
 
 #[derive(Debug, Deserialize)]

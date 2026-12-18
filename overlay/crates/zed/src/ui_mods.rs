@@ -242,6 +242,14 @@ fn open_view(
                 focus: cx.focus_handle(),
             });
         }
+        Surface::Overlay => {
+            let previous_focus = window.focused(cx);
+            let overlay =
+                cx.new(|cx| FloatingMod::new(view, previous_focus, &registry, window, cx));
+            let focus = overlay.focus_handle(cx);
+            workspace.add_floating_view(overlay.into(), cx);
+            window.focus(&focus, cx);
+        }
     }
 
     Ok(())
@@ -679,6 +687,104 @@ impl Render for ModModal {
     }
 }
 
+struct FloatingMod {
+    view: Entity<ModView>,
+    focus: FocusHandle,
+    previous_focus: Option<FocusHandle>,
+    _catalog: Subscription,
+}
+
+impl FloatingMod {
+    fn new(
+        view: Entity<ModView>,
+        previous_focus: Option<FocusHandle>,
+        registry: &Entity<Registry>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let catalog = cx.observe_in(registry, window, |overlay, registry, window, cx| {
+            let view = overlay.view.read(cx);
+            if registry.read(cx).generation != view.catalog_generation {
+                let owner = view.workspace.clone();
+                let id = cx.entity_id();
+                if let Some(owner) = owner.upgrade() {
+                    owner.update(cx, |workspace, cx| {
+                        if overlay.focus.contains_focused(window, cx) {
+                            window.focus(&workspace.focus_handle(cx), cx);
+                        }
+                        workspace.remove_floating_view(id, cx);
+                    });
+                }
+            }
+        });
+        Self {
+            view,
+            focus: cx.focus_handle(),
+            previous_focus,
+            _catalog: catalog,
+        }
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(owner) = self.view.read(cx).workspace.upgrade() else {
+            return;
+        };
+        if self.focus.contains_focused(window, cx)
+            && let Some(previous_focus) = &self.previous_focus
+        {
+            window.focus(previous_focus, cx);
+        }
+        let id = cx.entity_id();
+        owner.update(cx, |workspace, cx| workspace.remove_floating_view(id, cx));
+    }
+}
+
+impl Focusable for FloatingMod {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for FloatingMod {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = self.view.read(cx).definition.manifest.name.clone();
+        v_flex()
+            .id("floating-ui-mod")
+            .key_context("UiModOverlay")
+            .track_focus(&self.focus)
+            .w(gpui::rems(28.))
+            .max_w(window.viewport_size().width * 0.9)
+            .max_h(window.viewport_size().height * 0.8)
+            .overflow_hidden()
+            .occlude()
+            .rounded_md()
+            .border_1()
+            .border_color(cx.theme().colors().border)
+            .bg(cx.theme().colors().elevated_surface_background)
+            .shadow_lg()
+            .p_3()
+            .gap_2()
+            .on_action(cx.listener(|overlay, _: &menu::Cancel, window, cx| {
+                overlay.close(window, cx);
+            }))
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .justify_between()
+                    .gap_2()
+                    .child(Label::new(title).truncate())
+                    .child(
+                        Button::new("close-floating-ui-mod", "Close")
+                            .tab_index(0isize)
+                            .on_click(cx.listener(|overlay, _, window, cx| {
+                                overlay.close(window, cx);
+                            })),
+                    ),
+            )
+            .child(self.view.clone())
+    }
+}
+
 fn snapshot(definition: &Definition, project: &WeakEntity<Project>, cx: &App) -> String {
     if definition.allows(Permission::ReadDiagnostics) {
         let summary = project
@@ -754,7 +860,7 @@ fn dispatch(
                 cx,
             );
         }
-        command @ ("pane.split" | "tab.open" | "modal.open") => {
+        command @ ("pane.split" | "tab.open" | "modal.open" | "overlay.open") => {
             ensure!(
                 definition.allows(Permission::OpenView),
                 "workspace.open_view is not granted"
@@ -775,7 +881,8 @@ fn dispatch(
             let surface = match command {
                 "pane.split" => Surface::Split,
                 "tab.open" => Surface::Tab,
-                _ => Surface::Modal,
+                "modal.open" => Surface::Modal,
+                _ => Surface::Overlay,
             };
             ensure!(
                 surface == Surface::Split || args.direction.is_none(),

@@ -16,6 +16,7 @@ workspace's LSP error and warning totals. **Open Diagnostics** opens Jeg's
 native diagnostic list. **Open in Split** opens a second view with independent
 state. You can also search for **UI Mods: Project Health: Open in Split**
 directly in the command palette.
+Choose **UI Mods: Project Health: Open as Overlay** to try a floating pane.
 
 ## Install a local mod
 
@@ -91,21 +92,29 @@ approve the files at the given local mod ID, not a hash of a particular version.
 
 The modules `gpui-kit` and `gpui-base` describe native elements.
 `jeg` exposes permission-checked app data and commands. See the
-[TypeScript declarations](../overlay/crates/zed/src/ui_mods/api/jeg-ui-mods.d.ts)
+[TypeScript declarations](../../overlay/crates/zed/src/ui_mods/api/jeg-ui-mods.d.ts)
 for the API surface. Mod entry points are plain synchronous JavaScript modules.
 Bundle helper code into `main.js` if needed; the loader only provides these
 three modules. It does not load relative modules, Node modules, or bytecode.
 
 Manifest commands support `dock` (inside the right-hand UI Mods panel), `tab`,
-`split`, and `modal`. A manifest contribution is a user-invoked open action,
+`split`, `modal`, and `overlay`. A manifest contribution is a user-invoked open action,
 not permission for JavaScript to open more views. Each open creates an
 independent instance. Splits opened from the palette default to the right.
+
+An `overlay` opens a centered floating pane above the current workspace without
+blocking clicks outside the pane. Use **Close** or press **Escape** while the pane
+has focus. A newer overlay covers the previous one; closing it reveals the
+previous instance with its state intact. Reloading mods closes their overlays.
+To open one from a click handler, request `workspace.open_view` and call
+`run("overlay.open", { props: { start: 10 } })`. Like tabs and splits, this opens
+another instance of the calling mod.
 
 | Capability | API |
 | --- | --- |
 | `diagnostics.read` | `diagnostics.summary()` returns workspace error and warning counts. |
 | `diagnostics.open` | `run("diagnostics.open")` opens the built-in diagnostics view. |
-| `workspace.open_view` | `run("pane.split", { direction, mod, props })`, `run("tab.open", { mod, props })`, and `run("modal.open", { mod, props })` open another instance of the **same mod**. The `mod` field is optional. |
+| `workspace.open_view` | `run("pane.split", { direction, mod, props })`, `run("tab.open", { mod, props })`, `run("modal.open", { mod, props })`, and `run("overlay.open", { mod, props })` open another instance of the **same mod**. The `mod` field is optional. |
 | `notifications.show` | `run("notification.show", { message })` shows a short, mod-attributed toast. |
 
 `run` (also available as `commands.run`) queues a command from a click handler.
@@ -120,5 +129,5 @@ no filesystem, network, subprocess, timer, or worker APIs. These checks limit
 the host API; the in-process VM is not an OS sandbox for a marketplace. Only
 approve local code you trust.
 
-Floating overlays, context menus, tab or pane chrome injection, link handlers,
+Context menus, tab or pane chrome injection, link handlers,
 custom animations, and batched canvas rendering are not part of this initial API.
