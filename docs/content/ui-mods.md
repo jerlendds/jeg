@@ -1,4 +1,7 @@
-# Native UI mods
+---
+title: Native UI mods
+description: Write JavaScript mods that render native GPUI elements in Jeg.
+---
 
 Jeg's UI mods run JavaScript in an embedded QuickJS VM and render native GPUI
 elements. They are separate from Zed's existing WASM extensions. The UI API is
