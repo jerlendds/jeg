@@ -4,7 +4,7 @@
 >
 > Alternative form of [jig](https://www.merriam-webster.com/dictionary/jig).
 
-**This is not a fork. This is a repository of scripts to automatically build [Zed-Industries/`zed` repository](https://github.com/zed-industries/zed) into binaries with a few additions such as a new extension surface for custom UI "mods", a UI mods marketplace, companion mobile app, etc.**
+**This is not a fork. This is a repository of scripts to automatically build [Zed-Industries/`zed` repository](https://github.com/zed-industries/zed) into binaries with a few additions such as a new extension surface for custom UI "mods", a mods marketplace, companion mobile app, etc.**
 
 ## Building Jeg
 
