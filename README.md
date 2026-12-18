@@ -1,10 +1,10 @@
 # jeg
 
-> jeg ~ **Noun** (*machinery*)
+> jeg ~ **Noun** (_machinery_)
 >
 > Alternative form of [jig](https://www.merriam-webster.com/dictionary/jig).
 
-**This is not a fork. This is a repository of scripts to automatically build [Zed Industries `zed` repository](https://github.com/zed-industries/zed) into binaries that work with our companion mobile app. We add a new extension surface for custom UI mods, a UI "mods" marketplace, etc.**
+**This is not a fork. This is a repository of scripts to automatically build [Zed-Industries/`zed` repository](https://github.com/zed-industries/zed) into binaries with a few additions such as a new extension surface for custom UI "mods", a UI mods marketplace, companion mobile app, etc.**
 
 ## Building Jeg
 
@@ -35,12 +35,12 @@ and the JavaScript API.
 
 To edit just one patch, run `./dev/patch.sh <name.patch>` or `./dev/patch.sh <platform>/<name.patch>`, then use the same save workflow.
 
-<!-- 
+<!--
 ## Roadmap *(just a braindump atm)*
 
 - [ ] remove telemetry and mandatory proprietary cloud dependencies. clever implementation: uses ast-grep to structurally patch upstream Rust rather than maintaining a conventional divergent fork.
 - [ ] Extension with native, GPU-rendered UI at runtime. Herdr builds much of its own interface using the same mod API available to users, including its sidebars, tab bar, menus and dialogs.
-- [ ] 
+- [ ]
 - [ ]
 - [ ]
 - [ ]
