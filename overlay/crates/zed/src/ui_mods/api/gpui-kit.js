@@ -12,6 +12,7 @@ class Element {
   cursor_pointer() { this.pointer = true; return this; }
   child(value) { this.children.push(value); return this; }
   on_click(handler) { this.click = handler; return this; }
+  onDrag(handler) { this.drag = handler; return this; }
 }
 
 export function div() { return new Element(); }

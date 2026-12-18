@@ -17,6 +17,7 @@ native diagnostic list. **Open in Split** opens a second view with independent
 state. You can also search for **UI Mods: Project Health: Open in Split**
 directly in the command palette.
 Choose **UI Mods: Project Health: Open as Overlay** to try a floating pane.
+Drag its title bar to reposition it.
 
 ## Install a local mod
 
@@ -109,6 +110,23 @@ previous instance with its state intact. Reloading mods closes their overlays.
 To open one from a click handler, request `workspace.open_view` and call
 `run("overlay.open", { props: { start: 10 } })`. Like tabs and splits, this opens
 another instance of the calling mod.
+
+Add `.onDrag(handler)` to any element with an `.id(...)` to handle a left-button
+drag. For example:
+
+```js
+div().id("drag-target").child("Drag me").onDrag((event, cx) => {
+  this.offset = event.deltaX;
+  cx.notify();
+});
+```
+
+A drag event carries the pointer's window coordinates (`x`, `y`) and the
+distance from the start of the drag (`deltaX`, `deltaY`), in logical pixels.
+An element handler doesn't move the element automatically. To make an overlay
+title bar draggable, define `onDrag(event, cx)` on the view class itself, as
+Project Health does. The host moves the pane and keeps it in the window; return
+`false` from the handler to reject a move. The **Close** button isn't a drag handle.
 
 | Capability | API |
 | --- | --- |

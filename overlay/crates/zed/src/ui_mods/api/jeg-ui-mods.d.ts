@@ -7,6 +7,16 @@ declare module "gpui-kit" {
     readonly type: "click";
   }
 
+  export interface DragEvent {
+    readonly type: "drag";
+    /** Pointer position in window coordinates, in logical pixels. */
+    readonly x: number;
+    readonly y: number;
+    /** Movement in logical pixels from where the drag began. */
+    readonly deltaX: number;
+    readonly deltaY: number;
+  }
+
   export interface Element {
     id(key: string): this;
     gap(pixels: number): this;
@@ -14,11 +24,14 @@ declare module "gpui-kit" {
     cursor_pointer(): this;
     child(value: Element | string | number): this;
     on_click(handler: (event: ClickEvent, cx: ViewContext) => void): this;
+    onDrag(handler: (event: DragEvent, cx: ViewContext) => void): this;
   }
 
   export abstract class View<Props = unknown> {
     init?(props: Props | null, cx: ViewContext): void;
     abstract render(cx: ViewContext): Element | string | number;
+    /** Enables title-bar dragging on overlays. Return false to reject a move. */
+    onDrag?(event: DragEvent, cx: ViewContext): boolean | void;
   }
 
   export function div(): Element;

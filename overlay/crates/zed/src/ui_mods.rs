@@ -7,13 +7,15 @@ use anyhow::{Context as _, Result, bail, ensure};
 use catalog::{Catalog, Definition, Permission, Surface};
 use command_palette_hooks::CommandPaletteContributions;
 use gpui::{
-    Action, AnyElement, App, AppContext as _, Context, DismissEvent, Entity, EventEmitter,
-    FocusHandle, Focusable, Global, IntoElement, SharedString, Subscription, Task, WeakEntity,
+    Action, AnyElement, App, AppContext as _, Context, DismissEvent, DragMoveEvent, Entity,
+    EntityId, EventEmitter, FocusHandle, Focusable, Global, IntoElement, Pixels, Point,
+    SharedString, Subscription, Task, WeakEntity,
 };
 use project::Project;
 use runtime::{Node, Request, Script};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::cell::{Cell, OnceCell};
 use std::sync::Arc;
 use ui::{Button, ButtonStyle, IconName, Label, prelude::*, v_flex};
 use workspace::{
@@ -437,6 +439,38 @@ struct ModView {
     _project_subscription: Option<Subscription>,
 }
 
+struct ModDrag {
+    owner: EntityId,
+    pointer_start: Cell<Option<Point<Pixels>>>,
+    pane_origin: OnceCell<Point<Pixels>>,
+}
+
+impl ModDrag {
+    fn new(owner: EntityId) -> Self {
+        Self {
+            owner,
+            pointer_start: Cell::default(),
+            pane_origin: OnceCell::new(),
+        }
+    }
+
+    fn start(
+        &self,
+        view: &WeakEntity<ModView>,
+        callback: Option<(usize, u64)>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<gpui::Empty> {
+        if view
+            .update(cx, |view, cx| view.start_drag(callback, cx))
+            .unwrap_or(false)
+        {
+            self.pointer_start.set(Some(window.mouse_position()));
+        }
+        cx.new(|_| gpui::Empty)
+    }
+}
+
 impl ModView {
     fn new(
         definition: Arc<Definition>,
@@ -560,6 +594,47 @@ impl ModView {
         }
     }
 
+    fn start_drag(&mut self, callback: Option<(usize, u64)>, cx: &mut Context<Self>) -> bool {
+        if callback.is_some_and(|(_, generation)| generation != self.snapshot_generation) {
+            return false;
+        }
+        let Some(script) = &self.script else {
+            return false;
+        };
+        match script.start_drag(callback.map(|(index, _)| index)) {
+            Ok(()) => true,
+            Err(error) => {
+                self.fail(error, cx);
+                false
+            }
+        }
+    }
+
+    fn drag(
+        &mut self,
+        position: Point<Pixels>,
+        delta: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(script) = &self.script else {
+            return false;
+        };
+        let snapshot = snapshot(&self.definition, &self.project, cx);
+        match script.drag(position, delta, &snapshot) {
+            Ok(event) => {
+                if event.dirty {
+                    self.dirty = true;
+                    cx.notify();
+                }
+                event.accepted
+            }
+            Err(error) => {
+                self.fail(error, cx);
+                false
+            }
+        }
+    }
+
     fn element(node: &Node, generation: u64, cx: &Context<Self>) -> AnyElement {
         match node {
             Node::Text(text) => SharedString::from(text.clone()).into_any_element(),
@@ -570,6 +645,7 @@ impl ModView {
                 padding,
                 pointer,
                 callback,
+                drag_callback,
                 children,
             } => {
                 let element = gpui::div()
@@ -583,11 +659,13 @@ impl ModView {
                             .iter()
                             .map(|node| Self::element(node, generation, cx)),
                     );
-                match callback {
-                    Some(index) => {
-                        let index = *index;
+                let Some(index) = callback.or(*drag_callback) else {
+                    return element.into_any_element();
+                };
+                element
+                    .id((SharedString::from(key.clone()), index))
+                    .when_some(*callback, |element, index| {
                         element
-                            .id((SharedString::from(key.clone()), index))
                             .tab_index(0)
                             .tab_stop(true)
                             .role(gpui::accesskit::Role::Button)
@@ -598,10 +676,17 @@ impl ModView {
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 view.click(index, generation, window, cx);
                             }))
-                            .into_any_element()
-                    }
-                    None => element.into_any_element(),
-                }
+                    })
+                    .when_some(*drag_callback, |element, index| {
+                        let view = cx.weak_entity();
+                        element.cursor_grab().on_drag(
+                            ModDrag::new(cx.entity_id()),
+                            move |drag, _, window, cx| {
+                                drag.start(&view, Some((index, generation)), window, cx)
+                            },
+                        )
+                    })
+                    .into_any_element()
             }
         }
     }
@@ -626,6 +711,14 @@ impl Render for ModView {
             .track_focus(&self.focus)
             .id("jeg-mod-view")
             .overflow_y_scroll()
+            .on_drag_move(cx.listener(|view, event: &DragMoveEvent<ModDrag>, _, cx| {
+                let drag = event.drag(cx);
+                if drag.owner == cx.entity_id()
+                    && let Some(start) = drag.pointer_start.get()
+                {
+                    view.drag(event.event.position, event.event.position - start, cx);
+                }
+            }))
             .when_some(self.error.clone(), |root, error| {
                 root.child(Label::new(error).color(ui::Color::Error))
             })
@@ -691,6 +784,7 @@ struct FloatingMod {
     view: Entity<ModView>,
     focus: FocusHandle,
     previous_focus: Option<FocusHandle>,
+    position: Option<Point<Pixels>>,
     _catalog: Subscription,
 }
 
@@ -721,6 +815,7 @@ impl FloatingMod {
             view,
             focus: cx.focus_handle(),
             previous_focus,
+            position: None,
             _catalog: catalog,
         }
     }
@@ -747,8 +842,13 @@ impl Focusable for FloatingMod {
 
 impl Render for FloatingMod {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = self.view.read(cx).definition.manifest.name.clone();
-        v_flex()
+        let view = self.view.read(cx);
+        let title = view.definition.manifest.name.clone();
+        let draggable = view
+            .script
+            .as_ref()
+            .is_some_and(|script| script.titlebar_drag);
+        let card = v_flex()
             .id("floating-ui-mod")
             .key_context("UiModOverlay")
             .track_focus(&self.focus)
@@ -767,12 +867,48 @@ impl Render for FloatingMod {
             .on_action(cx.listener(|overlay, _: &menu::Cancel, window, cx| {
                 overlay.close(window, cx);
             }))
+            .when(draggable, |card| {
+                card.on_drag_move(
+                    cx.listener(|overlay, event: &DragMoveEvent<ModDrag>, _, cx| {
+                        let drag = event.drag(cx);
+                        if drag.owner != cx.entity_id() {
+                            return;
+                        }
+                        let Some(start) = drag.pointer_start.get() else {
+                            return;
+                        };
+                        let origin = *drag.pane_origin.get_or_init(|| event.bounds.origin);
+                        let delta = event.event.position - start;
+                        let accepted = overlay
+                            .view
+                            .update(cx, |view, cx| view.drag(event.event.position, delta, cx));
+                        if accepted {
+                            overlay.position = Some(origin + delta);
+                            cx.notify();
+                        }
+                    }),
+                )
+            })
             .child(
                 h_flex()
                     .flex_shrink_0()
                     .justify_between()
                     .gap_2()
-                    .child(Label::new(title).truncate())
+                    .child(
+                        h_flex()
+                            .id("floating-ui-mod-titlebar")
+                            .flex_1()
+                            .min_w_0()
+                            .self_stretch()
+                            .child(Label::new(title).truncate())
+                            .when(draggable, |titlebar| {
+                                let view = self.view.downgrade();
+                                titlebar.cursor_grab().on_drag(
+                                    ModDrag::new(cx.entity_id()),
+                                    move |drag, _, window, cx| drag.start(&view, None, window, cx),
+                                )
+                            }),
+                    )
                     .child(
                         Button::new("close-floating-ui-mod", "Close")
                             .tab_index(0isize)
@@ -781,7 +917,15 @@ impl Render for FloatingMod {
                             })),
                     ),
             )
-            .child(self.view.clone())
+            .child(self.view.clone());
+        match self.position {
+            Some(position) => gpui::anchored()
+                .position(position)
+                .snap_to_window()
+                .child(card)
+                .into_any_element(),
+            None => card.into_any_element(),
+        }
     }
 }
 

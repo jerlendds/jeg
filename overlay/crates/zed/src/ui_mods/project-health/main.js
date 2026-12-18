@@ -7,6 +7,10 @@ export default class ProjectHealth extends View {
     this.inSplit = props?.inSplit === true;
   }
 
+  onDrag(_event, _cx) {
+    return true;
+  }
+
   render() {
     const { errors, warnings } = diagnostics.summary();
     const panel = v_flex()

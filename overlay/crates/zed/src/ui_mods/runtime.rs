@@ -1,4 +1,5 @@
 use anyhow::{Context as _, Result, bail, ensure};
+use gpui::{Pixels, Point};
 use rquickjs::context::intrinsic;
 use rquickjs::loader::{ImportAttributes, Loader, Resolver};
 use rquickjs::{CatchResultExt, Context, Ctx, Error, Function, Module, Persistent, Runtime};
@@ -27,6 +28,8 @@ pub enum Node {
         #[serde(default)]
         pointer: bool,
         callback: Option<usize>,
+        #[serde(rename = "dragCallback")]
+        drag_callback: Option<usize>,
         children: Vec<Node>,
     },
 }
@@ -38,12 +41,15 @@ impl Node {
         if let Self::Element {
             key,
             callback,
+            drag_callback,
             children,
             ..
         } = self
         {
             ensure!(
-                key.len() <= 256 && callback.is_none_or(|idx| idx < 512),
+                key.len() <= 256
+                    && callback.is_none_or(|idx| idx < 512)
+                    && drag_callback.is_none_or(|idx| idx < 512),
                 "Invalid UI event handle"
             );
             for child in children {
@@ -58,6 +64,12 @@ impl Node {
 pub struct Click {
     pub dirty: bool,
     pub requests: Vec<Request>,
+}
+
+#[derive(Deserialize)]
+pub struct Drag {
+    pub dirty: bool,
+    pub accepted: bool,
 }
 
 #[derive(Deserialize)]
@@ -114,6 +126,9 @@ pub struct Script {
     // Persistent values must be dropped before the runtime.
     render: Persistent<Function<'static>>,
     click: Persistent<Function<'static>>,
+    start_drag: Persistent<Function<'static>>,
+    drag: Persistent<Function<'static>>,
+    pub titlebar_drag: bool,
     context: Context,
     runtime: Runtime,
     deadline: Arc<Mutex<Instant>>,
@@ -143,17 +158,19 @@ impl Script {
 
         let props = serde_json::to_string(props)?;
         ensure!(props.len() <= 16 * 1024, "Mod props are too large");
-        let (render, click) = context.with(|cx| {
+        let (render, click, start_drag, drag, titlebar_drag) = context.with(|cx| {
             (|| {
                 let (driver, initialization) =
                     Module::declare(cx.clone(), DRIVER, include_str!("api/driver.js"))?.eval()?;
                 // No async tasks are run on behalf of a mod.
                 initialization.result::<()>().ok_or(Error::WouldBlock)??;
                 let initialize: Function = driver.get("init")?;
-                initialize.call::<_, ()>((props.as_str(), snapshot))?;
+                let titlebar_drag = initialize.call::<_, bool>((props.as_str(), snapshot))?;
                 let render = Persistent::save(&cx, driver.get::<_, Function>("render")?);
                 let click = Persistent::save(&cx, driver.get::<_, Function>("click")?);
-                Ok((render, click))
+                let start_drag = Persistent::save(&cx, driver.get::<_, Function>("startDrag")?);
+                let drag = Persistent::save(&cx, driver.get::<_, Function>("drag")?);
+                Ok((render, click, start_drag, drag, titlebar_drag))
             })()
             .catch(&cx)
             .map_err(|error| anyhow::anyhow!("{error}"))
@@ -166,22 +183,22 @@ impl Script {
         Ok(Self {
             render,
             click,
+            start_drag,
+            drag,
+            titlebar_drag,
             context,
             runtime,
             deadline,
         })
     }
 
-    fn decode<T: serde::de::DeserializeOwned>(
-        &self,
-        call: impl for<'js> FnOnce(Ctx<'js>) -> rquickjs::Result<String>,
-    ) -> Result<T> {
+    fn call<T>(&self, call: impl for<'js> FnOnce(Ctx<'js>) -> rquickjs::Result<T>) -> Result<T> {
         *self
             .deadline
             .lock()
             .map_err(|_| anyhow::anyhow!("Script deadline unavailable"))? =
             Instant::now() + DEADLINE;
-        let json = self.context.with(|cx| {
+        let result = self.context.with(|cx| {
             call(cx.clone())
                 .catch(&cx)
                 .map_err(|error| anyhow::anyhow!("{error}"))
@@ -190,6 +207,14 @@ impl Script {
             !self.runtime.is_job_pending(),
             "Async tasks are not supported by UI mods"
         );
+        Ok(result)
+    }
+
+    fn decode<T: serde::de::DeserializeOwned>(
+        &self,
+        call: impl for<'js> FnOnce(Ctx<'js>) -> rquickjs::Result<String>,
+    ) -> Result<T> {
+        let json = self.call(call)?;
         if json.len() > MAX_OUTPUT {
             bail!("UI output is too large");
         }
@@ -208,6 +233,27 @@ impl Script {
             self.decode(|cx| self.click.clone().restore(&cx)?.call((index, snapshot)))?;
         ensure!(event.requests.len() <= 4, "Too many commands in this event");
         Ok(event)
+    }
+
+    pub fn start_drag(&self, callback: Option<usize>) -> Result<()> {
+        self.call(|cx| self.start_drag.clone().restore(&cx)?.call((callback,)))
+    }
+
+    pub fn drag(
+        &self,
+        position: Point<Pixels>,
+        delta: Point<Pixels>,
+        snapshot: &str,
+    ) -> Result<Drag> {
+        self.decode(|cx| {
+            self.drag.clone().restore(&cx)?.call((
+                position.x.as_f32(),
+                position.y.as_f32(),
+                delta.x.as_f32(),
+                delta.y.as_f32(),
+                snapshot,
+            ))
+        })
     }
 }
 
