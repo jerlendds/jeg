@@ -27,6 +27,7 @@ declare module "gpui-kit" {
     onDrag(handler: (event: DragEvent, cx: ViewContext) => void): this;
   }
 
+  /** Live reload creates a fresh instance with the original props. */
   export abstract class View<Props = unknown> {
     init?(props: Props | null, cx: ViewContext): void;
     abstract render(cx: ViewContext): Element | string | number;

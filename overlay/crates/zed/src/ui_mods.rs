@@ -1,21 +1,33 @@
 #[path = "ui_mods/catalog.rs"]
 mod catalog;
+#[path = "ui_mods/config.rs"]
+mod config;
+#[path = "ui_mods/errors.rs"]
+mod errors;
+#[path = "ui_mods/recovery.rs"]
+mod recovery;
+#[path = "ui_mods/reload.rs"]
+mod reload;
 #[path = "ui_mods/runtime.rs"]
 mod runtime;
+#[path = "ui_mods/watch.rs"]
+mod watch;
 
 use anyhow::{Context as _, Result, bail, ensure};
-use catalog::{Catalog, Definition, Permission, Surface};
+use catalog::{Definition, Permission, Surface};
 use command_palette_hooks::CommandPaletteContributions;
 use gpui::{
     Action, AnyElement, App, AppContext as _, Context, DismissEvent, DragMoveEvent, Entity,
     EntityId, EventEmitter, FocusHandle, Focusable, Global, IntoElement, Pixels, Point,
-    SharedString, Subscription, Task, WeakEntity,
+    SharedString, Subscription, WeakEntity,
 };
 use project::Project;
+use reload::Registry;
 use runtime::{Node, Request, Script};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::cell::{Cell, OnceCell};
+use std::path::Path;
 use std::sync::Arc;
 use ui::{Button, ButtonStyle, IconName, Label, prelude::*, v_flex};
 use workspace::{
@@ -32,7 +44,7 @@ gpui::actions!(
     [
         /// Opens or closes Jeg's native UI extensions panel.
         Toggle,
-        /// Unloads mod views and rereads the native UI mod directories and grants.
+        /// Rereads native UI mods and replaces their runtimes in place.
         Reload,
     ]
 );
@@ -45,54 +57,26 @@ struct OpenContribution {
     generation: u64,
 }
 
-#[derive(Default)]
-struct Registry {
-    catalog: Catalog,
-    generation: u64,
-    views: Vec<WeakEntity<ModView>>,
-    loading: bool,
-    load_task: Option<Task<()>>,
-}
-
 struct Mods(Entity<Registry>);
 impl Global for Mods {}
 
-impl Registry {
-    fn reload(&mut self, cx: &mut Context<Self>) {
-        self.generation += 1;
-        self.loading = true;
-        self.catalog = Catalog::default();
-        for view in self.views.drain(..).filter_map(|view| view.upgrade()) {
-            view.update(cx, |view, cx| view.unload(cx));
-        }
-
-        let config = paths::config_dir().clone();
-        let read = cx.background_spawn(async move { Catalog::read(&config) });
-        self.load_task = Some(cx.spawn(async move |this, cx| {
-            let catalog = read.await;
-            this.update(cx, |registry, cx| {
-                registry.catalog = catalog;
-                registry.loading = false;
-                cx.notify();
-            })
-            .ok();
-        }));
-        cx.notify();
+pub(super) fn enable_config_status(cx: &mut App) {
+    if cx.try_global::<errors::Status>().is_none() {
+        cx.set_global(errors::Status::default());
     }
 }
 
-pub fn init(cx: &mut App) {
-    let registry = cx.new(|cx| {
-        let mut registry = Registry::default();
-        registry.reload(cx);
-        registry
-    });
+pub(super) fn config_error(path: &Path, error: Option<String>, cx: &mut App) {
+    errors::set(path, error, cx);
+}
+
+pub fn init(fs: Arc<dyn fs::Fs>, cx: &mut App) {
+    let registry = reload::start(fs, cx);
     cx.set_global(Mods(registry.clone()));
 
     CommandPaletteContributions::set(cx, move |cx| {
         let registry = registry.read(cx);
         registry
-            .catalog
             .mods
             .values()
             .filter(|definition| definition.source.is_some())
@@ -123,7 +107,7 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     });
     workspace.register_action(|_, _: &Reload, _, cx| {
         let registry = cx.global::<Mods>().0.clone();
-        registry.update(cx, Registry::reload);
+        registry.read(cx).reload();
     });
     workspace.register_action(|_, action: &OpenContribution, window, cx| {
         let action = action.clone();
@@ -163,7 +147,6 @@ fn open_view(
             "Mod list changed; choose the command again"
         );
         registry
-            .catalog
             .mods
             .get(&action.id)
             .cloned()
@@ -173,6 +156,10 @@ fn open_view(
         .source
         .clone()
         .context("UI mod is not approved")?;
+    ensure!(
+        definition.still_authorized(paths::config_dir()),
+        "UI mod is no longer approved or installed"
+    );
     let project = workspace.project().downgrade();
     let owner = cx.entity().downgrade();
 
@@ -200,17 +187,7 @@ fn open_view(
             registry.views.len() < MAX_VIEWS,
             "Close a UI mod view before opening another"
         );
-        let view = cx.new(|cx| {
-            ModView::new(
-                definition,
-                source,
-                props,
-                owner,
-                project,
-                action.generation,
-                cx,
-            )
-        });
+        let view = cx.new(|cx| ModView::new(definition, source, props, owner, project, cx));
         registry.views.push(view.downgrade());
         Ok::<_, anyhow::Error>(view)
     })?;
@@ -246,8 +223,7 @@ fn open_view(
         }
         Surface::Overlay => {
             let previous_focus = window.focused(cx);
-            let overlay =
-                cx.new(|cx| FloatingMod::new(view, previous_focus, &registry, window, cx));
+            let overlay = cx.new(|cx| FloatingMod::new(view, previous_focus, cx));
             let focus = overlay.focus_handle(cx);
             workspace.add_floating_view(overlay.into(), cx);
             window.focus(&focus, cx);
@@ -278,10 +254,7 @@ impl ModsPanel {
         registry: Entity<Registry>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let catalog = cx.observe(&registry, |panel, _, cx| {
-            panel.selected = None;
-            cx.notify();
-        });
+        let catalog = cx.observe(&registry, |_, _, cx| cx.notify());
         Self {
             focus: cx.focus_handle(),
             workspace,
@@ -354,11 +327,19 @@ impl Render for ModsPanel {
             .child(
                 Button::new("reload-ui-mods", "Reload Mods").on_click(|_, _, cx| {
                     let registry = cx.global::<Mods>().0.clone();
-                    registry.update(cx, Registry::reload);
+                    registry.read(cx).reload();
                 }),
             );
-        if registry.loading {
+        if registry.generation == 0 {
             return content.child(Label::new("Loading mods…"));
+        }
+
+        if let Some(status) = cx.try_global::<errors::Status>() {
+            for (path, error) in &status.0 {
+                content = content.child(
+                    Label::new(format!("{}: {error}", path.display())).color(ui::Color::Error),
+                );
+            }
         }
 
         if let Some(view) = &self.selected {
@@ -374,11 +355,7 @@ impl Render for ModsPanel {
                 .child(view.clone());
         }
 
-        for error in &registry.catalog.errors {
-            content = content.child(Label::new(error.clone()).color(ui::Color::Error));
-        }
-
-        for definition in registry.catalog.mods.values() {
+        for definition in registry.mods.values() {
             let id = SharedString::from(definition.id.clone());
             let action = OpenContribution {
                 id: definition.id.clone(),
@@ -430,7 +407,9 @@ struct ModView {
     definition: Arc<Definition>,
     workspace: WeakEntity<Workspace>,
     project: WeakEntity<Project>,
-    catalog_generation: u64,
+    props: Value,
+    runtime_generation: u64,
+    active_drag: bool,
     snapshot_generation: u64,
     script: Option<Script>,
     tree: Option<Node>,
@@ -457,12 +436,13 @@ impl ModDrag {
     fn start(
         &self,
         view: &WeakEntity<ModView>,
-        callback: Option<(usize, u64)>,
+        callback: Option<usize>,
+        generation: u64,
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<gpui::Empty> {
         if view
-            .update(cx, |view, cx| view.start_drag(callback, cx))
+            .update(cx, |view, cx| view.start_drag(callback, generation, cx))
             .unwrap_or(false)
         {
             self.pointer_start.set(Some(window.mouse_position()));
@@ -478,11 +458,82 @@ impl ModView {
         props: Value,
         workspace: WeakEntity<Workspace>,
         project: WeakEntity<Project>,
-        catalog_generation: u64,
         cx: &mut Context<Self>,
     ) -> Self {
-        let project_subscription = if definition.allows(Permission::ReadDiagnostics) {
-            project.upgrade().map(|project| {
+        let result = Self::prepare_script(&definition, source, &props, Some(&project), cx);
+        let mut view = Self {
+            focus: cx.focus_handle(),
+            definition: definition.clone(),
+            workspace,
+            project,
+            props,
+            runtime_generation: 0,
+            active_drag: false,
+            snapshot_generation: 0,
+            script: None,
+            tree: None,
+            dirty: false,
+            error: None,
+            _project_subscription: None,
+        };
+        match result {
+            Ok((script, tree)) => view.install(definition, script, tree, cx),
+            Err(error) => view.fail(error, cx),
+        }
+        view
+    }
+
+    fn prepare(
+        definition: &Definition,
+        props: &Value,
+        project: Option<&WeakEntity<Project>>,
+        cx: &App,
+    ) -> Result<(Script, Node)> {
+        Self::prepare_script(
+            definition,
+            definition.source.clone().context("No source")?,
+            props,
+            project,
+            cx,
+        )
+    }
+
+    fn prepare_script(
+        definition: &Definition,
+        source: Arc<str>,
+        props: &Value,
+        project: Option<&WeakEntity<Project>>,
+        cx: &App,
+    ) -> Result<(Script, Node)> {
+        let snapshot = snapshot(definition, project, cx);
+        let script = Script::new(source, props, &snapshot).context("Mod initialization failed")?;
+        let tree = script
+            .render(&snapshot)
+            .context("Initial mod render failed")?;
+        Ok((script, tree))
+    }
+
+    fn install(
+        &mut self,
+        definition: Arc<Definition>,
+        script: Script,
+        tree: Node,
+        cx: &mut Context<Self>,
+    ) {
+        self.definition = definition;
+        self.script = Some(script);
+        self.tree = Some(tree);
+        self.error = None;
+        self.dirty = false;
+        self.runtime_generation += 1;
+        self.snapshot_generation += 1;
+        self.active_drag = false;
+        self._project_subscription = self
+            .definition
+            .allows(Permission::ReadDiagnostics)
+            .then(|| self.project.upgrade())
+            .flatten()
+            .map(|project| {
                 cx.subscribe(&project, |view, _, event, cx| {
                     if matches!(
                         event,
@@ -496,37 +547,30 @@ impl ModView {
                         cx.notify();
                     }
                 })
-            })
-        } else {
-            None
-        };
-        let snapshot = snapshot(&definition, &project, cx);
-        let (script, error) = match Script::new(source, &props, &snapshot) {
-            Ok(script) => (Some(script), None),
-            Err(error) => (None, Some(format!("Mod initialization failed: {error:#}"))),
-        };
-
-        Self {
-            focus: cx.focus_handle(),
-            definition,
-            workspace,
-            project,
-            catalog_generation,
-            snapshot_generation: 0,
-            script,
-            tree: None,
-            dirty: true,
-            error,
-            _project_subscription: project_subscription,
-        }
+            });
+        cx.notify();
     }
 
     fn unload(&mut self, cx: &mut Context<Self>) {
+        self.runtime_generation += 1;
+        self.snapshot_generation += 1;
+        self.active_drag = false;
         self.script = None;
         self.tree = None;
         self._project_subscription = None;
-        self.error = Some("Mod unloaded. Reopen it from UI Mods.".into());
+        self.error = Some("Mod unloaded: its files or approval are unavailable.".into());
         cx.notify();
+    }
+
+    fn authorized(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.script.is_none() {
+            return false;
+        }
+        if !self.definition.still_authorized(paths::config_dir()) {
+            self.unload(cx);
+            return false;
+        }
+        true
     }
 
     fn fail(&mut self, error: anyhow::Error, cx: &mut Context<Self>) {
@@ -541,11 +585,11 @@ impl ModView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if generation != self.snapshot_generation {
+        if generation != self.snapshot_generation || !self.authorized(cx) {
             return;
         }
         let Some(script) = &self.script else { return };
-        let snapshot = snapshot(&self.definition, &self.project, cx);
+        let snapshot = snapshot(&self.definition, Some(&self.project), cx);
         match script.click(index, &snapshot) {
             Ok(event) => {
                 if event.dirty {
@@ -556,32 +600,28 @@ impl ModView {
                     let origin = cx.entity().downgrade();
                     let owner = self.workspace.clone();
                     let definition = self.definition.clone();
-                    let generation = self.catalog_generation;
+                    let generation = self.runtime_generation;
                     // Opening a tab can deactivate the source view. Don't hold a
                     // ModView update across a workspace command.
                     window.defer(cx, move |window, cx| {
                         let Some(workspace) = Workspace::for_window(window, cx) else {
                             return;
                         };
-                        let registry = cx.global::<Mods>().0.read(cx);
                         if workspace.downgrade() != owner
-                            || registry.generation != generation
-                            || !origin
-                                .upgrade()
-                                .is_some_and(|view| view.read(cx).script.is_some())
+                            || !origin.upgrade().is_some_and(|view| {
+                                let view = view.read(cx);
+                                view.runtime_generation == generation
+                                    && view.script.is_some()
+                                    && view.definition.still_authorized(paths::config_dir())
+                            })
                         {
                             return;
                         }
                         workspace.update(cx, |workspace, cx| {
                             for request in event.requests {
-                                if let Err(error) = dispatch(
-                                    &definition,
-                                    generation,
-                                    request,
-                                    workspace,
-                                    window,
-                                    cx,
-                                ) {
+                                if let Err(error) =
+                                    dispatch(&definition, request, workspace, window, cx)
+                                {
                                     show_error(workspace, error, cx);
                                     break;
                                 }
@@ -594,15 +634,23 @@ impl ModView {
         }
     }
 
-    fn start_drag(&mut self, callback: Option<(usize, u64)>, cx: &mut Context<Self>) -> bool {
-        if callback.is_some_and(|(_, generation)| generation != self.snapshot_generation) {
+    fn start_drag(
+        &mut self,
+        callback: Option<usize>,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if generation != self.snapshot_generation || !self.authorized(cx) {
             return false;
         }
         let Some(script) = &self.script else {
             return false;
         };
-        match script.start_drag(callback.map(|(index, _)| index)) {
-            Ok(()) => true,
+        match script.start_drag(callback) {
+            Ok(()) => {
+                self.active_drag = true;
+                true
+            }
             Err(error) => {
                 self.fail(error, cx);
                 false
@@ -616,10 +664,13 @@ impl ModView {
         delta: Point<Pixels>,
         cx: &mut Context<Self>,
     ) -> bool {
+        if !self.active_drag || !self.authorized(cx) {
+            return false;
+        }
         let Some(script) = &self.script else {
             return false;
         };
-        let snapshot = snapshot(&self.definition, &self.project, cx);
+        let snapshot = snapshot(&self.definition, Some(&self.project), cx);
         match script.drag(position, delta, &snapshot) {
             Ok(event) => {
                 if event.dirty {
@@ -682,7 +733,7 @@ impl ModView {
                         element.cursor_grab().on_drag(
                             ModDrag::new(cx.entity_id()),
                             move |drag, _, window, cx| {
-                                drag.start(&view, Some((index, generation)), window, cx)
+                                drag.start(&view, Some(index), generation, window, cx)
                             },
                         )
                     })
@@ -696,8 +747,9 @@ impl Render for ModView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.dirty {
             self.dirty = false;
+            self.authorized(cx);
             if let Some(script) = &self.script {
-                let snapshot = snapshot(&self.definition, &self.project, cx);
+                let snapshot = snapshot(&self.definition, Some(&self.project), cx);
                 match script.render(&snapshot) {
                     Ok(tree) => {
                         self.snapshot_generation += 1;
@@ -785,38 +837,22 @@ struct FloatingMod {
     focus: FocusHandle,
     previous_focus: Option<FocusHandle>,
     position: Option<Point<Pixels>>,
-    _catalog: Subscription,
+    _title: Subscription,
 }
 
 impl FloatingMod {
     fn new(
         view: Entity<ModView>,
         previous_focus: Option<FocusHandle>,
-        registry: &Entity<Registry>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let catalog = cx.observe_in(registry, window, |overlay, registry, window, cx| {
-            let view = overlay.view.read(cx);
-            if registry.read(cx).generation != view.catalog_generation {
-                let owner = view.workspace.clone();
-                let id = cx.entity_id();
-                if let Some(owner) = owner.upgrade() {
-                    owner.update(cx, |workspace, cx| {
-                        if overlay.focus.contains_focused(window, cx) {
-                            window.focus(&workspace.focus_handle(cx), cx);
-                        }
-                        workspace.remove_floating_view(id, cx);
-                    });
-                }
-            }
-        });
+        let title = cx.observe(&view, |_, _, cx| cx.notify());
         Self {
             view,
             focus: cx.focus_handle(),
             previous_focus,
             position: None,
-            _catalog: catalog,
+            _title: title,
         }
     }
 
@@ -844,6 +880,7 @@ impl Render for FloatingMod {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = self.view.read(cx);
         let title = view.definition.manifest.name.clone();
+        let generation = view.snapshot_generation;
         let draggable = view
             .script
             .as_ref()
@@ -905,7 +942,9 @@ impl Render for FloatingMod {
                                 let view = self.view.downgrade();
                                 titlebar.cursor_grab().on_drag(
                                     ModDrag::new(cx.entity_id()),
-                                    move |drag, _, window, cx| drag.start(&view, None, window, cx),
+                                    move |drag, _, window, cx| {
+                                        drag.start(&view, None, generation, window, cx)
+                                    },
                                 )
                             }),
                     )
@@ -929,10 +968,10 @@ impl Render for FloatingMod {
     }
 }
 
-fn snapshot(definition: &Definition, project: &WeakEntity<Project>, cx: &App) -> String {
+fn snapshot(definition: &Definition, project: Option<&WeakEntity<Project>>, cx: &App) -> String {
     if definition.allows(Permission::ReadDiagnostics) {
         let summary = project
-            .upgrade()
+            .and_then(WeakEntity::upgrade)
             .map(|project| project.read(cx).diagnostic_summary(false, cx))
             .unwrap_or_default();
         json!({ "diagnostics": { "errors": summary.error_count, "warnings": summary.warning_count } }).to_string()
@@ -958,8 +997,7 @@ struct NotificationArgs {
 }
 
 fn dispatch(
-    definition: &Definition,
-    generation: u64,
+    definition: &Arc<Definition>,
     request: Request,
     workspace: &mut Workspace,
     window: &mut Window,
@@ -977,9 +1015,11 @@ fn dispatch(
             );
             // Dispatch after releasing the workspace entity; the diagnostics action updates it.
             let owner = cx.entity().downgrade();
+            let definition = definition.clone();
             window.defer(cx, move |window, cx| {
-                if Workspace::for_window(window, cx)
-                    .is_some_and(|workspace| workspace.downgrade() == owner)
+                if definition.still_authorized(paths::config_dir())
+                    && Workspace::for_window(window, cx)
+                        .is_some_and(|workspace| workspace.downgrade() == owner)
                 {
                     window.dispatch_action(diagnostics::Deploy.boxed_clone(), cx);
                 }
@@ -1036,7 +1076,7 @@ fn dispatch(
                 OpenContribution {
                     id: definition.id.clone(),
                     surface,
-                    generation,
+                    generation: cx.global::<Mods>().0.read(cx).generation,
                 },
                 args.props,
                 args.direction.unwrap_or(SplitDirection::Right),

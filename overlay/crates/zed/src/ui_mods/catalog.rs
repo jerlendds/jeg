@@ -3,10 +3,10 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-const MAX_DISK_MODS: usize = 64;
+pub(super) const MAX_DISK_MODS: usize = 64;
 const MAX_MANIFEST_BYTES: u64 = 16 * 1024;
 const MAX_SCRIPT_BYTES: u64 = 128 * 1024;
 pub const BUILTIN_ID: &str = "project-health";
@@ -34,14 +34,14 @@ pub enum Surface {
     Overlay,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Contribution {
     pub title: String,
     pub surface: Surface,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub name: String,
@@ -53,7 +53,7 @@ pub struct Manifest {
     pub commands: Vec<Contribution>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Definition {
     pub id: String,
     pub manifest: Manifest,
@@ -67,93 +67,86 @@ impl Definition {
     }
 }
 
+pub const GRANTS_FILE: &str = "ui-mod-permissions.json";
+pub type Grants = BTreeMap<String, Vec<Permission>>;
+
 #[derive(Default)]
 pub struct Catalog {
     pub mods: BTreeMap<String, Arc<Definition>>,
-    pub errors: Vec<String>,
+    pub errors: BTreeMap<PathBuf, String>,
+    grants: Grants,
 }
 
 impl Catalog {
     pub fn read(config: &Path) -> Self {
         let mut catalog = Self::default();
-        match parse_manifest(include_str!("project-health/mod.json")) {
-            Ok(manifest) => catalog.insert(
-                BUILTIN_ID.to_string(),
-                manifest,
-                Some(include_str!("project-health/main.js").into()),
-            ),
-            Err(error) => catalog.errors.push(format!("{BUILTIN_ID}: {error:#}")),
-        }
+        let manifest = parse_manifest(include_str!("project-health/mod.json"))
+            .expect("invalid bundled mod manifest");
+        catalog.insert(
+            BUILTIN_ID,
+            manifest,
+            Some(include_str!("project-health/main.js").into()),
+        );
 
-        let grants = match grants(config) {
-            Ok(grants) => grants,
+        match grants(config) {
+            Ok(grants) => catalog.grants = grants,
             Err(error) => {
                 catalog
                     .errors
-                    .push(format!("ui-mod-permissions.json: {error:#}"));
-                BTreeMap::new()
+                    .insert(GRANTS_FILE.into(), format!("{error:#}"));
             }
-        };
-        let mods_dir = config.join("mods");
-        let entries = match fs::read_dir(&mods_dir) {
+        }
+
+        let entries = match mod_dirs(config) {
             Ok(entries) => entries,
             Err(error) => {
-                if error.kind() != ErrorKind::NotFound {
-                    catalog.errors.push(format!("mods directory: {error}"));
-                }
+                catalog.errors.insert("mods".into(), format!("{error:#}"));
                 return catalog;
             }
         };
+        if entries.len() > MAX_DISK_MODS {
+            catalog.errors.insert(
+                "mods".into(),
+                format!("Only the first {MAX_DISK_MODS} mod directories were scanned"),
+            );
+        }
 
-        for (index, entry) in entries.enumerate() {
-            if index == MAX_DISK_MODS {
-                catalog.errors.push(format!(
-                    "Only the first {MAX_DISK_MODS} entries in mods/ were scanned"
-                ));
-                break;
-            }
-            let result = entry.map_err(anyhow::Error::from).and_then(|entry| {
-                let id = entry.file_name();
-                let Some(id) = id.to_str().filter(|id| valid_id(id)) else {
-                    return Ok(());
-                };
-                if !entry.file_type()?.is_dir() {
-                    return Ok(());
+        for id in entries.into_iter().take(MAX_DISK_MODS) {
+            let manifest_path = mod_file(&id, "mod.json");
+            let manifest = match read_file(&config.join(&manifest_path), MAX_MANIFEST_BYTES)
+                .and_then(|source| parse_manifest(&source))
+            {
+                Ok(manifest) => manifest,
+                Err(error) => {
+                    catalog.errors.insert(manifest_path, format!("{error:#}"));
+                    continue;
                 }
-                let load = || -> Result<_> {
-                    ensure!(id != BUILTIN_ID, "reserved first-party mod ID");
-                    let path = entry.path();
-                    let manifest =
-                        parse_manifest(&read_file(&path.join("mod.json"), MAX_MANIFEST_BYTES)?)?;
-                    let source = if grants.get(id).is_some_and(|permissions| {
-                        manifest
-                            .permissions
-                            .iter()
-                            .all(|permission| permissions.contains(permission))
-                    }) {
-                        Some(read_file(&path.join("main.js"), MAX_SCRIPT_BYTES)?.into())
-                    } else {
-                        None
-                    };
-                    Ok((manifest, source))
-                };
-                let (manifest, source) = load().with_context(|| format!("Mod {id}"))?;
-                catalog.insert(id.to_string(), manifest, source);
-                Ok(())
-            });
-
-            if let Err(error) = result {
-                catalog.errors.push(format!("{error:#}"));
+            };
+            let mut source = None;
+            if approved(&catalog.grants, &id, &manifest) {
+                let script_path = mod_file(&id, "main.js");
+                match read_file(&config.join(&script_path), MAX_SCRIPT_BYTES) {
+                    Ok(script) => source = Some(script.into()),
+                    Err(error) => {
+                        catalog.errors.insert(script_path, format!("{error:#}"));
+                    }
+                }
             }
+            catalog.insert(&id, manifest, source);
         }
         catalog
     }
 
-    fn insert(&mut self, id: String, manifest: Manifest, source: Option<Arc<str>>) {
+    pub fn may_retain(&self, config: &Path, definition: &Definition) -> bool {
+        approved(&self.grants, &definition.id, &definition.manifest)
+            && mod_files_exist(config, &definition.id)
+    }
+
+    fn insert(&mut self, id: &str, manifest: Manifest, source: Option<Arc<str>>) {
         self.mods.insert(
-            id.clone(),
+            id.to_owned(),
             Arc::new(Definition {
-                id,
+                id: id.to_owned(),
                 manifest,
                 source,
             }),
@@ -161,8 +154,74 @@ impl Catalog {
     }
 }
 
-fn grants(config: &Path) -> Result<BTreeMap<String, Vec<Permission>>> {
-    let path = config.join("ui-mod-permissions.json");
+pub fn mod_file(id: &str, file: &str) -> PathBuf {
+    Path::new("mods").join(id).join(file)
+}
+
+pub fn mod_dirs(config: &Path) -> Result<Vec<String>> {
+    let root = config.join("mods");
+    match fs::symlink_metadata(&root) {
+        Ok(metadata) => ensure!(metadata.is_dir(), "mods must be a real directory"),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    }
+    let mut ids = Vec::new();
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if let Some(id) = entry.file_name().to_str()
+            && id != BUILTIN_ID
+            && valid_id(id)
+            && entry.file_type()?.is_dir()
+        {
+            ids.push(id.to_owned());
+        }
+    }
+    ids.sort_unstable();
+    Ok(ids)
+}
+
+fn mod_files_exist(config: &Path, id: &str) -> bool {
+    let dir = config.join("mods");
+    [dir.clone(), dir.join(id)]
+        .iter()
+        .all(|path| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()))
+        && ["mod.json", "main.js"].iter().all(|file| {
+            fs::symlink_metadata(config.join(mod_file(id, file))).is_ok_and(|meta| meta.is_file())
+        })
+}
+
+impl Definition {
+    /// Check before invoking a callback or committing an already queued host request.
+    /// The debounced watcher is not the authority on whether a grant still exists.
+    pub fn still_authorized(&self, config: &Path) -> bool {
+        self.id == BUILTIN_ID
+            || (mod_files_exist(config, &self.id)
+                && grants(config).is_ok_and(|grants| approved(&grants, &self.id, &self.manifest))
+                && read_file(
+                    &config.join(mod_file(&self.id, "mod.json")),
+                    MAX_MANIFEST_BYTES,
+                )
+                .and_then(|source| parse_manifest(&source))
+                .map_or(true, |manifest| {
+                    self.manifest
+                        .permissions
+                        .iter()
+                        .all(|permission| manifest.permissions.contains(permission))
+                }))
+    }
+}
+
+fn approved(grants: &Grants, id: &str, manifest: &Manifest) -> bool {
+    grants.get(id).is_some_and(|permissions| {
+        manifest
+            .permissions
+            .iter()
+            .all(|permission| permissions.contains(permission))
+    })
+}
+
+fn grants(config: &Path) -> Result<Grants> {
+    let path = config.join(GRANTS_FILE);
     match fs::symlink_metadata(&path) {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(BTreeMap::new()),
         result => {
@@ -175,7 +234,7 @@ fn grants(config: &Path) -> Result<BTreeMap<String, Vec<Permission>>> {
     }
 }
 
-fn read_file(path: &Path, max_bytes: u64) -> Result<String> {
+pub(super) fn read_file(path: &Path, max_bytes: u64) -> Result<String> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let metadata = fs::symlink_metadata(path).with_context(|| format!("reading {name}"))?;
     ensure!(metadata.is_file(), "{name} must be a regular file");
@@ -205,7 +264,7 @@ fn parse_manifest(source: &str) -> Result<Manifest> {
     Ok(manifest)
 }
 
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && id
@@ -216,6 +275,36 @@ fn valid_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn callbacks_cannot_use_a_cached_grant_after_revocation_or_deletion() -> Result<()> {
+        let config = tempfile::tempdir()?;
+        let root = config.path().join("mods/review");
+        fs::create_dir_all(&root)?;
+        let manifest = root.join("mod.json");
+        let source = root.join("main.js");
+        let grants = config.path().join(GRANTS_FILE);
+        fs::write(
+            &manifest,
+            r#"{"name":"Review","permissions":["diagnostics.read"]}"#,
+        )?;
+        fs::write(&source, "export default class {}")?;
+        fs::write(&grants, r#"{"review":["diagnostics.read"]}"#)?;
+        let definition = Catalog::read(config.path()).mods["review"].clone();
+        assert!(definition.still_authorized(config.path()));
+
+        fs::write(&manifest, "{")?;
+        assert!(definition.still_authorized(config.path())); // Bad save, still approved.
+        fs::write(&grants, "{}")?;
+        assert!(!definition.still_authorized(config.path()));
+
+        fs::write(&grants, r#"{"review":["diagnostics.read"]}"#)?;
+        fs::write(&manifest, r#"{"name":"Review","permissions":[]}"#)?;
+        assert!(!definition.still_authorized(config.path())); // Manifest narrowed its permissions.
+        fs::remove_file(&source)?;
+        assert!(!definition.still_authorized(config.path()));
+        Ok(())
+    }
 
     #[test]
     fn local_mods_require_separate_grants_and_all_requested_permissions() -> Result<()> {
