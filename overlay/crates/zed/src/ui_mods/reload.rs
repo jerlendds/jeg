@@ -1,7 +1,9 @@
 use super::{
     ModView,
     catalog::{self, Catalog, Definition},
-    config, errors, recovery, watch,
+    config, errors, recovery,
+    runtime::Mode,
+    watch,
 };
 use futures::{StreamExt as _, channel::mpsc};
 use gpui::{App, AppContext as _, Context, Entity, Task, WeakEntity};
@@ -102,10 +104,16 @@ impl Registry {
             // Build and render all copies before replacing any, with each
             // copy's own props and workspace snapshot.
             let prepared = if views.is_empty() {
-                ModView::prepare(&candidate, &Value::Null, None, cx)
+                ModView::prepare(&candidate, &Value::Null, None, Mode::Check, cx)
                     .or_else(|error| {
-                        ModView::prepare(&candidate, &json!({ "inSplit": true }), None, cx)
-                            .map_err(|_| error)
+                        ModView::prepare(
+                            &candidate,
+                            &json!({ "inSplit": true }),
+                            None,
+                            Mode::Check,
+                            cx,
+                        )
+                        .map_err(|_| error)
                     })
                     .map(|_| Vec::new())
             } else {
@@ -113,7 +121,13 @@ impl Registry {
                     .iter()
                     .map(|view| {
                         let view = view.read(cx);
-                        ModView::prepare(&candidate, &view.props, Some(&view.project), cx)
+                        ModView::prepare(
+                            &candidate,
+                            &view.props,
+                            Some(&view.project),
+                            Mode::Live,
+                            cx,
+                        )
                     })
                     .collect()
             };

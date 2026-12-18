@@ -1,6 +1,23 @@
 declare module "gpui-kit" {
+  /** Valid only during the synchronous part of the callback that received it. */
   export interface ViewContext {
+    readonly visible: boolean;
+    /** True in a probe that will never dispatch jobs or host effects. */
+    readonly checking: boolean;
     notify(): void;
+    /** Queue a one-shot job for a future turn. Available in init, clicks and jobs. */
+    task(callback: JobCallback): number;
+    /** One-shot timer; delays are whole milliseconds, clamped to at least 16 ms. */
+    after(delayMs: number, callback: JobCallback): number;
+    cancel(jobId: number): boolean;
+  }
+
+  export type JobCallback = (cx: ViewContext) => void | Promise<void>;
+
+  /** Closing views cannot issue commands or schedule normal jobs. */
+  export interface CloseContext {
+    /** Call before the first await; delay must be 0–80 ms. */
+    sleep(delayMs: number): Promise<void>;
   }
 
   export interface ClickEvent {
@@ -23,13 +40,14 @@ declare module "gpui-kit" {
     p(pixels: number): this;
     cursor_pointer(): this;
     child(value: Element | string | number): this;
-    on_click(handler: (event: ClickEvent, cx: ViewContext) => void): this;
-    onDrag(handler: (event: DragEvent, cx: ViewContext) => void): this;
+    on_click(handler: (event: ClickEvent, cx: ViewContext) => void | Promise<void>): this;
+    onDrag(handler: (event: DragEvent, cx: ViewContext) => boolean | void): this;
   }
 
   /** Live reload creates a fresh instance with the original props. */
   export abstract class View<Props = unknown> {
-    init?(props: Props | null, cx: ViewContext): void;
+    init?(props: Props | null, cx: ViewContext): void | Promise<void>;
+    close?(cx: CloseContext): void | Promise<void>;
     abstract render(cx: ViewContext): Element | string | number;
     /** Enables title-bar dragging on overlays. Return false to reject a move. */
     onDrag?(event: DragEvent, cx: ViewContext): boolean | void;

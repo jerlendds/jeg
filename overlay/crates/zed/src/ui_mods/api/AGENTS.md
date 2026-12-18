@@ -12,8 +12,12 @@ build. It never writes `AGENTS.local.md`.
   approves basic UI only. Optional grants are `diagnostics.read`,
   `diagnostics.open`, `workspace.open_view`, and `notifications.show`.
 - Export a default view class from `main.js`. Import from `gpui-kit`,
-  `gpui-base`, and `jeg`. Bundle private helpers into `main.js`; there is no
-  DOM, Node.js, or relative module loader.
+  `gpui-base`, `jeg`, and relative `.js` modules inside that mod directory.
+  No symlinks, dynamic imports, top-level await, DOM, Node.js, or global timers.
+- Use `cx.task(callback)` or `cx.after(ms, callback)` from init, clicks or jobs.
+  Each callback receives a fresh context. Do not retain a context or use it
+  after `await`. Read `cx.visible` to skip unnecessary work while hidden.
+  `close(cx)` can await a short `cx.sleep(ms)` for best-effort cleanup.
 - Edit approved mods locally to reload all their open views. Bad code keeps
   the last good view; look in **UI Mods** or the affected file's `.error`
   sidecar. Deleting required files or losing approval stops the mod. The

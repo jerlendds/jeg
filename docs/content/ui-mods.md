@@ -118,9 +118,13 @@ It leaves personal notes and other layouts alone.
 The modules `gpui-kit` and `gpui-base` describe native elements.
 `jeg` exposes permission-checked app data and commands. See the
 [TypeScript declarations](../../overlay/crates/zed/src/ui_mods/api/jeg-ui-mods.d.ts)
-for the API surface. Mod entry points are plain synchronous JavaScript modules.
-Bundle helper code into `main.js` if needed; the loader only provides these
-three modules. It does not load relative modules, Node modules, or bytecode.
+for the API surface. Import helpers with static relative specifiers such as
+`./lib/counter.js`. Specifiers must stay inside the mod directory and cannot
+pass through symlinks. The import graph is capped at 32 local modules,
+128 import resolutions, 128 KiB per file, and 512 KiB total. Each copy
+evaluates the same source snapshot in a separate VM; module variables are
+not shared between copies. Dynamic imports, top-level await, Node modules,
+and bytecode are not supported.
 
 Manifest commands support `dock` (inside the right-hand UI Mods panel), `tab`,
 `split`, `modal`, and `overlay`. A manifest contribution is a user-invoked open action,
@@ -135,6 +139,43 @@ and position, and replaces the JavaScript instance inside it.
 To open one from a click handler, request `workspace.open_view` and call
 `run("overlay.open", { props: { start: 10 } })`. Like tabs and splits, this opens
 another instance of the calling mod.
+
+### Jobs and view lifetime
+
+Schedule work from `init`, a click, or another job. `cx.task(callback)` runs
+on a later turn; `cx.after(ms, callback)` waits for a whole number of
+milliseconds between 0 and 60,000. Both wait at least 16 ms. A copy can
+have up to eight outstanding jobs; use `cx.cancel(id)` to cancel one.
+
+```js
+init(_props, cx) {
+  this.ticks = 0;
+  const tick = next => {
+    if (next.visible) {
+      this.ticks++;
+      next.notify();
+    }
+    next.after(1000, tick);
+  };
+  cx.task(tick);
+}
+```
+
+Hidden tabs, the closed dock, and covered overlays stay mounted. Jobs can
+read `cx.visible` to skip unnecessary work. Initialization runs before the
+copy is shown, so check visibility in the job rather than in `init`.
+Each callback gets a fresh context, which expires when that callback returns,
+even if it returns a promise. Do not hold it across `await`; put work that
+needs a host context in a job callback. There are no global timers.
+Host commands still require a synchronous click and the corresponding grant.
+
+Jeg can probe initialization and the initial render without starting host
+jobs. In that mode `cx.checking` is true. Removal, reload and quit cancel
+regular jobs before calling the optional `close(cx)` hook. That hook can
+await a `cx.sleep(ms)` started before its first `await`; cleanup is best
+effort with a 100 ms budget. It cannot run commands or schedule regular jobs.
+Revoked approval or removed required files stop the runtime without running
+cleanup.
 
 Add `.onDrag(handler)` to any element with an `.id(...)` to handle a left-button
 drag. For example:

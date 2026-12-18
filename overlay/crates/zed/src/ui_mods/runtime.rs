@@ -1,14 +1,24 @@
+#[path = "runtime/resolver.rs"]
+mod resolver;
+#[path = "runtime/scheduler.rs"]
+mod scheduler;
+
 use anyhow::{Context as _, Result, bail, ensure};
 use gpui::{Pixels, Point};
+pub use resolver::Sources;
+use resolver::{ModLoader, ModResolver};
 use rquickjs::context::intrinsic;
-use rquickjs::loader::{ImportAttributes, Loader, Resolver};
-use rquickjs::{CatchResultExt, Context, Ctx, Error, Function, Module, Persistent, Runtime};
+use rquickjs::{CatchResultExt, Context, Ctx, Error, Function, Module, Persistent, Runtime, qjs};
+pub use scheduler::Queue;
+use scheduler::{CLOSE_BUDGET, Pending};
 use serde::Deserialize;
 use serde_json::Value;
-use std::sync::{Arc, Mutex};
+use std::future::Future;
+use std::sync::{Arc, Mutex, atomic::Ordering};
 use std::time::{Duration, Instant};
 
 const DEADLINE: Duration = Duration::from_millis(20);
+const MAX_MICROTASKS: usize = 64;
 const MAX_OUTPUT: usize = 256 * 1024;
 const DRIVER: &str = "@jeg/driver";
 
@@ -61,85 +71,29 @@ impl Node {
 }
 
 #[derive(Deserialize)]
-pub struct Click {
-    pub dirty: bool,
-    pub requests: Vec<Request>,
-}
-
-#[derive(Deserialize)]
-pub struct Drag {
-    pub dirty: bool,
-    pub accepted: bool,
-}
-
-#[derive(Deserialize)]
 pub struct Request {
     pub command: String,
     #[serde(default)]
     pub args: Value,
 }
 
-struct ModResolver;
-
-impl Resolver for ModResolver {
-    fn resolve<'js>(
-        &mut self,
-        _: &Ctx<'js>,
-        base: &str,
-        name: &str,
-        attributes: Option<ImportAttributes<'js>>,
-    ) -> rquickjs::Result<String> {
-        if attributes.is_some() {
-            return Err(Error::new_resolving(base, name));
-        }
-        match name {
-            "gpui-kit" | "gpui-base" | "jeg" => Ok(name.into()),
-            "@jeg/host" if base == DRIVER || base == "jeg" => Ok(name.into()),
-            "@jeg/main" if base == DRIVER => Ok(name.into()),
-            _ => Err(Error::new_resolving(base, name)),
-        }
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Live,
+    Check,
 }
 
-struct ModLoader(Arc<str>);
-
-impl Loader for ModLoader {
-    fn load<'js>(
-        &mut self,
-        cx: &Ctx<'js>,
-        name: &str,
-        _: Option<ImportAttributes<'js>>,
-    ) -> rquickjs::Result<Module<'js>> {
-        let source = match name {
-            "gpui-kit" => include_str!("api/gpui-kit.js"),
-            "gpui-base" => "export { v_flex } from 'gpui-kit';",
-            "jeg" => include_str!("api/jeg.js"),
-            "@jeg/host" => include_str!("api/host.js"),
-            "@jeg/main" => &self.0,
-            _ => return Err(Error::new_loading(name)),
-        };
-        Module::declare(cx.clone(), name, source)
-    }
-}
-
-pub struct Script {
-    // Persistent values must be dropped before the runtime.
-    render: Persistent<Function<'static>>,
-    click: Persistent<Function<'static>>,
-    start_drag: Persistent<Function<'static>>,
-    drag: Persistent<Function<'static>>,
-    pub titlebar_drag: bool,
+struct Vm {
     context: Context,
     runtime: Runtime,
     deadline: Arc<Mutex<Instant>>,
 }
 
-impl Script {
-    pub fn new(source: Arc<str>, props: &Value, snapshot: &str) -> Result<Self> {
+impl Vm {
+    fn new() -> Result<Self> {
         let runtime = Runtime::new()?;
         runtime.set_memory_limit(8 * 1024 * 1024);
         runtime.set_max_stack_size(256 * 1024);
-        runtime.set_loader(ModResolver, ModLoader(source));
         let context = Context::custom::<(
             intrinsic::Eval,
             intrinsic::Json,
@@ -155,37 +109,7 @@ impl Script {
                     .is_ok_and(|deadline| Instant::now() >= *deadline)
             }
         })));
-
-        let props = serde_json::to_string(props)?;
-        ensure!(props.len() <= 16 * 1024, "Mod props are too large");
-        let (render, click, start_drag, drag, titlebar_drag) = context.with(|cx| {
-            (|| {
-                let (driver, initialization) =
-                    Module::declare(cx.clone(), DRIVER, include_str!("api/driver.js"))?.eval()?;
-                // No async tasks are run on behalf of a mod.
-                initialization.result::<()>().ok_or(Error::WouldBlock)??;
-                let initialize: Function = driver.get("init")?;
-                let titlebar_drag = initialize.call::<_, bool>((props.as_str(), snapshot))?;
-                let render = Persistent::save(&cx, driver.get::<_, Function>("render")?);
-                let click = Persistent::save(&cx, driver.get::<_, Function>("click")?);
-                let start_drag = Persistent::save(&cx, driver.get::<_, Function>("startDrag")?);
-                let drag = Persistent::save(&cx, driver.get::<_, Function>("drag")?);
-                Ok((render, click, start_drag, drag, titlebar_drag))
-            })()
-            .catch(&cx)
-            .map_err(|error| anyhow::anyhow!("{error}"))
-        })?;
-
-        ensure!(
-            !runtime.is_job_pending(),
-            "Async tasks are not supported by UI mods"
-        );
         Ok(Self {
-            render,
-            click,
-            start_drag,
-            drag,
-            titlebar_drag,
             context,
             runtime,
             deadline,
@@ -193,28 +117,113 @@ impl Script {
     }
 
     fn call<T>(&self, call: impl for<'js> FnOnce(Ctx<'js>) -> rquickjs::Result<T>) -> Result<T> {
-        *self
-            .deadline
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Script deadline unavailable"))? =
-            Instant::now() + DEADLINE;
-        let result = self.context.with(|cx| {
-            call(cx.clone())
-                .catch(&cx)
-                .map_err(|error| anyhow::anyhow!("{error}"))
-        })?;
-        ensure!(
-            !self.runtime.is_job_pending(),
-            "Async tasks are not supported by UI mods"
-        );
-        Ok(result)
+        *self.deadline.lock().expect("mod deadline lock poisoned") = Instant::now() + DEADLINE;
+        self.context.with(|cx| {
+            (|| {
+                let result = call(cx.clone())?;
+                drain_microtasks(&cx)?;
+                Ok(result)
+            })()
+            .catch(&cx)
+            .map_err(|error| anyhow::anyhow!("{error}"))
+        })
+    }
+}
+
+fn drain_microtasks(cx: &Ctx<'_>) -> rquickjs::Result<()> {
+    // rquickjs only exposes an unbounded drain on a synchronous VM. Step the
+    // queue under Context::with's runtime lock; this VM has exactly one context
+    // and exposes no Rust callbacks that could panic from a queued job.
+    unsafe {
+        let runtime = qjs::JS_GetRuntime(cx.as_raw().as_ptr());
+        for _ in 0..MAX_MICROTASKS {
+            let mut context = std::ptr::null_mut();
+            match qjs::JS_ExecutePendingJob(runtime, &mut context) {
+                0 => return Ok(()),
+                result if result < 0 => return Err(Error::Exception),
+                _ => {}
+            }
+        }
+        if qjs::JS_IsJobPending(runtime) {
+            return Err(Error::new_from_js_message(
+                "Promise queue",
+                "mod callback",
+                "microtask limit exceeded",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub struct Script {
+    // Persistent values must be dropped before the runtime.
+    render: Persistent<Function<'static>>,
+    click: Persistent<Function<'static>>,
+    start_drag: Persistent<Function<'static>>,
+    drag: Persistent<Function<'static>>,
+    fire: Persistent<Function<'static>>,
+    pending: Persistent<Function<'static>>,
+    close: Persistent<Function<'static>>,
+    pub titlebar_drag: bool,
+    mode: Mode,
+    vm: Vm,
+}
+
+impl Script {
+    pub fn new(source: Arc<Sources>, props: &Value, snapshot: &str, mode: Mode) -> Result<Self> {
+        let vm = Vm::new()?;
+        let resolver = ModResolver::default();
+        let sealed = resolver.seal_flag();
+        vm.runtime.set_loader(resolver, ModLoader::Snapshot(source));
+        let props = serde_json::to_string(props)?;
+        ensure!(props.len() <= 16 * 1024, "Mod props are too large");
+        let (render, click, start_drag, drag, fire, pending, close, titlebar_drag) =
+            vm.call(|cx| {
+                let driver = Module::declare(cx.clone(), DRIVER, include_str!("api/driver.js"))?;
+                sealed.store(true, Ordering::Relaxed);
+                let (driver, initialization) = driver.eval()?;
+                initialization.result::<()>().ok_or_else(|| {
+                    Error::new_from_js_message("module", "mod", "top-level await is not supported")
+                })??;
+                let initialize: Function = driver.get("init")?;
+                let titlebar_drag =
+                    initialize.call::<_, bool>((props.as_str(), snapshot, mode == Mode::Check))?;
+                let get =
+                    |name| Ok::<_, Error>(Persistent::save(&cx, driver.get::<_, Function>(name)?));
+                Ok((
+                    get("render")?,
+                    get("click")?,
+                    get("startDrag")?,
+                    get("drag")?,
+                    get("fire")?,
+                    get("pending")?,
+                    get("close")?,
+                    titlebar_drag,
+                ))
+            })?;
+
+        let script = Self {
+            render,
+            click,
+            start_drag,
+            drag,
+            fire,
+            pending,
+            close,
+            titlebar_drag,
+            mode,
+            vm,
+        };
+        // Surface a rejected async init immediately, before installing a copy.
+        script.pending()?;
+        Ok(script)
     }
 
     fn decode<T: serde::de::DeserializeOwned>(
         &self,
         call: impl for<'js> FnOnce(Ctx<'js>) -> rquickjs::Result<String>,
     ) -> Result<T> {
-        let json = self.call(call)?;
+        let json = self.vm.call(call)?;
         if json.len() > MAX_OUTPUT {
             bail!("UI output is too large");
         }
@@ -228,15 +237,16 @@ impl Script {
         Ok(node)
     }
 
-    pub fn click(&self, index: usize, snapshot: &str) -> Result<Click> {
-        let event: Click =
+    pub fn click(&self, index: usize, snapshot: &str) -> Result<Vec<Request>> {
+        let requests: Vec<Request> =
             self.decode(|cx| self.click.clone().restore(&cx)?.call((index, snapshot)))?;
-        ensure!(event.requests.len() <= 4, "Too many commands in this event");
-        Ok(event)
+        ensure!(requests.len() <= 4, "Too many commands in this event");
+        Ok(requests)
     }
 
     pub fn start_drag(&self, callback: Option<usize>) -> Result<()> {
-        self.call(|cx| self.start_drag.clone().restore(&cx)?.call((callback,)))
+        self.vm
+            .call(|cx| self.start_drag.clone().restore(&cx)?.call((callback,)))
     }
 
     pub fn drag(
@@ -244,8 +254,8 @@ impl Script {
         position: Point<Pixels>,
         delta: Point<Pixels>,
         snapshot: &str,
-    ) -> Result<Drag> {
-        self.decode(|cx| {
+    ) -> Result<bool> {
+        self.vm.call(|cx| {
             self.drag.clone().restore(&cx)?.call((
                 position.x.as_f32(),
                 position.y.as_f32(),
@@ -255,126 +265,56 @@ impl Script {
             ))
         })
     }
+
+    pub fn pending(&self) -> Result<Pending> {
+        let pending: Pending = self.decode(|cx| self.pending.clone().restore(&cx)?.call(()))?;
+        let mut pending = pending.validate()?;
+        if self.mode == Mode::Check {
+            pending.jobs.clear();
+        }
+        Ok(pending)
+    }
+
+    pub fn fire(&self, id: u32, snapshot: &str) -> Result<()> {
+        ensure!(self.mode == Mode::Live, "Check mode cannot run jobs");
+        self.vm
+            .call(|cx| self.fire.clone().restore(&cx)?.call((id, snapshot)))
+    }
+
+    pub async fn finish<F: Future<Output = ()>>(
+        self,
+        now: impl Fn() -> Instant,
+        sleep: impl Fn(Duration) -> F,
+        authorized: impl Fn() -> bool,
+    ) -> Result<()> {
+        if self.mode == Mode::Check || !authorized() {
+            return Ok(());
+        }
+        let started = now();
+        let elapsed = || now().saturating_duration_since(started);
+        self.vm
+            .call::<()>(|cx| self.close.clone().restore(&cx)?.call(()))?;
+        let mut pending = self.pending()?;
+        let mut jobs = std::mem::take(&mut pending.jobs);
+        jobs.sort_by_key(|job| job.delay());
+        for job in jobs {
+            if pending.closed || elapsed() >= CLOSE_BUDGET || job.delay() >= CLOSE_BUDGET {
+                break;
+            }
+            let delay = job.delay().saturating_sub(elapsed());
+            if !delay.is_zero() {
+                sleep(delay).await;
+            }
+            if elapsed() >= CLOSE_BUDGET || !authorized() {
+                break;
+            }
+            self.fire(job.id, "{}")?;
+            pending = self.pending()?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn renders_project_health_and_dispatches_click() -> Result<()> {
-        let summary = r#"{"diagnostics":{"errors":2,"warnings":1}}"#;
-        let script = Script::new(
-            include_str!("project-health/main.js").into(),
-            &Value::Null,
-            summary,
-        )?;
-        let Node::Element { children, .. } = script.render(summary)? else {
-            bail!("expected an element");
-        };
-        assert!(matches!(&children[1], Node::Text(text) if text == "2 errors · 1 warning"));
-        assert_eq!(
-            script.click(0, summary)?.requests[0].command,
-            "diagnostics.open"
-        );
-        let split = script.click(1, summary)?;
-        assert_eq!(split.requests[0].command, "pane.split");
-        assert_eq!(
-            split.requests[0].args,
-            json!({
-                "direction": "right",
-                "mod": "project-health",
-                "props": { "inSplit": true }
-            })
-        );
-        assert!(script.render("{}").is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn reuses_view_state_and_invalidates_after_click() -> Result<()> {
-        let script = Script::new(
-            r#"
-            import { View, div } from "gpui-kit";
-            export default class Counter extends View {
-              init(props) { this.count = props.start; }
-              render() {
-                return div().id("counter").on_click((event, cx) => {
-                  this.count++;
-                  cx.notify();
-                }).child(this.count);
-              }
-            }"#
-            .into(),
-            &json!({ "start": 4 }),
-            "{}",
-        )?;
-        assert!(
-            matches!(script.render("{}")?, Node::Element { children, .. }
-            if matches!(&children[0], Node::Text(text) if text == "4"))
-        );
-        assert!(script.click(0, "{}")?.dirty);
-        assert!(
-            matches!(script.render("{}")?, Node::Element { children, .. }
-            if matches!(&children[0], Node::Text(text) if text == "5"))
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn denies_unregistered_modules_and_render_time_commands() -> Result<()> {
-        for name in ["std", "os", "fs", "@jeg/host", "./other.js"] {
-            let source = format!("import '{name}'; export default class {{}}");
-            assert!(
-                Script::new(source.into(), &Value::Null, "{}").is_err(),
-                "{name}"
-            );
-        }
-
-        let script = Script::new(
-            r#"import { run } from "jeg";
-                export default class { render() { run("diagnostics.open"); } }"#
-                .into(),
-            &Value::Null,
-            "{}",
-        )?;
-        assert!(script.render("{}").is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn limits_vm_allocations() -> Result<()> {
-        let script = Script::new(
-            "export default class { render() { return 'x'.repeat(16 * 1024 * 1024) } }".into(),
-            &Value::Null,
-            "{}",
-        )?;
-        let error = script
-            .render("{}")
-            .err()
-            .context("Oversized allocation succeeded")?;
-        assert!(error.to_string().contains("out of memory"), "{error:#}");
-        Ok(())
-    }
-
-    #[test]
-    fn aborts_unbounded_init_and_render() -> Result<()> {
-        assert!(
-            Script::new(
-                "while (true) {} export default class {}".into(),
-                &Value::Null,
-                "{}",
-            )
-            .is_err()
-        );
-
-        let script = Script::new(
-            "export default class { render() { while (true) {} } }".into(),
-            &Value::Null,
-            "{}",
-        )?;
-        assert!(script.render("{}").is_err());
-        Ok(())
-    }
-}
+#[path = "runtime/tests.rs"]
+mod tests;

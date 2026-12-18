@@ -17,13 +17,13 @@ use anyhow::{Context as _, Result, bail, ensure};
 use catalog::{Definition, Permission, Surface};
 use command_palette_hooks::CommandPaletteContributions;
 use gpui::{
-    Action, AnyElement, App, AppContext as _, Context, DismissEvent, DragMoveEvent, Entity,
-    EntityId, EventEmitter, FocusHandle, Focusable, Global, IntoElement, Pixels, Point,
-    SharedString, Subscription, WeakEntity,
+    Action, AnyElement, AnyWindowHandle, App, AppContext as _, Context, DismissEvent,
+    DragMoveEvent, Entity, EntityId, EventEmitter, FocusHandle, Focusable, Global, IntoElement,
+    Pixels, Point, SharedString, Subscription, Task, WeakEntity,
 };
 use project::Project;
 use reload::Registry;
-use runtime::{Node, Request, Script};
+use runtime::{Mode, Node, Queue, Request, Script};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::cell::{Cell, OnceCell};
@@ -152,16 +152,14 @@ fn open_view(
             .cloned()
             .context("UI mod is unavailable")?
     };
-    let source = definition
-        .source
-        .clone()
-        .context("UI mod is not approved")?;
+    ensure!(definition.source.is_some(), "UI mod is not approved");
     ensure!(
         definition.still_authorized(paths::config_dir()),
         "UI mod is no longer approved or installed"
     );
     let project = workspace.project().downgrade();
     let owner = cx.entity().downgrade();
+    let window_handle = window.window_handle();
 
     let panel = if action.surface == Surface::Dock {
         Some(
@@ -187,7 +185,17 @@ fn open_view(
             registry.views.len() < MAX_VIEWS,
             "Close a UI mod view before opening another"
         );
-        let view = cx.new(|cx| ModView::new(definition, source, props, owner, project, cx));
+        let view = cx.new(|cx| {
+            ModView::new(
+                definition,
+                props,
+                owner,
+                project,
+                action.surface,
+                window_handle,
+                cx,
+            )
+        });
         registry.views.push(view.downgrade());
         Ok::<_, anyhow::Error>(view)
     })?;
@@ -304,13 +312,6 @@ impl Panel for ModsPanel {
     fn activation_priority(&self) -> u32 {
         0
     }
-
-    fn set_active(&mut self, active: bool, _: &mut Window, cx: &mut Context<Self>) {
-        if !active {
-            self.selected = None;
-            cx.notify();
-        }
-    }
 }
 
 impl Render for ModsPanel {
@@ -408,6 +409,10 @@ struct ModView {
     workspace: WeakEntity<Workspace>,
     project: WeakEntity<Project>,
     props: Value,
+    surface: Surface,
+    window: AnyWindowHandle,
+    visible: bool,
+    jobs: Queue<Task<()>>,
     runtime_generation: u64,
     active_drag: bool,
     snapshot_generation: u64,
@@ -416,6 +421,8 @@ struct ModView {
     dirty: bool,
     error: Option<String>,
     _project_subscription: Option<Subscription>,
+    _release: Subscription,
+    _quit: Subscription,
 }
 
 struct ModDrag {
@@ -454,19 +461,40 @@ impl ModDrag {
 impl ModView {
     fn new(
         definition: Arc<Definition>,
-        source: Arc<str>,
         props: Value,
         workspace: WeakEntity<Workspace>,
         project: WeakEntity<Project>,
+        surface: Surface,
+        window: AnyWindowHandle,
         cx: &mut Context<Self>,
     ) -> Self {
-        let result = Self::prepare_script(&definition, source, &props, Some(&project), cx);
+        let result = Self::prepare(&definition, &props, Some(&project), Mode::Live, cx);
+        let release = cx.on_release(|view, cx| {
+            if let Some((script, definition)) = view.take_script() {
+                let executor = cx.background_executor().clone();
+                cx.spawn(async move |_| finish_script(script, definition, executor).await)
+                    .detach();
+            }
+        });
+        let quit = cx.on_app_quit(|view, cx| {
+            let script = view.take_script();
+            let executor = cx.background_executor().clone();
+            async move {
+                if let Some((script, definition)) = script {
+                    finish_script(script, definition, executor).await;
+                }
+            }
+        });
         let mut view = Self {
             focus: cx.focus_handle(),
             definition: definition.clone(),
             workspace,
             project,
             props,
+            surface,
+            window,
+            visible: false,
+            jobs: Queue::new(),
             runtime_generation: 0,
             active_drag: false,
             snapshot_generation: 0,
@@ -475,6 +503,8 @@ impl ModView {
             dirty: false,
             error: None,
             _project_subscription: None,
+            _release: release,
+            _quit: quit,
         };
         match result {
             Ok((script, tree)) => view.install(definition, script, tree, cx),
@@ -487,29 +517,17 @@ impl ModView {
         definition: &Definition,
         props: &Value,
         project: Option<&WeakEntity<Project>>,
+        mode: Mode,
         cx: &App,
     ) -> Result<(Script, Node)> {
-        Self::prepare_script(
-            definition,
-            definition.source.clone().context("No source")?,
-            props,
-            project,
-            cx,
-        )
-    }
-
-    fn prepare_script(
-        definition: &Definition,
-        source: Arc<str>,
-        props: &Value,
-        project: Option<&WeakEntity<Project>>,
-        cx: &App,
-    ) -> Result<(Script, Node)> {
-        let snapshot = snapshot(definition, project, cx);
-        let script = Script::new(source, props, &snapshot).context("Mod initialization failed")?;
+        let snapshot = snapshot(definition, project, false, cx);
+        let source = definition.source.clone().context("No source")?;
+        let script =
+            Script::new(source, props, &snapshot, mode).context("Mod initialization failed")?;
         let tree = script
             .render(&snapshot)
             .context("Initial mod render failed")?;
+        script.pending()?;
         Ok((script, tree))
     }
 
@@ -520,11 +538,16 @@ impl ModView {
         tree: Node,
         cx: &mut Context<Self>,
     ) {
+        if let Some((old, previous)) = self.take_script() {
+            let executor = cx.background_executor().clone();
+            cx.spawn(async move |_, _| finish_script(old, previous, executor).await)
+                .detach();
+        }
         self.definition = definition;
         self.script = Some(script);
         self.tree = Some(tree);
         self.error = None;
-        self.dirty = false;
+        self.dirty = true; // The staged render did not have a live window.
         self.runtime_generation += 1;
         self.snapshot_generation += 1;
         self.active_drag = false;
@@ -548,13 +571,128 @@ impl ModView {
                     }
                 })
             });
+        self.sync_jobs(cx);
         cx.notify();
+    }
+
+    fn take_script(&mut self) -> Option<(Script, Arc<Definition>)> {
+        self.jobs.cancel();
+        self.script
+            .take()
+            .map(|script| (script, self.definition.clone()))
+    }
+
+    fn sync_jobs(&mut self, cx: &mut Context<Self>) {
+        let Some(script) = &self.script else { return };
+        let pending = match script.pending() {
+            Ok(pending) => pending,
+            Err(error) => {
+                self.fail(error, cx);
+                return;
+            }
+        };
+        if pending.dirty {
+            self.dirty = true;
+            cx.notify();
+        }
+        let generation = self.runtime_generation;
+        let window = self.window;
+        self.jobs.reconcile(pending.jobs, |job| {
+            let timer = cx.background_executor().timer(job.delay());
+            cx.spawn(async move |view, cx| {
+                timer.await;
+                window
+                    .update(cx, |_, window, cx| {
+                        let _ = view
+                            .update(cx, |view, cx| view.fire_job(job.id, generation, window, cx));
+                    })
+                    .ok();
+            })
+        });
+    }
+
+    fn fire_job(&mut self, id: u32, generation: u64, window: &Window, cx: &mut Context<Self>) {
+        if generation != self.runtime_generation || !self.authorized(cx) {
+            return;
+        }
+        let Some(_running) = self.jobs.take(id) else {
+            return;
+        };
+        // Keep the current task alive until this update has finished.
+        let visible = self.is_visible(window, cx);
+        let snapshot = snapshot(&self.definition, Some(&self.project), visible, cx);
+        if let Some(script) = &self.script {
+            if let Err(error) = script.fire(id, &snapshot) {
+                self.fail(error, cx);
+                return;
+            }
+            self.sync_jobs(cx);
+        }
+    }
+
+    fn is_visible(&self, window: &Window, cx: &Context<Self>) -> bool {
+        if !window.is_visible()
+            || Workspace::for_window(window, cx)
+                .is_none_or(|owner| owner.downgrade() != self.workspace)
+        {
+            return false;
+        }
+        let Some(owner) = self.workspace.upgrade() else {
+            return false;
+        };
+        let workspace = owner.read(cx);
+        match self.surface {
+            Surface::Tab | Surface::Split => workspace.panes().iter().any(|pane| {
+                workspace
+                    .zoomed_item()
+                    .is_none_or(|zoomed| zoomed == &pane.downgrade().into())
+                    && pane
+                        .read(cx)
+                        .active_item()
+                        .is_some_and(|item| item.item_id() == cx.entity_id())
+            }),
+            Surface::Dock => workspace.panel::<ModsPanel>(cx).is_some_and(|panel| {
+                workspace
+                    .zoomed_item()
+                    .is_none_or(|zoomed| zoomed == &panel.downgrade().into())
+                    && workspace
+                        .right_dock()
+                        .read(cx)
+                        .visible_panel()
+                        .is_some_and(|active| active.panel_id() == panel.entity_id())
+            }),
+            Surface::Modal => workspace
+                .active_modal::<ModModal>(cx)
+                .is_some_and(|modal| modal.read(cx).view.entity_id() == cx.entity_id()),
+            Surface::Overlay => {
+                // The workspace renders only the top floating view; earlier copies
+                // still own their VM and timers.
+                cx.global::<Mods>()
+                    .0
+                    .read(cx)
+                    .views
+                    .iter()
+                    .rev()
+                    .find_map(|weak| {
+                        if *weak == cx.weak_entity() {
+                            return Some(true);
+                        }
+                        weak.upgrade().and_then(|view| {
+                            let view = view.read(cx);
+                            (view.workspace == self.workspace && view.surface == Surface::Overlay)
+                                .then_some(false)
+                        })
+                    })
+                    .unwrap_or(false)
+            }
+        }
     }
 
     fn unload(&mut self, cx: &mut Context<Self>) {
         self.runtime_generation += 1;
         self.snapshot_generation += 1;
         self.active_drag = false;
+        self.jobs.cancel();
         self.script = None;
         self.tree = None;
         self._project_subscription = None;
@@ -589,14 +727,16 @@ impl ModView {
             return;
         }
         let Some(script) = &self.script else { return };
-        let snapshot = snapshot(&self.definition, Some(&self.project), cx);
+        let snapshot = snapshot(
+            &self.definition,
+            Some(&self.project),
+            self.is_visible(window, cx),
+            cx,
+        );
         match script.click(index, &snapshot) {
-            Ok(event) => {
-                if event.dirty {
-                    self.dirty = true;
-                    cx.notify();
-                }
-                if !event.requests.is_empty() {
+            Ok(requests) => {
+                self.sync_jobs(cx);
+                if !requests.is_empty() {
                     let origin = cx.entity().downgrade();
                     let owner = self.workspace.clone();
                     let definition = self.definition.clone();
@@ -618,7 +758,7 @@ impl ModView {
                             return;
                         }
                         workspace.update(cx, |workspace, cx| {
-                            for request in event.requests {
+                            for request in requests {
                                 if let Err(error) =
                                     dispatch(&definition, request, workspace, window, cx)
                                 {
@@ -662,6 +802,7 @@ impl ModView {
         &mut self,
         position: Point<Pixels>,
         delta: Point<Pixels>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
         if !self.active_drag || !self.authorized(cx) {
@@ -670,14 +811,16 @@ impl ModView {
         let Some(script) = &self.script else {
             return false;
         };
-        let snapshot = snapshot(&self.definition, Some(&self.project), cx);
+        let snapshot = snapshot(
+            &self.definition,
+            Some(&self.project),
+            self.is_visible(window, cx),
+            cx,
+        );
         match script.drag(position, delta, &snapshot) {
-            Ok(event) => {
-                if event.dirty {
-                    self.dirty = true;
-                    cx.notify();
-                }
-                event.accepted
+            Ok(accepted) => {
+                self.sync_jobs(cx);
+                accepted
             }
             Err(error) => {
                 self.fail(error, cx);
@@ -744,16 +887,19 @@ impl ModView {
 }
 
 impl Render for ModView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.dirty {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let visible = window.is_visible();
+        if self.dirty || self.visible != visible {
+            self.visible = visible;
             self.dirty = false;
             self.authorized(cx);
             if let Some(script) = &self.script {
-                let snapshot = snapshot(&self.definition, Some(&self.project), cx);
+                let snapshot = snapshot(&self.definition, Some(&self.project), visible, cx);
                 match script.render(&snapshot) {
                     Ok(tree) => {
                         self.snapshot_generation += 1;
                         self.tree = Some(tree);
+                        self.sync_jobs(cx);
                     }
                     Err(error) => self.fail(error, cx),
                 }
@@ -763,14 +909,21 @@ impl Render for ModView {
             .track_focus(&self.focus)
             .id("jeg-mod-view")
             .overflow_y_scroll()
-            .on_drag_move(cx.listener(|view, event: &DragMoveEvent<ModDrag>, _, cx| {
-                let drag = event.drag(cx);
-                if drag.owner == cx.entity_id()
-                    && let Some(start) = drag.pointer_start.get()
-                {
-                    view.drag(event.event.position, event.event.position - start, cx);
-                }
-            }))
+            .on_drag_move(
+                cx.listener(|view, event: &DragMoveEvent<ModDrag>, window, cx| {
+                    let drag = event.drag(cx);
+                    if drag.owner == cx.entity_id()
+                        && let Some(start) = drag.pointer_start.get()
+                    {
+                        view.drag(
+                            event.event.position,
+                            event.event.position - start,
+                            window,
+                            cx,
+                        );
+                    }
+                }),
+            )
             .when_some(self.error.clone(), |root, error| {
                 root.child(Label::new(error).color(ui::Color::Error))
             })
@@ -905,8 +1058,8 @@ impl Render for FloatingMod {
                 overlay.close(window, cx);
             }))
             .when(draggable, |card| {
-                card.on_drag_move(
-                    cx.listener(|overlay, event: &DragMoveEvent<ModDrag>, _, cx| {
+                card.on_drag_move(cx.listener(
+                    |overlay, event: &DragMoveEvent<ModDrag>, window, cx| {
                         let drag = event.drag(cx);
                         if drag.owner != cx.entity_id() {
                             return;
@@ -916,15 +1069,15 @@ impl Render for FloatingMod {
                         };
                         let origin = *drag.pane_origin.get_or_init(|| event.bounds.origin);
                         let delta = event.event.position - start;
-                        let accepted = overlay
-                            .view
-                            .update(cx, |view, cx| view.drag(event.event.position, delta, cx));
+                        let accepted = overlay.view.update(cx, |view, cx| {
+                            view.drag(event.event.position, delta, window, cx)
+                        });
                         if accepted {
                             overlay.position = Some(origin + delta);
                             cx.notify();
                         }
-                    }),
-                )
+                    },
+                ))
             })
             .child(
                 h_flex()
@@ -968,16 +1121,39 @@ impl Render for FloatingMod {
     }
 }
 
-fn snapshot(definition: &Definition, project: Option<&WeakEntity<Project>>, cx: &App) -> String {
+async fn finish_script(
+    script: Script,
+    definition: Arc<Definition>,
+    executor: gpui::BackgroundExecutor,
+) {
+    let result = script
+        .finish(
+            std::time::Instant::now,
+            |delay| executor.timer(delay),
+            || definition.still_authorized(paths::config_dir()),
+        )
+        .await;
+    if let Err(error) = result {
+        log::warn!("UI mod {} close failed: {error:#}", definition.id);
+    }
+}
+
+fn snapshot(
+    definition: &Definition,
+    project: Option<&WeakEntity<Project>>,
+    visible: bool,
+    cx: &App,
+) -> String {
+    let mut snapshot = json!({ "visible": visible });
     if definition.allows(Permission::ReadDiagnostics) {
         let summary = project
             .and_then(WeakEntity::upgrade)
             .map(|project| project.read(cx).diagnostic_summary(false, cx))
             .unwrap_or_default();
-        json!({ "diagnostics": { "errors": summary.error_count, "warnings": summary.warning_count } }).to_string()
-    } else {
-        "{}".to_string()
+        snapshot["diagnostics"] =
+            json!({ "errors": summary.error_count, "warnings": summary.warning_count });
     }
+    snapshot.to_string()
 }
 
 #[derive(Deserialize)]

@@ -1,25 +1,24 @@
-import { begin } from "@jeg/host";
+import { scope, close as closeView, setChecking } from "@jeg/scope";
+export { fire, pending } from "@jeg/scope";
 import Mod from "@jeg/main";
 
 let view;
 let callbacks = [];
 let dragCallbacks = [];
 let dragHandler;
-let dirty = true;
-const cx = Object.freeze({ notify() { dirty = true; } });
 
-export function init(props, context) {
-  begin(JSON.parse(context), undefined);
-  view = new Mod();
-  view.init?.(JSON.parse(props), cx);
+export function init(props, context, checking) {
+  setChecking(checking);
+  scope(context, "init", cx => {
+    view = new Mod();
+    return view.init?.(JSON.parse(props), cx);
+  });
   return typeof view.onDrag === "function";
 }
 
 export function render(context) {
-  begin(JSON.parse(context), undefined);
   callbacks = [];
   dragCallbacks = [];
-  dirty = false;
   let nodes = 0;
 
   function describe(element, depth) {
@@ -47,19 +46,13 @@ export function render(context) {
     };
   }
 
-  return encode(describe(view.render(cx), 0));
+  return scope(context, "render", cx => encode(describe(view.render(cx), 0)));
 }
 
 export function click(index, context) {
   const requests = [];
-  begin(JSON.parse(context), requests);
-  dirty = false;
-  try {
-    callbacks[index](Object.freeze({ type: "click" }), cx);
-    return encode({ dirty, requests });
-  } finally {
-    begin(undefined, undefined);
-  }
+  scope(context, "event", cx => callbacks[index](Object.freeze({ type: "click" }), cx), requests);
+  return encode(requests);
 }
 
 export function startDrag(index) {
@@ -67,15 +60,14 @@ export function startDrag(index) {
 }
 
 export function drag(x, y, deltaX, deltaY, context) {
-  begin(JSON.parse(context), undefined);
-  dirty = false;
-  try {
+  return scope(context, "drag", cx => {
     const event = Object.freeze({ type: "drag", x, y, deltaX, deltaY });
-    const accepted = dragHandler(event, cx) !== false;
-    return encode({ dirty, accepted });
-  } finally {
-    begin(undefined, undefined);
-  }
+    return dragHandler(event, cx) !== false;
+  });
+}
+
+export function close() {
+  closeView(view);
 }
 
 function encode(value) {

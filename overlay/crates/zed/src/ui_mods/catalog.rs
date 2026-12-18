@@ -1,3 +1,4 @@
+use super::runtime::Sources;
 use anyhow::{Context as _, Result, ensure};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -8,7 +9,6 @@ use std::sync::Arc;
 
 pub(super) const MAX_DISK_MODS: usize = 64;
 const MAX_MANIFEST_BYTES: u64 = 16 * 1024;
-const MAX_SCRIPT_BYTES: u64 = 128 * 1024;
 pub const BUILTIN_ID: &str = "project-health";
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -58,7 +58,7 @@ pub struct Definition {
     pub id: String,
     pub manifest: Manifest,
     // An unapproved mod's entry point isn't even read.
-    pub source: Option<Arc<str>>,
+    pub source: Option<Arc<Sources>>,
 }
 
 impl Definition {
@@ -85,7 +85,9 @@ impl Catalog {
         catalog.insert(
             BUILTIN_ID,
             manifest,
-            Some(include_str!("project-health/main.js").into()),
+            Some(Arc::new(Sources::single(include_str!(
+                "project-health/main.js"
+            )))),
         );
 
         match grants(config) {
@@ -125,8 +127,8 @@ impl Catalog {
             let mut source = None;
             if approved(&catalog.grants, &id, &manifest) {
                 let script_path = mod_file(&id, "main.js");
-                match read_file(&config.join(&script_path), MAX_SCRIPT_BYTES) {
-                    Ok(script) => source = Some(script.into()),
+                match Sources::read(&config.join("mods").join(&id)) {
+                    Ok(script) => source = Some(Arc::new(script)),
                     Err(error) => {
                         catalog.errors.insert(script_path, format!("{error:#}"));
                     }
@@ -142,7 +144,7 @@ impl Catalog {
             && mod_files_exist(config, &definition.id)
     }
 
-    fn insert(&mut self, id: &str, manifest: Manifest, source: Option<Arc<str>>) {
+    fn insert(&mut self, id: &str, manifest: Manifest, source: Option<Arc<Sources>>) {
         self.mods.insert(
             id.to_owned(),
             Arc::new(Definition {
