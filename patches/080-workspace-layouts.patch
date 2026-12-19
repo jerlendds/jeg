@@ -1,0 +1,141 @@
+diff --git a/crates/workspace/Cargo.toml b/crates/workspace/Cargo.toml
+index 17b450e011e463c933c9f838b437b8dc72b11d90..49b4fcbaf562427446e24e46020920c486dc295e 100644
+--- a/crates/workspace/Cargo.toml
++++ b/crates/workspace/Cargo.toml
+@@ -57,6 +57,7 @@ remote.workspace = true
+ schemars.workspace = true
+ serde.workspace = true
+ serde_json.workspace = true
++tempfile.workspace = true
+ session.workspace = true
+ settings.workspace = true
+ smallvec.workspace = true
+@@ -88,5 +89,4 @@ paths.workspace = true
+ pretty_assertions.workspace = true
+ proptest.workspace = true
+ proptest-derive.workspace = true
+-tempfile.workspace = true
+ zlog.workspace = true
+diff --git a/crates/workspace/src/dock.rs b/crates/workspace/src/dock.rs
+index aba52db7a237c33f96f0c0448971d81b80d195b8..1d8de823726e5a77f45f5c307f2cda6a9a09bf50 100644
+--- a/crates/workspace/src/dock.rs
++++ b/crates/workspace/src/dock.rs
+@@ -532,6 +532,15 @@ impl Dock {
+             .position(|entry| entry.panel.remote_id() == Some(panel_id))
+     }
+ 
++    pub(crate) fn jeg_panel(&self, key: &str, cx: &App) -> Option<AnyView> {
++        self.panel_entries.iter()
++            .find(|entry| {
++                (entry.panel.panel_key() == key || entry.panel.persistent_name() == key)
++                    && entry.panel.enabled(cx)
++            })
++            .map(|entry| entry.panel.to_any())
++    }
++
+     pub fn panel_for_id(&self, panel_id: EntityId) -> Option<&Arc<dyn PanelHandle>> {
+         self.panel_entries
+             .iter()
+diff --git a/crates/workspace/src/pane.rs b/crates/workspace/src/pane.rs
+index 2f84ee06d324f4a8f1edb392d2c20f9713a3b5c3..27a22bc9ce2aa184c2bf7ceb44e9f9c03398da90 100644
+--- a/crates/workspace/src/pane.rs
++++ b/crates/workspace/src/pane.rs
+@@ -4616,12 +4616,21 @@ impl Render for Pane {
+                     })
+                     .map(|div| {
+                         if let Some(item) = self.active_item() {
++                            let in_layout = self.workspace.upgrade().is_some_and(|workspace| {
++                                crate::jeg_layout::contains_view(workspace.read(cx), item.item_id())
++                            });
+                             div.id("pane_placeholder")
+                                 .v_flex()
+                                 .size_full()
+                                 .overflow_hidden()
+                                 .child(self.toolbar.clone())
+-                                .child(item.to_any_view())
++                                .map(|pane| {
++                                    if in_layout {
++                                        pane.child(ui::Label::new("Shown in the workspace layout"))
++                                    } else {
++                                        pane.child(item.to_any_view())
++                                    }
++                                })
+                         } else {
+                             let placeholder = div
+                                 .id("pane_placeholder")
+diff --git a/crates/workspace/src/workspace.rs b/crates/workspace/src/workspace.rs
+index c52547412d395fb7d0707c0c76c1d0e07811c14c..188aae3727ab3bc7b8c7b16f467dbe43a0598a58 100644
+--- a/crates/workspace/src/workspace.rs
++++ b/crates/workspace/src/workspace.rs
+@@ -3,6 +3,8 @@ pub mod dock;
+ pub mod history_manager;
+ pub mod invalid_item_view;
+ pub mod item;
++#[path = "jeg_layout/mod.rs"]
++pub mod jeg_layout;
+ mod modal_layer;
+ mod multi_workspace;
+ #[cfg(test)]
+@@ -1716,6 +1718,8 @@ pub struct Workspace {
+     status_bar: Entity<StatusBar>,
+     pub(crate) modal_layer: Entity<ModalLayer>,
+     pub(crate) floating_layer: Entity<FloatingLayer>,
++    jeg_layout_claims: std::collections::HashSet<EntityId>,
++    jeg_layout_editor_visible: bool,
+     toast_layer: Entity<ToastLayer>,
+     titlebar_item: Option<AnyView>,
+     window_tabs_item: Option<AnyView>,
+@@ -2236,6 +2240,8 @@ impl Workspace {
+             status_bar,
+             modal_layer,
+             floating_layer,
++            jeg_layout_claims: Default::default(),
++            jeg_layout_editor_visible: true,
+             toast_layer,
+             titlebar_item: None,
+             window_tabs_item: None,
+@@ -10346,6 +10352,22 @@ impl Render for Workspace {
+             .map(|(_, notification)| notification.entity_id())
+             .collect::<Vec<_>>();
+         let bottom_dock_layout = WorkspaceSettings::get_global(cx).bottom_dock_layout;
++        let composition = jeg_layout::prepare(self, window, cx);
++        let claims = composition.as_ref().map(|layout| layout.claims.clone()).unwrap_or_default();
++        let shows_editor = composition.as_ref().is_none_or(|layout| layout.shows_editor());
++        if self.jeg_layout_claims != claims || self.jeg_layout_editor_visible != shows_editor {
++            self.jeg_layout_claims = claims;
++            self.jeg_layout_editor_visible = shows_editor;
++            let panes: Vec<_> = self.panes.iter().map(Entity::entity_id).chain(
++                self.all_docks().iter().filter_map(|dock| {
++                    dock.read(cx).active_panel()?.pane(cx).map(|pane| pane.entity_id())
++                }),
++            ).collect();
++            for pane in panes {
++                App::notify(cx, pane);
++            }
++            cx.notify();
++        }
+ 
+         let pane_render_context = PaneRenderContext {
+             follower_states: &self.follower_states,
+@@ -10509,7 +10531,12 @@ impl Render for Workspace {
+                                     },
+                                 ))
+                             })
+-                            .child({
++                            .child(if let Some(composition) = composition {
++                                composition.render(
++                                    |cx| self.render_center(&pane_render_context, window, cx).into_any_element(),
++                                    cx,
++                                )
++                            } else {
+                                 match bottom_dock_layout {
+                                     BottomDockLayout::Full => div()
+                                         .flex()
+@@ -10750,6 +10777,7 @@ impl Render for Workspace {
+                                             cx,
+                                         )),
+                                 }
++                                .into_any_element()
+                             })
+                             .children(self.zoomed.as_ref().and_then(|view| {
+                                 let zoomed_view = view.upgrade()?;

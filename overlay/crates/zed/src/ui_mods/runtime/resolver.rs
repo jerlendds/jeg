@@ -85,6 +85,7 @@ impl Resolver for ModResolver {
             "gpui-kit" | "gpui-base" | "jeg" => Ok(name.into()),
             "@jeg/host" if matches!(base, DRIVER | "jeg" | "@jeg/scope") => Ok(name.into()),
             "@jeg/scope" if base == DRIVER => Ok(name.into()),
+            "@jeg/state" if base == "@jeg/host" => Ok(name.into()),
             "@jeg/main" if base == DRIVER => Ok(ENTRY.into()),
             name if base.starts_with("local/") => relative(base, name).ok_or_else(denied),
             _ => Err(denied()),
@@ -174,6 +175,7 @@ impl Loader for ModLoader {
             "jeg" => include_str!("../api/jeg.js"),
             "@jeg/host" => include_str!("../api/host.js"),
             "@jeg/scope" => include_str!("scope.js"),
+            "@jeg/state" => include_str!("../state/bridge.js"),
             name if name.starts_with("local/") => {
                 let source = match self {
                     Self::Disk(graph) => graph

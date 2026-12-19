@@ -9,8 +9,8 @@ pub use resolver::Sources;
 use resolver::{ModLoader, ModResolver};
 use rquickjs::context::intrinsic;
 use rquickjs::{CatchResultExt, Context, Ctx, Error, Function, Module, Persistent, Runtime, qjs};
-pub use scheduler::Queue;
-use scheduler::{CLOSE_BUDGET, Pending};
+use scheduler::CLOSE_BUDGET;
+pub(super) use scheduler::{Pending, Queue};
 use serde::Deserialize;
 use serde_json::Value;
 use std::future::Future;
@@ -70,12 +70,7 @@ impl Node {
     }
 }
 
-#[derive(Deserialize)]
-pub struct Request {
-    pub command: String,
-    #[serde(default)]
-    pub args: Value,
-}
+use super::commands::Request;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -158,6 +153,7 @@ fn drain_microtasks(cx: &Ctx<'_>) -> rquickjs::Result<()> {
 pub struct Script {
     // Persistent values must be dropped before the runtime.
     render: Persistent<Function<'static>>,
+    complete: Persistent<Function<'static>>,
     click: Persistent<Function<'static>>,
     start_drag: Persistent<Function<'static>>,
     drag: Persistent<Function<'static>>,
@@ -177,7 +173,7 @@ impl Script {
         vm.runtime.set_loader(resolver, ModLoader::Snapshot(source));
         let props = serde_json::to_string(props)?;
         ensure!(props.len() <= 16 * 1024, "Mod props are too large");
-        let (render, click, start_drag, drag, fire, pending, close, titlebar_drag) =
+        let (render, click, complete, start_drag, drag, fire, pending, close, titlebar_drag) =
             vm.call(|cx| {
                 let driver = Module::declare(cx.clone(), DRIVER, include_str!("api/driver.js"))?;
                 sealed.store(true, Ordering::Relaxed);
@@ -193,6 +189,7 @@ impl Script {
                 Ok((
                     get("render")?,
                     get("click")?,
+                    get("complete")?,
                     get("startDrag")?,
                     get("drag")?,
                     get("fire")?,
@@ -205,6 +202,7 @@ impl Script {
         let script = Self {
             render,
             click,
+            complete,
             start_drag,
             drag,
             fire,
@@ -215,7 +213,7 @@ impl Script {
             vm,
         };
         // Surface a rejected async init immediately, before installing a copy.
-        script.pending()?;
+        script.collect_pending(false)?;
         Ok(script)
     }
 
@@ -238,10 +236,29 @@ impl Script {
     }
 
     pub fn click(&self, index: usize, snapshot: &str) -> Result<Vec<Request>> {
-        let requests: Vec<Request> =
-            self.decode(|cx| self.click.clone().restore(&cx)?.call((index, snapshot)))?;
+        self.requests(|cx| self.click.clone().restore(&cx)?.call((index, snapshot)))
+    }
+
+    fn requests(
+        &self,
+        call: impl for<'js> FnOnce(Ctx<'js>) -> rquickjs::Result<String>,
+    ) -> Result<Vec<Request>> {
+        let requests: Vec<Request> = self.decode(call)?;
         ensure!(requests.len() <= 4, "Too many commands in this event");
+        if self.mode == Mode::Check {
+            return Ok(Vec::new());
+        }
         Ok(requests)
+    }
+
+    pub fn complete(&self, ticket: u32, response: &Value) -> Result<()> {
+        let response = response.to_string();
+        self.vm.call(|cx| {
+            self.complete
+                .clone()
+                .restore(&cx)?
+                .call((ticket, response.as_str()))
+        })
     }
 
     pub fn start_drag(&self, callback: Option<usize>) -> Result<()> {
@@ -267,7 +284,12 @@ impl Script {
     }
 
     pub fn pending(&self) -> Result<Pending> {
-        let pending: Pending = self.decode(|cx| self.pending.clone().restore(&cx)?.call(()))?;
+        self.collect_pending(true)
+    }
+
+    fn collect_pending(&self, consume: bool) -> Result<Pending> {
+        let pending: Pending =
+            self.decode(|cx| self.pending.clone().restore(&cx)?.call((consume,)))?;
         let mut pending = pending.validate()?;
         if self.mode == Mode::Check {
             pending.jobs.clear();
@@ -275,10 +297,9 @@ impl Script {
         Ok(pending)
     }
 
-    pub fn fire(&self, id: u32, snapshot: &str) -> Result<()> {
+    pub fn fire(&self, id: u32, snapshot: &str) -> Result<Vec<Request>> {
         ensure!(self.mode == Mode::Live, "Check mode cannot run jobs");
-        self.vm
-            .call(|cx| self.fire.clone().restore(&cx)?.call((id, snapshot)))
+        self.requests(|cx| self.fire.clone().restore(&cx)?.call((id, snapshot)))
     }
 
     pub async fn finish<F: Future<Output = ()>>(

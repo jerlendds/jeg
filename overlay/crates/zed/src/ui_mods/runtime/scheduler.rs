@@ -1,4 +1,5 @@
 //! Mirror the VM's bounded queue without keeping any JS values in host tasks.
+use super::super::state::{Topics, Write};
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -25,6 +26,8 @@ pub struct Pending {
     pub jobs: Vec<Job>,
     pub dirty: bool,
     pub closed: bool,
+    pub topics: Topics,
+    pub writes: Vec<Write>,
 }
 
 impl Pending {

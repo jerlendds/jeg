@@ -1,0 +1,98 @@
+diff --git a/crates/cli/src/cli.rs b/crates/cli/src/cli.rs
+index 5ffe0af..ea571d9 100644
+--- a/crates/cli/src/cli.rs
++++ b/crates/cli/src/cli.rs
+@@ -74,6 +74,12 @@ pub enum CliRequest {
+     },
+     /// Print a diagnostic snapshot of the app's GPUI and platform state.
+     DebugState,
++    /// Invoke the allowlisted Jeg host registry over the existing local IPC.
++    JegHostCommand {
++        command: String,
++        args_json: Option<String>,
++        window_id: Option<String>,
++    },
+ }
+ 
+ #[derive(Debug, Serialize, Deserialize)]
+diff --git a/crates/cli/src/main.rs b/crates/cli/src/main.rs
+index 1601e42..68a0f40 100644
+--- a/crates/cli/src/main.rs
++++ b/crates/cli/src/main.rs
+@@ -132,6 +132,15 @@ struct Args {
+     /// (windows, displays, frame scheduling, cursor), for debugging.
+     #[arg(long)]
+     debug_state: bool,
++    /// Run a Jeg host command. Use commands.list to discover command schemas.
++    #[arg(long, value_name = "COMMAND", conflicts_with_all = ["paths_with_position", "debug_state"])]
++    host_command: Option<String>,
++    /// JSON arguments for a Jeg host command.
++    #[arg(long, value_name = "JSON", requires = "host_command")]
++    host_args: Option<String>,
++    /// Select an explicit window ID for a Jeg host command.
++    #[arg(long, value_name = "ID", requires = "host_command")]
++    host_window: Option<String>,
+     /// Open the project in a dev container.
+     ///
+     /// Automatically triggers "Reopen in Dev Container" if a `.devcontainer/`
+@@ -691,7 +700,13 @@ fn run() -> Result<()> {
+                     cwd: env::current_dir().ok(),
+                 };
+ 
+-                tx.send(if args.debug_state {
++                tx.send(if let Some(command) = args.host_command {
++                    CliRequest::JegHostCommand {
++                        command,
++                        args_json: args.host_args,
++                        window_id: args.host_window,
++                    }
++                } else if args.debug_state {
+                     CliRequest::DebugState
+                 } else {
+                     open_request
+diff --git a/crates/workspace/src/workspace.rs b/crates/workspace/src/workspace.rs
+index 5b1954b..c525474 100644
+--- a/crates/workspace/src/workspace.rs
++++ b/crates/workspace/src/workspace.rs
+@@ -6695,6 +6695,16 @@ impl Workspace {
+         &self.panes
+     }
+ 
++    /// The editor panes in the center layout, excluding panes hosted by docks.
++    pub fn center_panes(&self) -> Vec<&Entity<Pane>> {
++        self.center.panes()
++    }
++
++    /// The last active editor pane, without falling back to a dock pane.
++    pub fn last_center_pane(&self) -> Option<Entity<Pane>> {
++        self.last_active_center_pane.as_ref()?.upgrade()
++    }
++
+     pub fn active_pane(&self) -> &Entity<Pane> {
+         &self.active_pane
+     }
+diff --git a/crates/zed/src/zed/open_listener.rs b/crates/zed/src/zed/open_listener.rs
+index 5bd23af..48a8c23 100644
+--- a/crates/zed/src/zed/open_listener.rs
++++ b/crates/zed/src/zed/open_listener.rs
+@@ -694,6 +694,20 @@ pub async fn handle_cli_request(
+             // resolve_open_behavior
+             debug_panic!("unexpected SetOpenBehavior message");
+         }
++        CliRequest::JegHostCommand {
++            command,
++            args_json,
++            window_id,
++        } => {
++            let (message, ok) =
++                cx.update(|cx| super::ui_mods::cli_command(command, args_json, window_id, cx));
++            responses.send(CliResponse::Stdout { message }).log_err();
++            responses
++                .send(CliResponse::Exit {
++                    status: i32::from(!ok),
++                })
++                .log_err();
++        }
+         CliRequest::DebugState => {
+             // Deliberately does not activate the app: activation redraws
+             // windows and would disturb the state being inspected.

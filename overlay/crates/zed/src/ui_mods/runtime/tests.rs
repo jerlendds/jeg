@@ -333,3 +333,52 @@ fn deferred_continuations_cannot_reuse_a_context_and_close_is_bounded() -> Resul
     assert_eq!(waits.get(), 1);
     Ok(())
 }
+
+#[test]
+fn host_commands_complete_after_the_turn_and_read_only_granted_topics() -> Result<()> {
+    let script = script(
+        r#"
+        import { div } from "gpui-kit";
+        import { commands, snapshot } from "jeg";
+        export default class {
+          render(cx) {
+            const count = snapshot("diagnostics").errors;
+            for (const topic of ["project", "not_a_topic"]) {
+              let read = false;
+              let subscribed = false;
+              try { snapshot(topic); read = true; } catch {}
+              try { cx.subscribe(topic); subscribed = true; } catch {}
+              if (read || subscribed) throw new Error("ungranted topic");
+            }
+            return div().id("probe").on_click(async () => {
+              const result = await commands.call("pane.focus", { paneId: "missing" });
+              this.code = result.error.code;
+            }).child(count + ":" + (this.code ?? "waiting") + ":" + commands().length);
+          }
+        }
+        "#,
+        &Value::Null,
+        r#"{"host":{"diagnostics":{"errors":2,"warnings":1}},"commands":[{"id":"host.snapshot"}]}"#,
+    )?;
+    let snapshot =
+        r#"{"host":{"diagnostics":{"errors":2,"warnings":1}},"commands":[{"id":"host.snapshot"}]}"#;
+    let render = |expected| -> Result<()> {
+        let Node::Element { children, .. } = script.render(snapshot)? else {
+            bail!("expected an element");
+        };
+        assert!(matches!(&children[0], Node::Text(text) if text == expected));
+        Ok(())
+    };
+    render("2:waiting:1")?;
+    let requests = script.click(0, snapshot)?;
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].command, "pane.focus");
+    assert_eq!(requests[0].args, json!({"paneId": "missing"}));
+    render("2:waiting:1")?;
+    script.complete(
+        requests[0].ticket.unwrap(),
+        &json!({"ok": false, "error": {"code": "invalid_target", "message": "Unavailable"}}),
+    )?;
+    render("2:invalid_target:1")?;
+    Ok(())
+}

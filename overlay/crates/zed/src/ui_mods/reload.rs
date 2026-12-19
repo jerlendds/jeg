@@ -3,6 +3,7 @@ use super::{
     catalog::{self, Catalog, Definition},
     config, errors, recovery,
     runtime::Mode,
+    state::{Store, Transaction},
     watch,
 };
 use futures::{StreamExt as _, channel::mpsc};
@@ -103,19 +104,28 @@ impl Registry {
 
             // Build and render all copies before replacing any, with each
             // copy's own props and workspace snapshot.
+            let mut transaction = Store::transaction(cx);
             let prepared = if views.is_empty() {
-                ModView::prepare(&candidate, &Value::Null, None, Mode::Check, cx)
-                    .or_else(|error| {
-                        ModView::prepare(
-                            &candidate,
-                            &json!({ "inSplit": true }),
-                            None,
-                            Mode::Check,
-                            cx,
-                        )
-                        .map_err(|_| error)
-                    })
-                    .map(|_| Vec::new())
+                ModView::prepare(
+                    &candidate,
+                    &Value::Null,
+                    None,
+                    Mode::Check,
+                    &mut Transaction::default(),
+                    cx,
+                )
+                .or_else(|error| {
+                    ModView::prepare(
+                        &candidate,
+                        &json!({ "inSplit": true }),
+                        None,
+                        Mode::Check,
+                        &mut Transaction::default(),
+                        cx,
+                    )
+                    .map_err(|_| error)
+                })
+                .map(|_| Vec::new())
             } else {
                 views
                     .iter()
@@ -126,6 +136,7 @@ impl Registry {
                             &view.props,
                             Some(&view.project),
                             Mode::Live,
+                            &mut transaction,
                             cx,
                         )
                     })
@@ -133,9 +144,10 @@ impl Registry {
             };
             match prepared {
                 Ok(prepared) => {
-                    for (view, (script, tree)) in views.into_iter().zip(prepared) {
+                    Store::commit(transaction, cx);
+                    for (view, (script, tree, pending)) in views.into_iter().zip(prepared) {
                         view.update(cx, |view, cx| {
-                            view.install(candidate.clone(), script, tree, cx)
+                            view.install(candidate.clone(), script, tree, pending, cx)
                         });
                     }
                     self.mods.insert(id, candidate);
@@ -163,7 +175,7 @@ impl Registry {
     }
 }
 
-pub(super) fn start(fs: Arc<dyn fs::Fs>, cx: &mut App) -> Entity<Registry> {
+pub(super) fn start(fs: Arc<dyn fs::Fs>, state_ready: Task<()>, cx: &mut App) -> Entity<Registry> {
     let production = !fs.is_fake();
     if production {
         super::enable_config_status(cx);
@@ -194,6 +206,7 @@ pub(super) fn start(fs: Arc<dyn fs::Fs>, cx: &mut App) -> Entity<Registry> {
                 .ok();
         }
         let load_task = cx.spawn(async move |this, cx| {
+            state_ready.await;
             while let Some(mut changes) = events.next().await {
                 while let Ok(next) = events.try_recv() {
                     changes.merge(next);

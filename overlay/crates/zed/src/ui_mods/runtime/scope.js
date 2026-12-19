@@ -1,4 +1,4 @@
-import { begin } from "@jeg/host";
+import { begin, observe, statePending, subscribe } from "@jeg/host";
 
 // Capture the operations that enforce scope and queue lifetime before mod code runs.
 const freeze = Object.freeze;
@@ -59,7 +59,8 @@ export function scope(context, phase, invoke, requests) {
   const data = parse(context);
   const maySchedule = phase === "event" || phase === "init" || phase === "job";
   const cx = freeze({
-    get visible() { current(); return data.visible === true; },
+    get visible() { current(); observe("visibility"); return data.visible === true; },
+    subscribe(topic) { current(); subscribe(topic); },
     get checking() { current(); return checking; },
     notify() {
       current();
@@ -81,7 +82,7 @@ export function scope(context, phase, invoke, requests) {
   });
 
   let result;
-  begin(data, requests);
+  begin(data, requests, phase);
   try {
     result = invoke(cx);
   } finally {
@@ -92,12 +93,12 @@ export function scope(context, phase, invoke, requests) {
   return result;
 }
 
-export function fire(id, context) {
+export function fireJob(id, context, requests) {
   const job = mapGet(jobs, id);
   if (!job) return;
   remove(id);
   if (closing) job.callback();
-  else scope(context, "job", job.callback);
+  else scope(context, "job", job.callback, requests);
 }
 
 export function close(view) {
@@ -122,12 +123,13 @@ export function close(view) {
   track(result, () => { closed = true; });
 }
 
-export function pending() {
+export function pending(consume) {
   if (failed) throw failure;
   const queue = [];
   queue.toJSON = undefined;
   mapEach(jobs, ({ id, delay }) => { queue[queue.length] = { id, delay, toJSON: undefined }; });
-  const result = stringify({ jobs: queue, dirty, closed, toJSON: undefined });
-  dirty = false;
+  const { writes, topics } = statePending(consume);
+  const result = stringify({ jobs: queue, dirty, closed, writes, topics, toJSON: undefined });
+  if (consume) dirty = false;
   return result;
 }

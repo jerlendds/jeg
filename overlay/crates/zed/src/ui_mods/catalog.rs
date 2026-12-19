@@ -21,6 +21,30 @@ pub enum Permission {
     OpenView,
     #[serde(rename = "notifications.show")]
     Notify,
+    #[serde(rename = "state.shared")]
+    SharedState,
+    #[serde(rename = "layout.write")]
+    WriteLayout,
+    #[serde(rename = "app.control")]
+    AppControl,
+    #[serde(rename = "window.control")]
+    WindowControl,
+    #[serde(rename = "focus.control")]
+    FocusControl,
+    #[serde(rename = "project.read")]
+    ReadProject,
+    #[serde(rename = "workspace.read")]
+    ReadWorkspace,
+    #[serde(rename = "window.read")]
+    ReadWindow,
+    #[serde(rename = "settings.read")]
+    ReadSettings,
+    #[serde(rename = "layouts.read")]
+    ReadLayout,
+    #[serde(rename = "keys.read")]
+    ReadKeys,
+    #[serde(rename = "features.read")]
+    ReadFeatures,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -32,6 +56,8 @@ pub enum Surface {
     Split,
     Modal,
     Overlay,
+    #[serde(skip)]
+    Layout,
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]

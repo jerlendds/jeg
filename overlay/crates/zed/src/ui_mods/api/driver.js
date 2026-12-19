@@ -1,5 +1,7 @@
-import { scope, close as closeView, setChecking } from "@jeg/scope";
-export { fire, pending } from "@jeg/scope";
+import { setProps } from "@jeg/host";
+import { scope, close as closeView, setChecking, fireJob } from "@jeg/scope";
+export { pending } from "@jeg/scope";
+export { complete } from "@jeg/host";
 import Mod from "@jeg/main";
 
 let view;
@@ -9,6 +11,7 @@ let dragHandler;
 
 export function init(props, context, checking) {
   setChecking(checking);
+  setProps(props);
   scope(context, "init", cx => {
     view = new Mod();
     return view.init?.(JSON.parse(props), cx);
@@ -52,6 +55,12 @@ export function render(context) {
 export function click(index, context) {
   const requests = [];
   scope(context, "event", cx => callbacks[index](Object.freeze({ type: "click" }), cx), requests);
+  return encode(requests);
+}
+
+export function fire(id, context) {
+  const requests = [];
+  fireJob(id, context, requests);
   return encode(requests);
 }
 
