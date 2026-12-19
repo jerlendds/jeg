@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex, atomic::Ordering};
 use std::time::{Duration, Instant};
 use ui::IconName;
 
+const VIEW_DEADLINE: Duration = Duration::from_millis(100);
 const DEADLINE: Duration = Duration::from_millis(20);
 const MAX_MICROTASKS: usize = 64;
 const MAX_OUTPUT: usize = 256 * 1024;
@@ -116,6 +117,7 @@ struct Vm {
     context: Context,
     runtime: Runtime,
     deadline: Arc<Mutex<Instant>>,
+    budget: Duration,
 }
 
 impl Vm {
@@ -142,11 +144,12 @@ impl Vm {
             context,
             runtime,
             deadline,
+            budget: DEADLINE,
         })
     }
 
     fn call<T>(&self, call: impl for<'js> FnOnce(Ctx<'js>) -> rquickjs::Result<T>) -> Result<T> {
-        *self.deadline.lock().expect("mod deadline lock poisoned") = Instant::now() + DEADLINE;
+        *self.deadline.lock().expect("mod deadline lock poisoned") = Instant::now() + self.budget;
         self.context.with(|cx| {
             (|| {
                 let result = call(cx.clone())?;
@@ -197,56 +200,47 @@ pub struct Script {
     pending: Persistent<Function<'static>>,
     close: Persistent<Function<'static>>,
     pub titlebar_drag: bool,
+    pub handles_keys: bool,
     mode: Mode,
     vm: Vm,
 }
 
 impl Script {
     pub fn new(source: Arc<Sources>, props: &Value, snapshot: &str, mode: Mode) -> Result<Self> {
-        let vm = Vm::new()?;
+        let mut vm = Vm::new()?;
+        vm.budget = VIEW_DEADLINE;
         let resolver = ModResolver::default();
         let sealed = resolver.seal_flag();
         vm.runtime.set_loader(resolver, ModLoader::Snapshot(source));
         let props = serde_json::to_string(props)?;
         ensure!(props.len() <= 16 * 1024, "Mod props are too large");
-        let (
-            render,
-            click,
-            complete,
-            start_drag,
-            drag,
-            fire,
-            key,
-            enqueue,
-            pending,
-            close,
-            titlebar_drag,
-        ) = vm.call(|cx| {
-            let driver = Module::declare(cx.clone(), DRIVER, include_str!("api/driver.js"))?;
-            sealed.store(true, Ordering::Relaxed);
-            let (driver, initialization) = driver.eval()?;
-            initialization.result::<()>().ok_or_else(|| {
-                Error::new_from_js_message("module", "mod", "top-level await is not supported")
-            })??;
-            let initialize: Function = driver.get("init")?;
-            let titlebar_drag =
-                initialize.call::<_, bool>((props.as_str(), snapshot, mode == Mode::Check))?;
-            let get =
-                |name| Ok::<_, Error>(Persistent::save(&cx, driver.get::<_, Function>(name)?));
-            Ok((
-                get("render")?,
-                get("click")?,
-                get("complete")?,
-                get("startDrag")?,
-                get("drag")?,
-                get("fire")?,
-                get("key")?,
-                get("enqueue")?,
-                get("pending")?,
-                get("close")?,
-                titlebar_drag,
-            ))
-        })?;
+        let (render, click, complete, start_drag, drag, fire, key, enqueue, pending, close, flags) =
+            vm.call(|cx| {
+                let driver = Module::declare(cx.clone(), DRIVER, include_str!("api/driver.js"))?;
+                sealed.store(true, Ordering::Relaxed);
+                let (driver, initialization) = driver.eval()?;
+                initialization.result::<()>().ok_or_else(|| {
+                    Error::new_from_js_message("module", "mod", "top-level await is not supported")
+                })??;
+                let initialize: Function = driver.get("init")?;
+                let flags =
+                    initialize.call::<_, u32>((props.as_str(), snapshot, mode == Mode::Check))?;
+                let get =
+                    |name| Ok::<_, Error>(Persistent::save(&cx, driver.get::<_, Function>(name)?));
+                Ok((
+                    get("render")?,
+                    get("click")?,
+                    get("complete")?,
+                    get("startDrag")?,
+                    get("drag")?,
+                    get("fire")?,
+                    get("key")?,
+                    get("enqueue")?,
+                    get("pending")?,
+                    get("close")?,
+                    flags,
+                ))
+            })?;
 
         let script = Self {
             render,
@@ -259,7 +253,8 @@ impl Script {
             enqueue,
             pending,
             close,
-            titlebar_drag,
+            titlebar_drag: flags & 1 != 0,
+            handles_keys: flags & 2 != 0,
             mode,
             vm,
         };
@@ -296,17 +291,28 @@ impl Script {
         Ok(node)
     }
 
+    #[cfg(test)]
     pub fn event(
         &self,
         index: Option<usize>,
         snapshot: &str,
         payload: impl std::borrow::Borrow<Value>,
     ) -> Result<Vec<Request>> {
+        self.frame_event(index, snapshot, payload.borrow(), false)
+    }
+
+    pub(super) fn frame_event(
+        &self,
+        index: Option<usize>,
+        snapshot: &str,
+        payload: &Value,
+        previous: bool,
+    ) -> Result<Vec<Request>> {
         self.requests(|cx| {
             self.click
                 .clone()
                 .restore(&cx)?
-                .call((index, snapshot, payload.borrow().to_string()))
+                .call((index, snapshot, payload.to_string(), previous))
         })
     }
 
@@ -347,9 +353,13 @@ impl Script {
         })
     }
 
-    pub fn start_drag(&self, callback: Option<usize>) -> Result<()> {
-        self.vm
-            .call(|cx| self.start_drag.clone().restore(&cx)?.call((callback,)))
+    pub(super) fn frame_start_drag(&self, callback: Option<usize>, previous: bool) -> Result<()> {
+        self.vm.call(|cx| {
+            self.start_drag
+                .clone()
+                .restore(&cx)?
+                .call((callback, previous))
+        })
     }
 
     pub fn drag(

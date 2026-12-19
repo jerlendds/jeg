@@ -71,17 +71,19 @@ declare module "gpui-kit" {
     scrollTo(x: number, y: number): void;
     scrollToItem(index: number): void;
   }
+  /** Reuse an unchanged subtree by key and Object.is version across adjacent renders. */
+  export function memo<T extends Element | string | number>(key: string, version: unknown, build: () => T): T;
   export function uniform_list(handle: ScrollHandle, count: number, rowHeight: number,
-    height: number, row: (index: number) => Element | string | number): Element;
+    height: number, row: (index: number) => Element | string | number, revision?: unknown): Element;
   export class RowHeights {
     constructor(heights: readonly number[]);
     readonly length: number;
     offset(index: number): number | undefined;
   }
   export function virtual_list(handle: ScrollHandle, heights: RowHeights,
-    height: number, row: (index: number) => Element | string | number): Element;
+    height: number, row: (index: number) => Element | string | number, revision?: unknown): Element;
   export function virtual_list(handle: ScrollHandle, count: number, rowHeight: number,
-    height: number, row: (index: number) => Element | string | number): Element;
+    height: number, row: (index: number) => Element | string | number, revision?: unknown): Element;
   export function asset(width: number, height: number, pixels: readonly Color[]): Element;
   type Position = { x: number; y: number };
   export interface ElementEvents {

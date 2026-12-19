@@ -765,6 +765,8 @@ async fn facts_are_live_but_only_transitions_refresh_mods(cx: &mut TestAppContex
     assert_eq!(changes(at(100, 0), cx), 1);
     assert_eq!(changes(at(101, 0), cx), 0);
     assert_eq!(read(&workspace, cx)[0]["scroll"]["total"], 101);
+    let published = workspace.read_with(cx, |workspace, _| snapshot(workspace));
+    assert_eq!(published[0]["scroll"]["total"], 101);
     assert_eq!(changes(at(101, 5), cx), 1);
     assert_eq!(changes(at(140, 44), cx), 0);
     assert_eq!(changes(None, cx), 1);

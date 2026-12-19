@@ -118,17 +118,8 @@ pub(super) fn register(workspace: &mut Workspace) {
                     if !view.is_visible(window, cx) || !view.authorized(cx) {
                         return;
                     }
-                    if let Some(script) = &view.script {
-                        let payload =
-                            json!({"command":action.command,"args":action.args}).to_string();
-                        match script.enqueue(&payload) {
-                            Ok(()) => {
-                                view.dirty = true;
-                                cx.notify();
-                            }
-                            Err(error) => view.fail(error, cx),
-                        }
-                    }
+                    let payload = json!({"command":action.command,"args":action.args}).to_string();
+                    view.submit(super::Turn::Enqueue(payload), cx);
                 });
             }
         });

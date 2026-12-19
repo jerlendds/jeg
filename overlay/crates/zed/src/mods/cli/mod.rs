@@ -72,10 +72,9 @@ pub(super) fn check(root: &Path) -> Result<Value> {
     let mut transaction = Transaction::default();
     transaction.snapshot(&key, shared, &mut snapshot);
     let snapshot = snapshot.to_string();
-    let script =
-        Script::new(source, &props, &snapshot, Mode::Check).context("initializing main.js")?;
-    script.render(&snapshot).context("initial render")?;
-    transaction.apply(&key, shared, script.pending()?.writes)?;
+    let (_, _, pending) =
+        futures::executor::block_on(Worker::start(source, props, snapshot, Mode::Check))?;
+    transaction.apply(&key, shared, pending.writes)?;
     Ok(
         json!({"mod":id,"deferred":["live workspace data and props","events and timers",
         "async continuations and host effects","link handler execution","animation playback"]}),

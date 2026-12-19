@@ -26,7 +26,100 @@ pub(super) struct Registry {
     _watch_task: Option<Task<()>>,
 }
 
+type Staged = BTreeMap<
+    String,
+    (
+        Vec<gpui::EntityId>,
+        anyhow::Result<Vec<super::worker::Prepared>>,
+    ),
+>;
+
 impl Registry {
+    // Snapshot inputs on the foreground, then await each isolated copy without
+    // borrowing the registry. Commit all copies of a mod together in apply().
+    async fn stage(
+        this: &WeakEntity<Self>,
+        catalog: &Catalog,
+        changes: &watch::Changes,
+        cx: &mut gpui::AsyncApp,
+    ) -> anyhow::Result<Staged> {
+        let mut staged = Staged::new();
+        for (id, candidate) in &catalog.mods {
+            if candidate.source.is_none() {
+                continue;
+            }
+            let inputs = this.read_with(cx, |registry, cx| {
+                if !changes.all
+                    && !changes.mods.contains(id)
+                    && registry.mods.get(id) == Some(candidate)
+                {
+                    return None;
+                }
+                let transaction = Store::transaction(cx);
+                let mut copies = Vec::new();
+                for entity in registry.views.iter().filter_map(WeakEntity::upgrade) {
+                    let view = entity.read(cx);
+                    if view.definition.id == *id {
+                        let initial = ModView::initial(
+                            candidate,
+                            &view.local_key,
+                            Some(&view.project),
+                            &transaction,
+                            cx,
+                        );
+                        copies.push((
+                            entity.entity_id(),
+                            view.props.clone(),
+                            view.local_key.clone(),
+                            initial,
+                        ));
+                    }
+                }
+                let check = copies
+                    .is_empty()
+                    .then(|| super::snapshot(candidate, None, false, cx));
+                Some((transaction, copies, check))
+            })?;
+            let Some((mut transaction, copies, check)) = inputs else {
+                continue;
+            };
+            let ids = copies.iter().map(|copy| copy.0).collect();
+            let result = async {
+                let shared = candidate.allows(super::Permission::SharedState);
+                if let Some(initial) = check {
+                    let mut error = None;
+                    for props in [Value::Null, json!({"inSplit":true})] {
+                        let key = LocalKey::new(id, &props)?;
+                        let mut empty = Transaction::default();
+                        let mut input = initial.clone();
+                        empty.snapshot(&key, shared, &mut input);
+                        let result = ModView::prepare(candidate, props, input, Mode::Check)
+                            .await
+                            .and_then(|(_, _, pending)| empty.apply(&key, shared, pending.writes));
+                        match result {
+                            Ok(()) => return Ok(Vec::new()),
+                            Err(e) => {
+                                error.get_or_insert(e);
+                            }
+                        }
+                    }
+                    return Err(error.unwrap());
+                }
+                let mut prepared = Vec::new();
+                for (_, props, key, mut input) in copies {
+                    transaction.snapshot(&key, shared, &mut input);
+                    let copy = ModView::prepare(candidate, props, input, Mode::Live).await?;
+                    transaction.apply(&key, shared, copy.2.writes.clone())?;
+                    prepared.push(copy);
+                }
+                Ok(prepared)
+            }
+            .await;
+            staged.insert(id.clone(), (ids, result));
+        }
+        Ok(staged)
+    }
+
     /// Forget closed views and check the limit for another. Headers come and
     /// go with panes, so they don't use up the places of opened views.
     pub(super) fn has_room(&mut self, surface: Surface, cx: &App) -> bool {
@@ -52,7 +145,13 @@ impl Registry {
             .ok();
     }
 
-    fn apply(&mut self, mut catalog: Catalog, changes: watch::Changes, cx: &mut Context<Self>) {
+    fn apply(
+        &mut self,
+        mut catalog: Catalog,
+        changes: watch::Changes,
+        mut staged: Staged,
+        cx: &mut Context<Self>,
+    ) {
         self.views.retain(|view| view.upgrade().is_some());
         let config = paths::config_dir();
         let ids: BTreeSet<_> = self
@@ -118,41 +217,29 @@ impl Registry {
                 continue;
             }
 
-            // Build and render all copies before replacing any, with each
-            // copy's own props and workspace snapshot.
-            let mut transaction = Store::transaction(cx);
-            let prepared = if views.is_empty() {
-                let check = |props: Value| {
-                    ModView::prepare(
-                        &candidate,
-                        &props,
-                        &LocalKey::new(&candidate.id, &props)?,
-                        None,
-                        Mode::Check,
-                        &mut Transaction::default(),
-                        cx,
-                    )
-                };
-                check(Value::Null)
-                    .or_else(|error| check(json!({ "inSplit": true })).map_err(|_| error))
-                    .map(|_| Vec::new())
-            } else {
-                views
-                    .iter()
-                    .map(|view| {
-                        let view = view.read(cx);
-                        ModView::prepare(
-                            &candidate,
-                            &view.props,
-                            &view.local_key,
-                            Some(&view.project),
-                            Mode::Live,
-                            &mut transaction,
-                            cx,
-                        )
-                    })
-                    .collect()
+            let Some((ids, prepared)) = staged.remove(&id) else {
+                continue;
             };
+            if !views.iter().map(|view| view.entity_id()).eq(ids) {
+                // A view opened or closed while the replacement was staging.
+                let _ = self.reload.unbounded_send(watch::Changes {
+                    mods: BTreeSet::from([id]),
+                    ..Default::default()
+                });
+                continue;
+            }
+            // Replay writes on current state so other mods' intervening writes survive.
+            let mut transaction = Store::transaction(cx);
+            let prepared = prepared.and_then(|mut copies| {
+                for (view, (_, _, pending)) in views.iter().zip(&mut copies) {
+                    transaction.apply(
+                        &view.read(cx).local_key,
+                        candidate.allows(super::Permission::SharedState),
+                        std::mem::take(&mut pending.writes),
+                    )?;
+                }
+                Ok(copies)
+            });
             match prepared {
                 Ok(prepared) => {
                     Store::commit(transaction, cx);
@@ -248,10 +335,18 @@ pub(super) fn start(fs: Arc<dyn fs::Fs>, state_ready: Task<()>, cx: &mut App) ->
                     })
                     .await;
                 let (changes, configs, catalog) = read;
+                let staged = if let Some(catalog) = &catalog {
+                    let Ok(staged) = Registry::stage(&this, catalog, &changes, cx).await else {
+                        break;
+                    };
+                    staged
+                } else {
+                    Staged::new()
+                };
                 if this
                     .update(cx, |registry, cx| {
                         if let Some(catalog) = catalog {
-                            registry.apply(catalog, changes, cx);
+                            registry.apply(catalog, changes, staged, cx);
                         }
                         for (path, value) in configs {
                             if config::apply(&path, value, cx) {

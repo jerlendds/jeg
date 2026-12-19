@@ -79,6 +79,7 @@ pub struct Panes {
     blocks: Blocks,
     /// A composition block had the keyboard when the last frame was drawn.
     block_is_focused: bool,
+    snapshot: RefCell<Option<Value>>,
     watched: RefCell<Value>,
 }
 
@@ -341,6 +342,17 @@ pub(crate) fn prepare(
         .collect();
 }
 
+/// Mod callbacks can hold exclusive access to an active pane item. Only
+/// read the last published frame here, never traverse the live items.
+pub fn snapshot(workspace: &Workspace) -> Value {
+    workspace
+        .jeg_panes
+        .snapshot
+        .borrow()
+        .clone()
+        .unwrap_or_else(|| Value::Array(Vec::new()))
+}
+
 /// Tell mods when a pane's facts change. Terminals redraw the workspace as they
 /// print, so this runs after each frame and compares what mods would see.
 pub(crate) fn watch(workspace: WeakEntity<Workspace>) -> impl IntoElement {
@@ -361,9 +373,17 @@ pub(crate) fn watch(workspace: WeakEntity<Workspace>) -> impl IntoElement {
                     .as_ref()
                     .is_some_and(|style| style.look.header.program_background);
             if !has_colors && !(host.is_watched)(state, cx) {
+                panes.snapshot.take();
+                panes.watched.take();
                 return;
             }
-            let facts = settled(facts(state, window, cx));
+            let current = facts(state, window, cx);
+            if panes.snapshot.borrow().as_ref() == Some(&current) {
+                return;
+            }
+            // Publish exact scroll counts even when no notification is due.
+            let facts = settled(current.clone());
+            panes.snapshot.replace(Some(current));
             if *panes.watched.borrow() == facts {
                 return;
             }

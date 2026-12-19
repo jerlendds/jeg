@@ -1,0 +1,1160 @@
+diff --git a/crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs b/crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs
+--- a/crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs
++++ b/crates/agent/src/tools/evals/fixtures/disable_cursor_blinking/before.rs
+@@ -2095,5 +2095,5 @@
+             |e, _, _| match e.error_code() {
+                 ErrorCode::RemoteUpgradeRequired => Some(format!(
+-                "The remote instance of Zed does not support this yet. It must be upgraded to {}",
++                "The remote instance of Jeg does not support this yet. It must be upgraded to {}",
+                 e.error_tag("required").unwrap_or("the latest version")
+             )),
+@@ -2166,5 +2166,5 @@
+             match e.error_code() {
+                 ErrorCode::RemoteUpgradeRequired => Some(format!(
+-                "The remote instance of Zed does not support this yet. It must be upgraded to {}",
++                "The remote instance of Jeg does not support this yet. It must be upgraded to {}",
+                 e.error_tag("required").unwrap_or("the latest version")
+             )),
+diff --git a/crates/agent_servers/src/acp/v1.rs b/crates/agent_servers/src/acp/v1.rs
+--- a/crates/agent_servers/src/acp/v1.rs
++++ b/crates/agent_servers/src/acp/v1.rs
+@@ -5729,5 +5729,5 @@
+                         "https://auth.example.com/device",
+                     ),
+-                    "Authorize Zed in your browser",
++                    "Authorize Jeg in your browser",
+                 ),
+                 acp::CompleteElicitationNotification::new(url_elicitation_id),
+diff --git a/crates/agent_ui/src/agent_configuration/configure_context_server_modal.rs b/crates/agent_ui/src/agent_configuration/configure_context_server_modal.rs
+--- a/crates/agent_ui/src/agent_configuration/configure_context_server_modal.rs
++++ b/crates/agent_ui/src/agent_configuration/configure_context_server_modal.rs
+@@ -1226,5 +1226,5 @@
+             }
+             futures::future::Either::Right(_) => Err(Arc::from(format!(
+-                "Timed out waiting for context server `{}` to start. Check the Zed log for details.",
++                "Timed out waiting for context server `{}` to start. Check the Jeg log for details.",
+                 context_server_id_for_timeout
+             ))),
+diff --git a/crates/agent_ui/src/agent_panel.rs b/crates/agent_ui/src/agent_panel.rs
+--- a/crates/agent_ui/src/agent_panel.rs
++++ b/crates/agent_ui/src/agent_panel.rs
+@@ -6010,5 +6010,5 @@
+                     menu.context(focus_handle.clone())
+                         .item(
+-                            ContextMenuEntry::new("Zed Agent")
++                            ContextMenuEntry::new("Jeg Agent")
+                                 .when(
+                                     !showing_terminal && is_agent_selected(Agent::NativeAgent),
+diff --git a/crates/agent_ui/src/agent_ui.rs b/crates/agent_ui/src/agent_ui.rs
+--- a/crates/agent_ui/src/agent_ui.rs
++++ b/crates/agent_ui/src/agent_ui.rs
+@@ -553,5 +553,5 @@
+     pub fn label(&self) -> SharedString {
+         match self {
+-            Self::NativeAgent => "Zed Agent".into(),
++            Self::NativeAgent => "Jeg Agent".into(),
+             Self::Custom { id, .. } => id.0.clone(),
+             #[cfg(any(test, feature = "test-support"))]
+diff --git a/crates/agent_ui/src/conversation_view.rs b/crates/agent_ui/src/conversation_view.rs
+--- a/crates/agent_ui/src/conversation_view.rs
++++ b/crates/agent_ui/src/conversation_view.rs
+@@ -3466,5 +3466,5 @@
+     ) -> AnyElement {
+         let (heading_label, description_label) = (
+-            format!("Upgrade {} to work with Zed", self.agent.agent_id()),
++            format!("Upgrade {} to work with Jeg", self.agent.agent_id()),
+             if version.is_empty() {
+                 format!(
+@@ -4146,5 +4146,5 @@
+                         .when(unconfirmed, |this| this.child(
+                             div().debug_selector(|| "saved-input-outcome-unknown".into())
+-                                .child(Label::new("Some messages were not confirmed. The agent may already have acted on them. Zed has not sent them again.").size(LabelSize::Small))
++                                .child(Label::new("Some messages were not confirmed. The agent may already have acted on them. Jeg has not sent them again.").size(LabelSize::Small))
+                         ))
+                         .child(self.copy_saved_input_button(cx))
+@@ -4645,5 +4645,5 @@
+         assert!(
+             matches!(error, ThreadError::ZedPaymentRequired),
+-            "expected Zed upgrade prompt, got: {error:?}"
++            "expected Jeg upgrade prompt, got: {error:?}"
+         );
+     }
+diff --git a/crates/agent_ui/src/conversation_view/elicitation.rs b/crates/agent_ui/src/conversation_view/elicitation.rs
+--- a/crates/agent_ui/src/conversation_view/elicitation.rs
++++ b/crates/agent_ui/src/conversation_view/elicitation.rs
+@@ -912,5 +912,5 @@
+                     "https://auth.example.com/device",
+                 ),
+-                "Authorize Zed in your browser.",
++                "Authorize Jeg in your browser.",
+             ),
+             v1_string_patterns: BTreeMap::new(),
+@@ -1477,5 +1477,5 @@
+     let request = acp::CreateElicitationRequest::new(
+         acp::ElicitationFormMode::new(preview_request_scope(entry_ix), preview_form_schema()),
+-        "Choose how Zed should connect to this account.",
++        "Choose how Jeg should connect to this account.",
+     );
+     let mut form_state = matches!(status, ElicitationStatus::Pending { .. }).then(|| {
+@@ -1510,5 +1510,5 @@
+             preview_url(),
+         ),
+-        "Authorize Zed in your browser to finish signing in.",
++        "Authorize Jeg in your browser to finish signing in.",
+     );
+ 
+diff --git a/crates/agent_ui/src/conversation_view/thread_view.rs b/crates/agent_ui/src/conversation_view/thread_view.rs
+--- a/crates/agent_ui/src/conversation_view/thread_view.rs
++++ b/crates/agent_ui/src/conversation_view/thread_view.rs
+@@ -13150,5 +13150,5 @@
+                 "Rate Limit Reached",
+                 format!(
+-                    "{provider}'s rate limit was reached. Zed will retry automatically. \
++                    "{provider}'s rate limit was reached. Jeg will retry automatically. \
+                     You can also wait a moment and try again."
+                 )
+@@ -13161,5 +13161,5 @@
+                 "Provider Unavailable",
+                 format!(
+-                    "{provider}'s servers are temporarily unavailable. Zed will retry \
++                    "{provider}'s servers are temporarily unavailable. Jeg will retry \
+                     automatically. If the problem persists, check the provider's status page."
+                 )
+@@ -13181,5 +13181,5 @@
+                 "Connection Interrupted",
+                 format!(
+-                    "The connection to {provider}'s API was interrupted. Zed will retry \
++                    "The connection to {provider}'s API was interrupted. Jeg will retry \
+                     automatically. If the problem persists, check your network connection."
+                 )
+@@ -13230,5 +13230,5 @@
+                 format!(
+                     "{provider}'s API returned an unexpected error. \
+-                    If the problem persists, try switching models or restarting Zed."
++                    If the problem persists, try switching models or restarting Jeg."
+                 )
+                 .into(),
+diff --git a/crates/agent_ui/src/thread_import.rs b/crates/agent_ui/src/thread_import.rs
+--- a/crates/agent_ui/src/thread_import.rs
++++ b/crates/agent_ui/src/thread_import.rs
+@@ -573,5 +573,5 @@
+                             .headline("Import External Agent Threads")
+                             .description(
+-                                "Import threads from agents like Claude Agent, Codex, and more, whether started in Zed or another client. \
++                                "Import threads from agents like Claude Agent, Codex, and more, whether started in Jeg or another client. \
+                                 Choose which agents to include, and their threads will appear in your thread history."
+                             )
+diff --git a/crates/agent_ui/src/thread_metadata_store.rs b/crates/agent_ui/src/thread_metadata_store.rs
+--- a/crates/agent_ui/src/thread_metadata_store.rs
++++ b/crates/agent_ui/src/thread_metadata_store.rs
+@@ -886,5 +886,5 @@
+                 }
+                 let state = connection.map_err(|error| {
+-                    anyhow::anyhow!("Title saved in Zed. Could not connect to the agent: {error}")
++                    anyhow::anyhow!("Title saved in Jeg. Could not connect to the agent: {error}")
+                 })?;
+                 Ok(state.connection.set_title(&session_id, title.clone(), cx))
+@@ -903,5 +903,5 @@
+                 };
+                 let stored_title = result.map_err(|error| {
+-                    anyhow::anyhow!("Title saved in Zed. The agent could not save it: {error:#}")
++                    anyhow::anyhow!("Title saved in Jeg. The agent could not save it: {error:#}")
+                 })?;
+                 metadata.title = Some(stored_title.clone());
+diff --git a/crates/agent_ui/src/thread_worktree_archive.rs b/crates/agent_ui/src/thread_worktree_archive.rs
+--- a/crates/agent_ui/src/thread_worktree_archive.rs
++++ b/crates/agent_ui/src/thread_worktree_archive.rs
+@@ -278,5 +278,5 @@
+         .with_context(|| {
+             format!(
+-                "refusing to delete worktree at {}: failed to verify that Zed created it",
++                "refusing to delete worktree at {}: failed to verify that Jeg created it",
+                 root.root_path.display()
+             )
+@@ -297,6 +297,6 @@
+             .log_err();
+             Err(anyhow!(
+-                "refusing to delete worktree at {}: it is not the worktree Zed created \
+-                 (it was likely removed and recreated outside Zed)",
++                "refusing to delete worktree at {}: it is not the worktree Jeg created \
++                 (it was likely removed and recreated outside Jeg)",
+                 root.root_path.display()
+             ))
+@@ -1177,5 +1177,5 @@
+                 plan.is_none(),
+                 "build_root_plan should return None for a linked worktree \
+-                 outside the Zed-managed worktrees directory",
++                 outside the Jeg-managed worktrees directory",
+             );
+         });
+@@ -1245,6 +1245,6 @@
+             assert!(
+                 plan.is_none(),
+-                "build_root_plan should return None for a linked worktree Zed didn't create, \
+-                 even when it lives inside the Zed-managed worktrees directory",
++                "build_root_plan should return None for a linked worktree Jeg didn't create, \
++                 even when it lives inside the Jeg-managed worktrees directory",
+             );
+         });
+@@ -1622,5 +1622,5 @@
+             .expect_err("remove_root should refuse to delete a recreated worktree");
+         assert!(
+-            error.to_string().contains("not the worktree Zed created"),
++            error.to_string().contains("not the worktree Jeg created"),
+             "unexpected error: {error:#}"
+         );
+diff --git a/crates/cli/src/cli.rs b/crates/cli/src/cli.rs
+--- a/crates/cli/src/cli.rs
++++ b/crates/cli/src/cli.rs
+@@ -28,5 +28,5 @@
+     /// window if no worktree matched. Corresponds to `zed -a`.
+     Add,
+-    /// Open directories as a new workspace in the current Zed window's sidebar.
++    /// Open directories as a new workspace in the current Jeg window's sidebar.
+     /// Reuse existing windows for files in open worktrees.
+     /// Corresponds to `zed -e`.
+@@ -47,5 +47,5 @@
+ #[serde(rename_all = "snake_case")]
+ pub enum CliBehaviorSetting {
+-    /// Open directories as a new workspace in the current Zed window's sidebar.
++    /// Open directories as a new workspace in the current Jeg window's sidebar.
+     ExistingWindow,
+     /// Open paths in a new window unless they are subpaths of an existing project.
+@@ -105,5 +105,5 @@
+ }
+ 
+-/// When Zed started not as an *.app but as a binary (e.g. local development),
++/// When Jeg started not as an *.app but as a binary (e.g. local development),
+ /// there's a possibility to tell it to behave "regularly".
+ ///
+@@ -112,5 +112,5 @@
+ pub const FORCE_CLI_MODE_ENV_VAR_NAME: &str = "ZED_FORCE_CLI_MODE";
+ 
+-/// Abstracts the transport for sending CLI responses (Zed → CLI).
++/// Abstracts the transport for sending CLI responses (Jeg → CLI).
+ ///
+ /// Production code uses `IpcSender<CliResponse>`. Tests can provide in-memory
+diff --git a/crates/cli/src/main.rs b/crates/cli/src/main.rs
+--- a/crates/cli/src/main.rs
++++ b/crates/cli/src/main.rs
+@@ -129,5 +129,5 @@
+     #[arg(long)]
+     system_specs: bool,
+-    /// Print a JSON snapshot of the running Zed's GPUI and platform state
++    /// Print a JSON snapshot of the running Jeg's GPUI and platform state
+     /// (windows, displays, frame scheduling, cursor), for debugging.
+     #[arg(long)]
+@@ -152,8 +152,8 @@
+     #[arg(long, action = clap::ArgAction::Append, num_args = 2, value_names = ["OLD_PATH", "NEW_PATH"], value_hint = clap::ValueHint::AnyPath)]
+     diff: Vec<String>,
+-    /// Generate shell completions for Zed
++    /// Generate shell completions for Jeg
+     #[arg(long, value_names = ["SHELL"])]
+     completions: Option<Shell>,
+-    /// Uninstall Zed from user system
++    /// Uninstall Jeg from user system
+     #[cfg(all(
+         any(target_os = "linux", target_os = "macos"),
+@@ -164,5 +164,5 @@
+ 
+     /// Used for SSH/Git password authentication, to remove the need for netcat as a dependency,
+-    /// by having Zed act like netcat communicating over a Unix socket.
++    /// by having Jeg act like netcat communicating over a Unix socket.
+     #[arg(long, hide = true)]
+     askpass: Option<String>,
+@@ -170,5 +170,5 @@
+ 
+ /// Returns whether a `--diff` argument refers to an existing path, allowing a
+-/// trailing `:line:column` suffix (parsed later by the Zed side, matching how
++/// trailing `:line:column` suffix (parsed later by the Jeg side, matching how
+ /// regular `zed path:line:column` arguments are handled).
+ fn diff_path_exists(diff_path: &str) -> bool {
+@@ -525,5 +525,5 @@
+         let path = app.path();
+         let msg = [
+-            "The `--system-specs` argument is not supported in the Zed CLI, only on Zed binary.",
++            "The `--system-specs` argument is not supported in the Jeg CLI, only on Jeg binary.",
+             "To retrieve the system specs on the command line, run the following command:",
+             &format!("{} --system-specs", path.display()),
+@@ -548,5 +548,5 @@
+         let status = std::process::Command::new("sh")
+             .arg(&script_path)
+-            .env("ZED_CHANNEL", &*release_channel::RELEASE_CHANNEL_NAME)
++            .env("JEG_CHANNEL", &*release_channel::RELEASE_CHANNEL_NAME)
+             .status()
+             .context("Failed to execute uninstall script")?;
+@@ -556,5 +556,5 @@
+ 
+     let (server, server_name) =
+-        IpcOneShotServer::<IpcHandshake>::new().context("Handshake before Zed spawn")?;
++        IpcOneShotServer::<IpcHandshake>::new().context("Handshake before Jeg spawn")?;
+     let url = format!("zed-cli://{server_name}");
+ 
+@@ -688,5 +688,5 @@
+             let user_data_dir_for_thread = user_data_dir.clone();
+             move || {
+-                let (_, handshake) = server.accept().context("Handshake after Zed spawn")?;
++                let (_, handshake) = server.accept().context("Handshake after Jeg spawn")?;
+                 let (tx, rx) = (handshake.requests, handshake.responses);
+ 
+@@ -842,5 +842,5 @@
+     let items = [
+         format!(
+-            "Add to existing Zed window ({})",
++            "Add to existing Jeg window ({})",
+             blue.apply_to("zed --existing")
+         ),
+@@ -851,5 +851,5 @@
+         "Configure default behavior for {}\n{}",
+         blue.apply_to("zed <path>"),
+-        console::style("You can change this later in Zed settings"),
++        console::style("You can change this later in Jeg settings"),
+     );
+ 
+@@ -914,5 +914,5 @@
+         fn zed_version_string(&self) -> String {
+             format!(
+-                "Zed {}{}{} – {}",
++                "Jeg {}{}{} – {}",
+                 if *release_channel::RELEASE_CHANNEL_NAME == "stable" {
+                     "".to_string()
+@@ -1177,5 +1177,5 @@
+         fn zed_version_string(&self) -> String {
+             format!(
+-                "Zed {}{}{} – {}",
++                "Jeg {}{}{} – {}",
+                 if *release_channel::RELEASE_CHANNEL_NAME == "stable" {
+                     "".to_string()
+@@ -1350,5 +1350,5 @@
+     impl InstalledApp for Bundle {
+         fn zed_version_string(&self) -> String {
+-            format!("Zed {} – {}", self.version(), self.path().display(),)
++            format!("Jeg {} – {}", self.version(), self.path().display(),)
+         }
+ 
+diff --git a/crates/copilot_ui/src/sign_in.rs b/crates/copilot_ui/src/sign_in.rs
+--- a/crates/copilot_ui/src/sign_in.rs
++++ b/crates/copilot_ui/src/sign_in.rs
+@@ -72,5 +72,5 @@
+             is_movable: true,
+             titlebar: Some(gpui::TitlebarOptions {
+-                title: Some("Use GitHub Copilot in Zed".into()),
++                title: Some("Use GitHub Copilot in Jeg".into()),
+                 appears_transparent: true,
+                 ..Default::default()
+@@ -296,5 +296,5 @@
+             .text_center()
+             .child(
+-                Headline::new("Use GitHub Copilot Edit Predictions in Zed")
++                Headline::new("Use GitHub Copilot Edit Predictions in Jeg")
+                     .size(HeadlineSize::Large),
+             )
+@@ -619,5 +619,5 @@
+             .items_center()
+             .text_center()
+-            .child(Headline::new("Use GitHub Copilot Chat in Zed").size(HeadlineSize::Large))
++            .child(Headline::new("Use GitHub Copilot Chat in Jeg").size(HeadlineSize::Large))
+             .child(
+                 Label::new("Using Copilot Chat requires an active subscription on GitHub.")
+@@ -1009,5 +1009,5 @@
+ 
+     fn render_for_chat(&self) -> impl IntoElement {
+-        let start_label = "To use Zed's agent with GitHub Copilot Chat, you need to be logged in to GitHub. Note that your GitHub account must have an active Copilot Chat subscription.";
++        let start_label = "To use Jeg's agent with GitHub Copilot Chat, you need to be logged in to GitHub. Note that your GitHub account must have an active Copilot Chat subscription.";
+         let no_status_label = "Copilot Chat requires an active GitHub Copilot subscription. Please ensure Copilot Chat is configured and try again, or use a different LLM provider.";
+ 
+diff --git a/crates/debugger_ui/src/session/running.rs b/crates/debugger_ui/src/session/running.rs
+--- a/crates/debugger_ui/src/session/running.rs
++++ b/crates/debugger_ui/src/session/running.rs
+@@ -1295,5 +1295,5 @@
+                     unreachable!();
+                 };
+-                anyhow::bail!("Zed cannot determine how to run this debug scenario. `build` field was not provided and Debug Adapter won't accept provided configuration because: {e}");
++                anyhow::bail!("Jeg cannot determine how to run this debug scenario. `build` field was not provided and Debug Adapter won't accept provided configuration because: {e}");
+             };
+ 
+diff --git a/crates/editor/src/clipboard.rs b/crates/editor/src/clipboard.rs
+--- a/crates/editor/src/clipboard.rs
++++ b/crates/editor/src/clipboard.rs
+@@ -579,5 +579,5 @@
+ 
+         if selections.is_empty() {
+-            log::warn!("There should always be at least one selection in Zed. This is a bug.");
++            log::warn!("There should always be at least one selection in Jeg. This is a bug.");
+             return;
+         };
+diff --git a/crates/editor/src/editor.rs b/crates/editor/src/editor.rs
+--- a/crates/editor/src/editor.rs
++++ b/crates/editor/src/editor.rs
+@@ -2997,5 +2997,5 @@
+             |e, _, _| match e.error_code() {
+                 ErrorCode::RemoteUpgradeRequired => Some(format!(
+-                "The remote instance of Zed does not support this yet. It must be upgraded to {}",
++                "The remote instance of Jeg does not support this yet. It must be upgraded to {}",
+                 e.error_tag("required").unwrap_or("the latest version")
+             )),
+@@ -3083,5 +3083,5 @@
+             match e.error_code() {
+                 ErrorCode::RemoteUpgradeRequired => Some(format!(
+-                "The remote instance of Zed does not support this yet. It must be upgraded to {}",
++                "The remote instance of Jeg does not support this yet. It must be upgraded to {}",
+                 e.error_tag("required").unwrap_or("the latest version")
+             )),
+diff --git a/crates/explorer_command_injector/src/explorer_command_injector.rs b/crates/explorer_command_injector/src/explorer_command_injector.rs
+--- a/crates/explorer_command_injector/src/explorer_command_injector.rs
++++ b/crates/explorer_command_injector/src/explorer_command_injector.rs
+@@ -45,5 +45,5 @@
+     fn GetTitle(&self, _: Ref<IShellItemArray>) -> Result<windows_core::PWSTR> {
+         let command_description =
+-            retrieve_command_description().unwrap_or(HSTRING::from("Open with Zed"));
++            retrieve_command_description().unwrap_or(HSTRING::from("Open with Jeg"));
+         unsafe { SHStrDupW(&command_description) }
+     }
+diff --git a/crates/extensions_ui/src/components/extension_card.rs b/crates/extensions_ui/src/components/extension_card.rs
+--- a/crates/extensions_ui/src/components/extension_card.rs
++++ b/crates/extensions_ui/src/components/extension_card.rs
+@@ -370,5 +370,5 @@
+                                 Tooltip::simple(
+                                     format!(
+-                                        "v{version} is not compatible with this version of Zed."
++                                        "v{version} is not compatible with this version of Jeg."
+                                     ),
+                                     cx,
+diff --git a/crates/extensions_ui/src/extensions_ui.rs b/crates/extensions_ui/src/extensions_ui.rs
+--- a/crates/extensions_ui/src/extensions_ui.rs
++++ b/crates/extensions_ui/src/extensions_ui.rs
+@@ -1195,5 +1195,5 @@
+         v_flex().children(self.upsells.iter().map(|feature| match feature {
+             Feature::AgentClaude => self.render_feature_upsell_banner(
+-                "Claude Agent support is built-in to Zed!",
++                "Claude Agent support is built-in to Jeg!",
+                 "https://zed.dev/docs/ai/external-agents#claude-agent",
+                 false,
+@@ -1201,5 +1201,5 @@
+             ),
+             Feature::AgentCodex => self.render_feature_upsell_banner(
+-                "Codex CLI support is built-in to Zed!",
++                "Codex CLI support is built-in to Jeg!",
+                 "https://zed.dev/docs/ai/external-agents#codex-cli",
+                 false,
+@@ -1207,5 +1207,5 @@
+             ),
+             Feature::AgentGemini => self.render_feature_upsell_banner(
+-                "Gemini CLI support is built-in to Zed!",
++                "Gemini CLI support is built-in to Jeg!",
+                 "https://zed.dev/docs/ai/external-agents#gemini-cli",
+                 false,
+@@ -1213,5 +1213,5 @@
+             ),
+             Feature::ExtensionBasedpyright => self.render_feature_upsell_banner(
+-                "Basedpyright (Python language server) support is built-in to Zed!",
++                "Basedpyright (Python language server) support is built-in to Jeg!",
+                 "https://zed.dev/docs/languages/python#basedpyright",
+                 false,
+@@ -1219,5 +1219,5 @@
+             ),
+             Feature::ExtensionRuff => self.render_feature_upsell_banner(
+-                "Ruff (linter for Python) support is built-in to Zed!",
++                "Ruff (linter for Python) support is built-in to Jeg!",
+                 "https://zed.dev/docs/languages/python#code-formatting--linting",
+                 false,
+@@ -1225,5 +1225,5 @@
+             ),
+             Feature::ExtensionTailwind => self.render_feature_upsell_banner(
+-                "Tailwind CSS support is built-in to Zed!",
++                "Tailwind CSS support is built-in to Jeg!",
+                 "https://zed.dev/docs/languages/tailwindcss",
+                 false,
+@@ -1231,5 +1231,5 @@
+             ),
+             Feature::ExtensionTy => self.render_feature_upsell_banner(
+-                "Ty (Python language server) support is built-in to Zed!",
++                "Ty (Python language server) support is built-in to Jeg!",
+                 "https://zed.dev/docs/languages/python",
+                 false,
+@@ -1237,5 +1237,5 @@
+             ),
+             Feature::Git => self.render_feature_upsell_banner(
+-                "Zed comes with basic Git support—more features are coming in the future.",
++                "Jeg comes with basic Git support—more features are coming in the future.",
+                 "https://zed.dev/docs/git",
+                 false,
+@@ -1243,5 +1243,5 @@
+             ),
+             Feature::LanguageBash => self.render_feature_upsell_banner(
+-                "Shell support is built-in to Zed!",
++                "Shell support is built-in to Jeg!",
+                 "https://zed.dev/docs/languages/bash",
+                 false,
+@@ -1249,5 +1249,5 @@
+             ),
+             Feature::LanguageC => self.render_feature_upsell_banner(
+-                "C support is built-in to Zed!",
++                "C support is built-in to Jeg!",
+                 "https://zed.dev/docs/languages/c",
+                 false,
+@@ -1255,5 +1255,5 @@
+             ),
+             Feature::LanguageCpp => self.render_feature_upsell_banner(
+-                "C++ support is built-in to Zed!",
++                "C++ support is built-in to Jeg!",
+                 "https://zed.dev/docs/languages/cpp",
+                 false,
+@@ -1261,5 +1261,5 @@
+             ),
+             Feature::LanguageGo => self.render_feature_upsell_banner(
+-                "Go support is built-in to Zed!",
++                "Go support is built-in to Jeg!",
+                 "https://zed.dev/docs/languages/go",
+                 false,
+@@ -1267,5 +1267,5 @@
+             ),
+             Feature::LanguagePython => self.render_feature_upsell_banner(
+-                "Python support is built-in to Zed!",
++                "Python support is built-in to Jeg!",
+                 "https://zed.dev/docs/languages/python",
+                 false,
+@@ -1273,5 +1273,5 @@
+             ),
+             Feature::LanguageReact => self.render_feature_upsell_banner(
+-                "React support is built-in to Zed!",
++                "React support is built-in to Jeg!",
+                 "https://zed.dev/docs/languages/typescript",
+                 false,
+@@ -1279,5 +1279,5 @@
+             ),
+             Feature::LanguageRust => self.render_feature_upsell_banner(
+-                "Rust support is built-in to Zed!",
++                "Rust support is built-in to Jeg!",
+                 "https://zed.dev/docs/languages/rust",
+                 false,
+@@ -1285,5 +1285,5 @@
+             ),
+             Feature::LanguageTypescript => self.render_feature_upsell_banner(
+-                "Typescript support is built-in to Zed!",
++                "Typescript support is built-in to Jeg!",
+                 "https://zed.dev/docs/languages/typescript",
+                 false,
+@@ -1291,5 +1291,5 @@
+             ),
+             Feature::OpenIn => self.render_feature_upsell_banner(
+-                "Zed supports linking to a source line on GitHub and others.",
++                "Jeg supports linking to a source line on GitHub and others.",
+                 "https://zed.dev/docs/git#git-integrations",
+                 false,
+@@ -1297,5 +1297,5 @@
+             ),
+             Feature::Vim => self.render_feature_upsell_banner(
+-                "Vim support is built-in to Zed!",
++                "Vim support is built-in to Jeg!",
+                 "https://zed.dev/docs/vim",
+                 true,
+diff --git a/crates/git_ui/src/text_diff_view.rs b/crates/git_ui/src/text_diff_view.rs
+--- a/crates/git_ui/src/text_diff_view.rs
++++ b/crates/git_ui/src/text_diff_view.rs
+@@ -78,5 +78,5 @@
+ 
+         let Some((source_buffer, expanded_selection_range)) = selection_data else {
+-            log::warn!("There should always be at least one selection in Zed. This is a bug.");
++            log::warn!("There should always be at least one selection in Jeg. This is a bug.");
+             return None;
+         };
+diff --git a/crates/inspector_ui/src/inspector.rs b/crates/inspector_ui/src/inspector.rs
+--- a/crates/inspector_ui/src/inspector.rs
++++ b/crates/inspector_ui/src/inspector.rs
+@@ -140,5 +140,5 @@
+                 .text_xs()
+                 .child(source_location_string)
+-                .tooltip(Tooltip::text("Click to open by running Zed CLI"))
++                .tooltip(Tooltip::text("Click to open by running Jeg CLI"))
+                 .on_click(move |_, _window, cx| {
+                     cx.background_spawn(open_zed_source_location(source_location))
+diff --git a/crates/language_tools/src/key_context_view.rs b/crates/language_tools/src/key_context_view.rs
+--- a/crates/language_tools/src/key_context_view.rs
++++ b/crates/language_tools/src/key_context_view.rs
+@@ -202,5 +202,5 @@
+             )
+             .child(Label::new("Keyboard Context").size(LabelSize::Large))
+-            .child(Label::new("This view lets you determine the current context stack for creating custom key bindings in Zed. When a keyboard shortcut is triggered, it also shows all the possible contexts it could have triggered in, and which one matched."))
++            .child(Label::new("This view lets you determine the current context stack for creating custom key bindings in Jeg. When a keyboard shortcut is triggered, it also shows all the possible contexts it could have triggered in, and which one matched."))
+             .child(
+                 h_flex()
+diff --git a/crates/managed_resources/src/managed_resources.rs b/crates/managed_resources/src/managed_resources.rs
+--- a/crates/managed_resources/src/managed_resources.rs
++++ b/crates/managed_resources/src/managed_resources.rs
+@@ -300,5 +300,5 @@
+ #[derive(Clone, Debug, thiserror::Error)]
+ pub enum ResourceAccessError {
+-    #[error("permission for Zed to manage this binary was denied")]
++    #[error("permission for Jeg to manage this binary was denied")]
+     Denied,
+     #[error("permission denied: {}", .0.description())]
+diff --git a/crates/node_runtime/src/node_runtime.rs b/crates/node_runtime/src/node_runtime.rs
+--- a/crates/node_runtime/src/node_runtime.rs
++++ b/crates/node_runtime/src/node_runtime.rs
+@@ -781,5 +781,5 @@
+                     } else {
+                         log::warn!(
+-                            "Zed managed Node.js binary at {} failed check with output: {:?}",
++                            "Jeg managed Node.js binary at {} failed check with output: {:?}",
+                             node_binary.display(),
+                             output
+@@ -790,5 +790,5 @@
+                 Err(err) => {
+                     log::warn!(
+-                        "Zed managed Node.js binary at {} failed check. Error: {}",
++                        "Jeg managed Node.js binary at {} failed check. Error: {}",
+                         node_binary.display(),
+                         err
+diff --git a/crates/oauth_callback_server/src/oauth_callback_server.rs b/crates/oauth_callback_server/src/oauth_callback_server.rs
+--- a/crates/oauth_callback_server/src/oauth_callback_server.rs
++++ b/crates/oauth_callback_server/src/oauth_callback_server.rs
+@@ -99,5 +99,5 @@
+   <h1>{title}</h1>
+   <p>{message}</p>
+-  <div class="brand">Zed</div>
++  <div class="brand">Jeg</div>
+ </div>
+ </body>
+@@ -309,5 +309,5 @@
+                         oauth_callback_page(
+                             "Authorization Successful",
+-                            "You can close this tab and return to Zed.",
++                            "You can close this tab and return to Jeg.",
+                             false,
+                         ),
+@@ -319,5 +319,5 @@
+                             oauth_callback_page(
+                                 "Authorization Failed",
+-                                "Something went wrong. Please try again from Zed.",
++                                "Something went wrong. Please try again from Jeg.",
+                                 true,
+                             ),
+diff --git a/crates/onboarding/src/basics_page.rs b/crates/onboarding/src/basics_page.rs
+--- a/crates/onboarding/src/basics_page.rs
++++ b/crates/onboarding/src/basics_page.rs
+@@ -251,5 +251,5 @@
+                 "onboarding-telemetry-metrics",
+                 None::<&str>,
+-                Some("Help improve Zed by sending anonymous usage data".into()),
++                Some("Help improve Jeg by sending anonymous usage data".into()),
+                 if TelemetrySettings::get_global(cx).metrics {
+                     ui::ToggleState::Selected
+@@ -291,5 +291,5 @@
+                 None::<&str>,
+                 Some(
+-                    "Help fix Zed by sending crash reports so we can fix critical issues fast"
++                    "Help fix Jeg by sending crash reports so we can fix critical issues fast"
+                         .into(),
+                 ),
+@@ -440,10 +440,10 @@
+     };
+ 
+-    let tooltip_description = "Zed can only allow services like language servers, project settings, and MCP servers to run after you mark a new project as trusted.";
++    let tooltip_description = "Jeg can only allow services like language servers, project settings, and MCP servers to run after you mark a new project as trusted.";
+ 
+     SwitchField::new(
+         "onboarding-auto-trust-worktrees",
+         Some("Trust All Projects By Default"),
+-        Some("Automatically mark all new projects as trusted to unlock all Zed's features".into()),
++        Some("Automatically mark all new projects as trusted to unlock all Jeg's features".into()),
+         toggle_state,
+         {
+@@ -651,5 +651,5 @@
+                 .color(Color::Muted),
+         )
+-        .name("Zed Agent")
++        .name("Jeg Agent")
+         .state(state_element)
+         .disabled(is_trial || is_pro)
+diff --git a/crates/onboarding/src/onboarding.rs b/crates/onboarding/src/onboarding.rs
+--- a/crates/onboarding/src/onboarding.rs
++++ b/crates/onboarding/src/onboarding.rs
+@@ -353,5 +353,5 @@
+                                         v_flex()
+                                             .child(
+-                                                Headline::new("Welcome to Zed")
++                                                Headline::new("Welcome to Jeg")
+                                                     .size(HeadlineSize::Small),
+                                             )
+diff --git a/crates/recent_projects/src/remote_servers.rs b/crates/recent_projects/src/remote_servers.rs
+--- a/crates/recent_projects/src/remote_servers.rs
++++ b/crates/recent_projects/src/remote_servers.rs
+@@ -2388,5 +2388,5 @@
+                                                 .size(IconSize::Small),
+                                         )
+-                                        .child(Label::new("Open Zed Log"))
++                                        .child(Label::new("Open Jeg Log"))
+                                         .on_click(cx.listener(|_, _, window, cx| {
+                                             window.dispatch_action(Box::new(OpenLog), cx);
+diff --git a/crates/settings_ui/src/page_data.rs b/crates/settings_ui/src/page_data.rs
+--- a/crates/settings_ui/src/page_data.rs
++++ b/crates/settings_ui/src/page_data.rs
+@@ -143,5 +143,5 @@
+             SettingsPageItem::SettingItem(SettingItem {
+                 title: "Accessible Mode",
+-                description: "Optimize Zed's interface for assistive technology such as screen readers. When enabled, otherwise-collapsed controls stay expanded and keyboard-reachable.",
++                description: "Optimize Jeg's interface for assistive technology such as screen readers. When enabled, otherwise-collapsed controls stay expanded and keyboard-reachable.",
+                 field: Box::new(SettingField {
+                     organization_override: None,
+@@ -329,5 +329,5 @@
+             SettingsPageItem::SettingItem(SettingItem {
+                 title: "Trust All Projects By Default",
+-                description: "When opening Zed, avoid Restricted Mode by auto-trusting all projects, enabling use of all features without having to give permission to each new project.",
++                description: "When opening Jeg, avoid Restricted Mode by auto-trusting all projects, enabling use of all features without having to give permission to each new project.",
+                 field: Box::new(SettingField {
+                     organization_override: None,
+@@ -379,5 +379,5 @@
+             SettingsPageItem::SettingItem(SettingItem {
+                 title: "Restore On Startup",
+-                description: "What to restore from the previous session when opening Zed.",
++                description: "What to restore from the previous session when opening Jeg.",
+                 field: Box::new(SettingField {
+                     organization_override: None,
+@@ -400,5 +400,5 @@
+                 files: USER,
+                 title: "Preview Channel",
+-                description: "Which settings should be activated only in Preview build of Zed.",
++                description: "Which settings should be activated only in Preview build of Jeg.",
+                 field: Box::new(
+                     SettingField {
+@@ -457,5 +457,5 @@
+             SettingsPageItem::SettingItem(SettingItem {
+                 title: "Telemetry Metrics",
+-                description: "Send anonymized usage data like what languages you're using Zed with.",
++                description: "Send anonymized usage data like what languages you're using Jeg with.",
+                 field: Box::new(SettingField {
+                     organization_override: None,
+@@ -742,5 +742,5 @@
+                     files: USER,
+                     title: "Icon Theme",
+-                    description: "The custom set of icons Zed will associate with files and directories.",
++                    description: "The custom set of icons Jeg will associate with files and directories.",
+                     field: Box::new(SettingField {
+                         organization_override: None,
+@@ -4060,5 +4060,5 @@
+             SettingsPageItem::SettingItem(SettingItem {
+                 title: "File Scan Exclusions",
+-                description: "Files or globs of files that will be excluded by Zed entirely. They will be skipped during file scans, file searches, and not be displayed in the project file tree. Takes precedence over \"File Scan Inclusions\"",
++                description: "Files or globs of files that will be excluded by Jeg entirely. They will be skipped during file scans, file searches, and not be displayed in the project file tree. Takes precedence over \"File Scan Inclusions\"",
+                 field: Box::new(
+                     SettingField {
+@@ -4083,5 +4083,5 @@
+             SettingsPageItem::SettingItem(SettingItem {
+                 title: "File Scan Inclusions",
+-                description: "Files or globs of files that will be included by Zed, even when ignored by git. This is useful for files that are not tracked by git, but are still important to your project. Note that globs that are overly broad can slow down Zed's file scanning. \"File Scan Exclusions\" takes precedence over these inclusions",
++                description: "Files or globs of files that will be included by Jeg, even when ignored by git. This is useful for files that are not tracked by git, but are still important to your project. Note that globs that are overly broad can slow down Jeg's file scanning. \"File Scan Exclusions\" takes precedence over these inclusions",
+                 field: Box::new(
+                     SettingField {
+@@ -5358,5 +5358,5 @@
+             SettingsPageItem::SettingItem(SettingItem {
+                 title: "Window Decorations",
+-                description: "(Linux only) whether Zed or your compositor should draw window decorations.",
++                description: "(Linux only) whether Jeg or your compositor should draw window decorations.",
+                 field: Box::new(SettingField {
+                     organization_override: None,
+@@ -7263,5 +7263,5 @@
+             SettingsPageItem::SettingItem(SettingItem {
+                 title: "Save Breakpoints",
+-                description: "Whether breakpoints should be reused across Zed sessions.",
++                description: "Whether breakpoints should be reused across Jeg sessions.",
+                 field: Box::new(SettingField {
+                     organization_override: None,
+@@ -7300,5 +7300,5 @@
+             SettingsPageItem::SettingItem(SettingItem {
+                 title: "Log DAP Communications",
+-                description: "Whether to log messages between active debug adapters and Zed.",
++                description: "Whether to log messages between active debug adapters and Jeg.",
+                 field: Box::new(SettingField {
+                     organization_override: None,
+@@ -8254,5 +8254,5 @@
+                     files: USER,
+                     title: "Disable Git Integration",
+-                    description: "Disable all Git integration features in Zed.",
++                    description: "Disable all Git integration features in Jeg.",
+                     field: Box::new(SettingField::<bool> {
+                         organization_override: None,
+@@ -9119,5 +9119,5 @@
+             SettingsPageItem::SettingItem(SettingItem {
+                 title: "Disable AI",
+-                description: "Whether to disable all AI features in Zed.",
++                description: "Whether to disable all AI features in Jeg.",
+                 field: Box::new(SettingField {
+                     organization_override: None,
+@@ -9506,5 +9506,5 @@
+             SettingsPageItem::SettingItem(SettingItem {
+                 title: "Terminal Thread Init Command",
+-                description: "Command to automatically run when Zed creates a Terminal Thread shell in the agent panel. Runs in your configured shell.",
++                description: "Command to automatically run when Jeg creates a Terminal Thread shell in the agent panel. Runs in your configured shell.",
+                 field: Box::new(SettingField {
+                     organization_override: None,
+@@ -9689,5 +9689,5 @@
+             SettingsPageItem::SettingItem(SettingItem {
+                 title: "Auto-Generate Thread Titles",
+-                description: "Whether to automatically generate a title for Zed Agent threads using the summary model. When disabled, titles are only created when manually requested.",
++                description: "Whether to automatically generate a title for Jeg Agent threads using the summary model. When disabled, titles are only created when manually requested.",
+                 field: Box::new(SettingField {
+                     organization_override: None,
+@@ -10421,5 +10421,5 @@
+             SettingsPageItem::SettingItem(SettingItem {
+                 title: "Use Autoclose",
+-                description: "Whether to automatically type closing characters for you. For example, when you type '(', Zed will automatically add a closing ')' at the correct position.",
++                description: "Whether to automatically type closing characters for you. For example, when you type '(', Jeg will automatically add a closing ')' at the correct position.",
+                 field: Box::new(SettingField {
+                     organization_override: None,
+@@ -10441,5 +10441,5 @@
+             SettingsPageItem::SettingItem(SettingItem {
+                 title: "Use Auto Surround",
+-                description: "Whether to automatically surround text with characters for you. For example, when you select text and type '(', Zed will automatically surround text with ().",
++                description: "Whether to automatically surround text with characters for you. For example, when you select text and type '(', Jeg will automatically surround text with ().",
+                 field: Box::new(SettingField {
+                     organization_override: None,
+@@ -10989,5 +10989,5 @@
+             SettingsPageItem::SettingItem(SettingItem {
+                 title: "Prefer LSP",
+-                description: "Use LSP tasks over Zed language extension tasks.",
++                description: "Use LSP tasks over Jeg language extension tasks.",
+                 field: Box::new(SettingField {
+                     organization_override: None,
+@@ -11748,5 +11748,5 @@
+             r#type: Default::default(),
+             json_path: Some("edit_predictions.providers"),
+-            description: Some("Set up different edit prediction providers in complement to Zed's built-in Zeta model.".into()),
++            description: Some("Set up different edit prediction providers in complement to Jeg's built-in Zeta model.".into()),
+             search_aliases: &[],
+             in_json: false,
+diff --git a/crates/settings_ui/src/pages/edit_prediction_provider_setup.rs b/crates/settings_ui/src/pages/edit_prediction_provider_setup.rs
+--- a/crates/settings_ui/src/pages/edit_prediction_provider_setup.rs
++++ b/crates/settings_ui/src/pages/edit_prediction_provider_setup.rs
+@@ -322,5 +322,5 @@
+                             this.child({
+                                 let label = format!(
+-                                    "Or set the {} env var and restart Zed.",
++                                    "Or set the {} env var and restart Jeg.",
+                                     env_var_name.as_ref()
+                                 );
+diff --git a/crates/settings_ui/src/pages/llm_providers_page.rs b/crates/settings_ui/src/pages/llm_providers_page.rs
+--- a/crates/settings_ui/src/pages/llm_providers_page.rs
++++ b/crates/settings_ui/src/pages/llm_providers_page.rs
+@@ -297,5 +297,5 @@
+                         .child(
+                             Label::new(format!(
+-                                "Or set the {env_var_name} env var and restart Zed for it to take effect."
++                                "Or set the {env_var_name} env var and restart Jeg for it to take effect."
+                             ))
+                             .size(LabelSize::XSmall)
+diff --git a/crates/settings_ui/src/pages/sandbox_settings.rs b/crates/settings_ui/src/pages/sandbox_settings.rs
+--- a/crates/settings_ui/src/pages/sandbox_settings.rs
++++ b/crates/settings_ui/src/pages/sandbox_settings.rs
+@@ -64,5 +64,5 @@
+                 Some("Enable Sandbox"),
+                 Some(
+-                    "Wrap agent-run terminal commands in an OS-level sandbox. When off, commands run with Zed's own permissions."
++                    "Wrap agent-run terminal commands in an OS-level sandbox. When off, commands run with Jeg's own permissions."
+                         .into(),
+                 ),
+diff --git a/crates/settings_ui/src/pages/skill_creator.rs b/crates/settings_ui/src/pages/skill_creator.rs
+--- a/crates/settings_ui/src/pages/skill_creator.rs
++++ b/crates/settings_ui/src/pages/skill_creator.rs
+@@ -710,5 +710,5 @@
+                 UrlImportStatus::Idle => Label::new(
+                     "Paste a GitHub .md URL to fetch it and fill out the form. \
+-                     For private files, Zed retries using GITHUB_TOKEN, if set.",
++                     For private files, Jeg retries using GITHUB_TOKEN, if set.",
+                 )
+                 .size(LabelSize::Small)
+diff --git a/crates/settings_ui/src/pages/tool_permissions_setup.rs b/crates/settings_ui/src/pages/tool_permissions_setup.rs
+--- a/crates/settings_ui/src/pages/tool_permissions_setup.rs
++++ b/crates/settings_ui/src/pages/tool_permissions_setup.rs
+@@ -17,5 +17,5 @@
+ const HARDCODED_RULES_DESCRIPTION: &str =
+     "`rm -rf` commands are always blocked when run on `$HOME`, `~`, `.`, `..`, or `/`";
+-const SETTINGS_DISCLAIMER: &str = "Note: custom tool permissions only apply to the Zed native agent and don’t extend to external agents connected through the Agent Client Protocol (ACP).";
++const SETTINGS_DISCLAIMER: &str = "Note: custom tool permissions only apply to the Jeg native agent and don’t extend to external agents connected through the Agent Client Protocol (ACP).";
+ 
+ /// Tools that support permission rules
+diff --git a/crates/settings_ui/src/settings_ui.rs b/crates/settings_ui/src/settings_ui.rs
+--- a/crates/settings_ui/src/settings_ui.rs
++++ b/crates/settings_ui/src/settings_ui.rs
+@@ -918,5 +918,5 @@
+             WindowOptions {
+                 titlebar: Some(TitlebarOptions {
+-                    title: Some("Zed — Settings".into()),
++                    title: Some("Jeg — Settings".into()),
+                     appears_transparent: true,
+                     traffic_light_position: Some(point(px(12.0), px(12.0))),
+diff --git a/crates/sidebar/src/sidebar.rs b/crates/sidebar/src/sidebar.rs
+--- a/crates/sidebar/src/sidebar.rs
++++ b/crates/sidebar/src/sidebar.rs
+@@ -7934,5 +7934,5 @@
+             "acp",
+             "Looking for threads from external agents?",
+-            "Import threads from agents like Claude Agent, Codex, and more, whether started in Zed or another client.",
++            "Import threads from agents like Claude Agent, Codex, and more, whether started in Jeg or another client.",
+             if verbose_labels {
+                 "Import Threads from External Agents"
+diff --git a/crates/system_specs/src/system_specs.rs b/crates/system_specs/src/system_specs.rs
+--- a/crates/system_specs/src/system_specs.rs
++++ b/crates/system_specs/src/system_specs.rs
+@@ -109,5 +109,5 @@
+         let os_information = format!("OS: {} {}", self.os_name, self.os_version);
+         let app_version_information = format!(
+-            "Zed: v{} ({}) {}{}",
++            "Jeg: v{} ({}) {}{}",
+             self.app_version,
+             match &self.commit_sha {
+diff --git a/crates/title_bar/src/collab.rs b/crates/title_bar/src/collab.rs
+--- a/crates/title_bar/src/collab.rs
++++ b/crates/title_bar/src/collab.rs
+@@ -88,5 +88,5 @@
+         Err(e) => Task::ready(Err(e)),
+     };
+-    toggle_screen_sharing.detach_and_prompt_err("Sharing Screen Failed", window, cx, |e, _, _| Some(format!("{:?}\n\nPlease check that you have given Zed permissions to record your screen in Settings.", e)));
++    toggle_screen_sharing.detach_and_prompt_err("Sharing Screen Failed", window, cx, |e, _, _| Some(format!("{:?}\n\nPlease check that you have given Jeg permissions to record your screen in Settings.", e)));
+ }
+ 
+diff --git a/crates/title_bar/src/title_bar.rs b/crates/title_bar/src/title_bar.rs
+--- a/crates/title_bar/src/title_bar.rs
++++ b/crates/title_bar/src/title_bar.rs
+@@ -1244,5 +1244,5 @@
+                 let auto_updater = auto_update::AutoUpdater::get(cx);
+                 let label = match auto_updater.map(|auto_update| auto_update.read(cx).status()) {
+-                    Some(AutoUpdateStatus::Updated { .. }) => "Please restart Zed to Collaborate",
++                    Some(AutoUpdateStatus::Updated { .. }) => "Please restart Jeg to Collaborate",
+                     Some(AutoUpdateStatus::Installing { .. })
+                     | Some(AutoUpdateStatus::Downloading { .. })
+@@ -1251,5 +1251,5 @@
+                     | Some(AutoUpdateStatus::Idle)
+                     | Some(AutoUpdateStatus::Errored { .. })
+-                    | None => "Please update Zed to Collaborate",
++                    | None => "Please update Jeg to Collaborate",
+                 };
+ 
+@@ -1395,5 +1395,5 @@
+                                     .gap_1()
+                                     .justify_between()
+-                                    .child(Label::new("Restart to update Zed").color(Color::Accent))
++                                    .child(Label::new("Restart to update Jeg").color(Color::Accent))
+                                     .child(
+                                         Icon::new(IconName::Download)
+diff --git a/crates/ui/src/components/ai/agent_setup_button.rs b/crates/ui/src/components/ai/agent_setup_button.rs
+--- a/crates/ui/src/components/ai/agent_setup_button.rs
++++ b/crates/ui/src/components/ai/agent_setup_button.rs
+@@ -69,5 +69,5 @@
+             AgentSetupButton::new("preview")
+                 .icon(Icon::new(IconName::ZedAgent))
+-                .name("Zed Agent")
++                .name("Jeg Agent")
+                 .into_any_element(),
+         )
+diff --git a/crates/ui/src/components/label/label.rs b/crates/ui/src/components/label/label.rs
+--- a/crates/ui/src/components/label/label.rs
++++ b/crates/ui/src/components/label/label.rs
+@@ -403,5 +403,5 @@
+                             single_example("Default", Label::new("Project Explorer").into_any_element()),
+                             single_example("Small", Label::new("File: main.rs").size(LabelSize::Small).into_any_element()),
+-                            single_example("Large", Label::new("Welcome to Zed").size(LabelSize::Large).into_any_element()),
++                            single_example("Large", Label::new("Welcome to Jeg").size(LabelSize::Large).into_any_element()),
+                         ],
+                     ),
+diff --git a/crates/ui/src/components/notification/announcement_toast.rs b/crates/ui/src/components/notification/announcement_toast.rs
+--- a/crates/ui/src/components/notification/announcement_toast.rs
++++ b/crates/ui/src/components/notification/announcement_toast.rs
+@@ -175,5 +175,5 @@
+                         .description("Run multiple agent threads simultaneously across projects.")
+                         .bullet_item(ListBulletItem::new(
+-                            "Mix and match Zed's agent with any ACP-compatible agent",
++                            "Mix and match Jeg's agent with any ACP-compatible agent",
+                         ))
+                         .bullet_item(ListBulletItem::new(
+diff --git a/crates/workspace/src/notifications.rs b/crates/workspace/src/notifications.rs
+--- a/crates/workspace/src/notifications.rs
++++ b/crates/workspace/src/notifications.rs
+@@ -389,5 +389,5 @@
+                                         NpmCommandKind::Run => "other npm subcommands",
+                                     };
+-                                    format!("{label} all {operations} through Zed, from any requester. Not limited to these packages or arguments, or to a specific Node/npm executable.")
++                                    format!("{label} all {operations} through Jeg, from any requester. Not limited to these packages or arguments, or to a specific Node/npm executable.")
+                                 }
+                             };
+@@ -1745,5 +1745,5 @@
+ 
+             let with_primary_action = cx.new(|cx| {
+-                MessageNotification::new("A new version of Zed is available for download.", cx)
++                MessageNotification::new("A new version of Jeg is available for download.", cx)
+                     .with_title("Update Available")
+                     .primary_message("Restart Now")
+@@ -1848,5 +1848,5 @@
+                 }
+                 fn secondary_message(&self) -> Option<SharedString> {
+-                    Some("Zed needs an xdg-desktop-portal implementation to open files.".into())
++                    Some("Jeg needs an xdg-desktop-portal implementation to open files.".into())
+                 }
+                 fn severity(&self) -> ErrorSeverity {
+diff --git a/crates/workspace/src/pane_group.rs b/crates/workspace/src/pane_group.rs
+--- a/crates/workspace/src/pane_group.rs
++++ b/crates/workspace/src/pane_group.rs
+@@ -381,9 +381,9 @@
+                     }
+                     ParticipantLocation::UnsharedProject => Some(Label::new(format!(
+-                        "{} is viewing an unshared Zed project",
++                        "{} is viewing an unshared Jeg project",
+                         leader.user.username
+                     ))),
+                     ParticipantLocation::External => Some(Label::new(format!(
+-                        "{} is viewing a window outside of Zed",
++                        "{} is viewing a window outside of Jeg",
+                         leader.user.username
+                     ))),
+diff --git a/crates/workspace/src/welcome.rs b/crates/workspace/src/welcome.rs
+--- a/crates/workspace/src/welcome.rs
++++ b/crates/workspace/src/welcome.rs
+@@ -452,7 +452,7 @@
+ 
+         let welcome_label = if self.fallback_to_recent_projects {
+-            "Welcome back to Zed"
++            "Welcome back to Jeg"
+         } else {
+-            "Welcome to Zed"
++            "Welcome to Jeg"
+         };
+ 
+diff --git a/crates/workspace/src/workspace.rs b/crates/workspace/src/workspace.rs
+--- a/crates/workspace/src/workspace.rs
++++ b/crates/workspace/src/workspace.rs
+@@ -10235,5 +10235,5 @@
+     fn primary_message(&self) -> SharedString {
+         match self {
+-            Self::NewerVersion => "A newer version of Zed changed the database.",
++            Self::NewerVersion => "A newer version of Jeg changed the database.",
+             Self::Other => "Failed to load the database file.",
+         }
+@@ -10244,5 +10244,5 @@
+         match self {
+             Self::NewerVersion => {
+-                Some("Update Zed to restore your workspace; until then, nothing is saved.".into())
++                Some("Update Jeg to restore your workspace; until then, nothing is saved.".into())
+             }
+             Self::Other => None,
+@@ -11606,5 +11606,5 @@
+                             ErrorCode::SignedOut => "Please sign in to continue.".into(),
+                             ErrorCode::UpgradeRequired => concat!(
+-                                "Your are running an unsupported version of Zed. ",
++                                "Your are running an unsupported version of Jeg. ",
+                                 "Please update to continue."
+                             )
+diff --git a/crates/zed/src/reliability.rs b/crates/zed/src/reliability.rs
+--- a/crates/zed/src/reliability.rs
++++ b/crates/zed/src/reliability.rs
+@@ -385,5 +385,5 @@
+             .text(
+                 format!("{root}[Description]"),
+-                "A GPU found on the users system. May or may not be the GPU Zed is running on",
++                "A GPU found on the users system. May or may not be the GPU Jeg is running on",
+             )
+             .text(format!("{root}[type]"), "gpu")
+@@ -402,5 +402,5 @@
+             .text(
+                 "sentry[contexts][Active_GPU][Description]",
+-                "The GPU Zed is running on",
++                "The GPU Jeg is running on",
+             )
+             .text("sentry[contexts][Active_GPU][type]", "gpu")
+diff --git a/crates/zed/src/reliability/hang_detection.rs b/crates/zed/src/reliability/hang_detection.rs
+--- a/crates/zed/src/reliability/hang_detection.rs
++++ b/crates/zed/src/reliability/hang_detection.rs
+@@ -37,5 +37,5 @@
+         log::warn!(
+             "Hanging the foreground for {hang_time:?} by blocking in an action. \
+-            Zed will be unresponsive for that time. This should trigger a report in the log",
++            Jeg will be unresponsive for that time. This should trigger a report in the log",
+         );
+         thread::sleep(hang_time + Duration::from_micros(1));
+diff --git a/crates/zed/src/watcher_debug.rs b/crates/zed/src/watcher_debug.rs
+--- a/crates/zed/src/watcher_debug.rs
++++ b/crates/zed/src/watcher_debug.rs
+@@ -97,5 +97,5 @@
+ }
+ 
+-const EXCLUSION_SCOPE: &str = "Patterns Zed skips when scanning your open local projects. Excluded files may still produce watcher events.";
++const EXCLUSION_SCOPE: &str = "Patterns Jeg skips when scanning your open local projects. Excluded files may still produce watcher events.";
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+diff --git a/crates/zed/src/zed/app_menus.rs b/crates/zed/src/zed/app_menus.rs
+--- a/crates/zed/src/zed/app_menus.rs
++++ b/crates/zed/src/zed/app_menus.rs
+@@ -323,7 +323,7 @@
+                     },
+                 ),
+-                MenuItem::action("Zed Repository", feedback::OpenZedRepo),
+-                MenuItem::action(
+-                    "Zed Twitter",
++                MenuItem::action("Upstream Repository", feedback::OpenZedRepo),
++                MenuItem::action(
++                    "Upstream Twitter",
+                     super::OpenBrowser {
+                         url: "https://twitter.com/zeddotdev".into(),
+diff --git a/crates/zed/src/zed/move_to_applications.rs b/crates/zed/src/zed/move_to_applications.rs
+--- a/crates/zed/src/zed/move_to_applications.rs
++++ b/crates/zed/src/zed/move_to_applications.rs
+@@ -74,7 +74,7 @@
+             .prompt(
+                 PromptLevel::Info,
+-                "Move Zed to Applications?",
++                "Move Jeg to Applications?",
+                 Some(
+-                    "Zed is running from a temporary location. Move it to Applications to finish installing it.",
++                    "Jeg is running from a temporary location. Move it to Applications to finish installing it.",
+                 ),
+                 &[
+@@ -104,5 +104,5 @@
+                     cx.prompt(
+                         PromptLevel::Critical,
+-                        "Failed to move Zed to Applications",
++                        "Failed to move Jeg to Applications",
+                         Some(&error.to_string()),
+                         &["OK"],
+@@ -179,5 +179,5 @@
+                     .border_b_1()
+                     .border_color(theme.colors().border_variant)
+-                    .child(Label::new("Installing Zed…")),
++                    .child(Label::new("Installing Jeg…")),
+             )
+             .child(
+@@ -197,7 +197,7 @@
+                         v_flex()
+                             .gap_1()
+-                            .child(Label::new("Moving Zed to Applications"))
++                            .child(Label::new("Moving Jeg to Applications"))
+                             .child(
+-                                Label::new("Zed will reopen when installation is complete.")
++                                Label::new("Jeg will reopen when installation is complete.")
+                                     .size(LabelSize::Small)
+                                     .color(Color::Muted),
+diff --git a/crates/zed/src/zed/quick_action_bar/repl_menu.rs b/crates/zed/src/zed/quick_action_bar/repl_menu.rs
+--- a/crates/zed/src/zed/quick_action_bar/repl_menu.rs
++++ b/crates/zed/src/zed/quick_action_bar/repl_menu.rs
+@@ -375,5 +375,5 @@
+ 
+     pub fn render_repl_setup(&self, language: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+-        let tooltip: SharedString = SharedString::from(format!("Setup Zed REPL for {}", language));
++        let tooltip: SharedString = SharedString::from(format!("Setup Jeg REPL for {}", language));
+         Some(
+             h_flex()
+diff --git a/crates/zed/src/zed/windows_only_instance.rs b/crates/zed/src/zed/windows_only_instance.rs
+--- a/crates/zed/src/zed/windows_only_instance.rs
++++ b/crates/zed/src/zed/windows_only_instance.rs
+@@ -140,5 +140,5 @@
+ 
+     let (server, server_name) =
+-        IpcOneShotServer::<IpcHandshake>::new().context("Handshake before Zed spawn")?;
++        IpcOneShotServer::<IpcHandshake>::new().context("Handshake before Jeg spawn")?;
+     let url = format!("zed-cli://{server_name}");
+ 
+@@ -178,5 +178,5 @@
+             let exit_status = exit_status.clone();
+             move || {
+-                let (_, handshake) = server.accept().context("Handshake after Zed spawn")?;
++                let (_, handshake) = server.accept().context("Handshake after Jeg spawn")?;
+                 if let Some(status) =
+                     forward_cli_request(request, handshake.requests, handshake.responses)?

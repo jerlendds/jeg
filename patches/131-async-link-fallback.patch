@@ -1,0 +1,45 @@
+--- a/crates/terminal_view/src/terminal_view.rs
++++ b/crates/terminal_view/src/terminal_view.rs
+@@ -1303,6 +1303,22 @@
+ 
+ impl gpui::Global for TerminalLinkHandler {}
+ 
++/// Resume normal navigation after an asynchronous link handler passes.
++pub fn open_terminal_target(
++    workspace: &WeakEntity<Workspace>,
++    terminal_view: &mut TerminalView,
++    target: &MaybeNavigationTarget,
++    window: &mut Window,
++    cx: &mut Context<TerminalView>,
++) {
++    match target {
++        MaybeNavigationTarget::Url(url) => cx.open_url(url),
++        MaybeNavigationTarget::PathLike(path) => {
++            open_path_like_target(workspace, terminal_view, path, window, cx)
++        }
++    }
++}
++
+ fn subscribe_for_terminal_events(
+     terminal: &Entity<Terminal>,
+     workspace: WeakEntity<Workspace>,
+@@ -1423,16 +1439,9 @@
+                 Event::Open((target, original))
+                     if cx.try_global::<TerminalLinkHandler>().map(|hook| hook.0)
+                         .is_some_and(|hook| hook(target, original, &terminal, &workspace, window, cx)) => {}
+-                Event::Open((maybe_navigation_target, _)) => match maybe_navigation_target {
+-                    MaybeNavigationTarget::Url(url) => cx.open_url(url),
+-                    MaybeNavigationTarget::PathLike(path_like_target) => open_path_like_target(
+-                        &workspace,
+-                        terminal_view,
+-                        path_like_target,
+-                        window,
+-                        cx,
+-                    ),
+-                },
++                Event::Open((target, _)) => open_terminal_target(
++                    &workspace, terminal_view, target, window, cx,
++                ),
+                 Event::BreadcrumbsChanged => cx.emit(ItemEvent::UpdateBreadcrumbs),
+                 Event::CloseTerminal => cx.emit(ItemEvent::CloseItem),
+                 Event::SelectionsChanged => {

@@ -1,3 +1,5 @@
+#[path = "mods/worker.rs"]
+mod worker;
 #[path = "mods/packages/mod.rs"]
 mod packages;
 #[path = "mods/cli/mod.rs"]
@@ -72,6 +74,7 @@ use std::path::Path;
 use std::str::FromStr as _;
 use std::sync::Arc;
 use ui::{Button, ButtonStyle, IconName, Label, prelude::*, v_flex};
+use worker::{Turn, Worker};
 use workspace::{
     ModalView, SplitDirection, Toast, Workspace,
     dock::{DockPosition, Panel, PanelEvent},
@@ -127,8 +130,10 @@ pub fn init(fs: Arc<dyn fs::Fs>, cx: &mut App) {
         cx,
     );
     if let Some(updater) = auto_update::AutoUpdater::get(cx) {
-        cx.observe(&updater, |_, cx| commands::snapshots::Providers::changed(cx))
-            .detach();
+        cx.observe(&updater, |_, cx| {
+            commands::snapshots::Providers::changed(cx)
+        })
+        .detach();
     }
     cx.observe_global::<settings::SettingsStore>(commands::snapshots::Providers::changed)
         .detach();
@@ -522,9 +527,9 @@ struct ModView {
     elements: elements::Registry,
     active_drag: bool,
     snapshot_generation: u64,
-    script: Option<Script>,
+    script: Option<Worker>,
     controls: controls::Controls,
-    tree: Option<Node>,
+    tree: Option<Arc<Node>>,
     dirty: bool,
     error: Option<String>,
     _project_subscription: Option<Subscription>,
@@ -576,16 +581,34 @@ impl ModView {
         window: AnyWindowHandle,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut transaction = Store::transaction(cx);
-        let result = Self::prepare(
+        let initial = Self::initial(
             &definition,
-            &props,
             &local_key,
             Some(&project),
-            Mode::Live,
-            &mut transaction,
+            &Store::transaction(cx),
             cx,
         );
+        let input = props.clone();
+        let candidate = definition.clone();
+        cx.spawn(async move |view, cx| {
+            let result = Self::prepare(&candidate, input, initial, Mode::Live).await;
+            let _ = view.update(cx, |view, cx| {
+                if view.runtime_generation != 0 {
+                    return;
+                }
+                if !candidate.still_authorized(paths::config_dir()) {
+                    view.unload(cx);
+                    return;
+                }
+                match result {
+                    Ok((worker, tree, pending)) => {
+                        view.install(candidate, worker, tree, pending, cx)
+                    }
+                    Err(error) => view.fail(error, cx),
+                }
+            });
+        })
+        .detach();
         let state_subscription = cx.subscribe(&Store::entity(cx), |view, _, change, cx| {
             if view.script.is_some()
                 && change.affects(
@@ -600,21 +623,19 @@ impl ModView {
         });
         let release = cx.on_release(|view, cx| {
             if let Some((script, definition)) = view.take_script() {
-                let executor = cx.background_executor().clone();
-                cx.spawn(async move |_| finish_script(script, definition, executor).await)
+                cx.spawn(async move |_| finish_script(script, definition).await)
                     .detach();
             }
         });
-        let quit = cx.on_app_quit(|view, cx| {
+        let quit = cx.on_app_quit(|view, _| {
             let script = view.take_script();
-            let executor = cx.background_executor().clone();
             async move {
                 if let Some((script, definition)) = script {
-                    finish_script(script, definition, executor).await;
+                    finish_script(script, definition).await;
                 }
             }
         });
-        let mut view = Self {
+        Self {
             focus: cx.focus_handle(),
             definition: definition.clone(),
             workspace,
@@ -643,52 +664,45 @@ impl ModView {
             _project_subscription: None,
             _release: release,
             _quit: quit,
-        };
-        match result {
-            Ok((script, tree, pending)) => {
-                Store::commit(transaction, cx);
-                view.install(definition, script, tree, pending, cx);
-            }
-            Err(error) => view.fail(error, cx),
         }
-        view
     }
 
-    fn prepare(
+    fn initial(
         definition: &Arc<Definition>,
-        props: &Value,
         key: &LocalKey,
         project: Option<&WeakEntity<Project>>,
-        mode: Mode,
-        transaction: &mut Transaction,
+        transaction: &Transaction,
         cx: &App,
-    ) -> Result<(Script, Node, Pending)> {
-        let shared = definition.allows(Permission::SharedState);
+    ) -> Value {
         let mut initial = snapshot(definition, project, false, cx);
-        transaction.snapshot(key, shared, &mut initial);
-        let snapshot = initial.to_string();
+        transaction.snapshot(
+            key,
+            definition.allows(Permission::SharedState),
+            &mut initial,
+        );
+        initial
+    }
+
+    async fn prepare(
+        definition: &Arc<Definition>,
+        props: Value,
+        initial: Value,
+        mode: Mode,
+    ) -> Result<worker::Prepared> {
         let source = definition.source.clone().context("No source")?;
-        let script =
-            Script::new(source, props, &snapshot, mode).context("Mod initialization failed")?;
-        let tree = script
-            .render(&snapshot)
-            .context("Initial mod render failed")?;
-        let mut pending = script.pending()?;
-        transaction.apply(key, shared, std::mem::take(&mut pending.writes))?;
-        Ok((script, tree, pending))
+        Worker::start(source, props, initial.to_string(), mode).await
     }
 
     fn install(
         &mut self,
         definition: Arc<Definition>,
-        script: Script,
-        tree: Node,
+        script: Worker,
+        tree: Arc<Node>,
         pending: Pending,
         cx: &mut Context<Self>,
     ) {
         if let Some((old, previous)) = self.take_script() {
-            let executor = cx.background_executor().clone();
-            cx.spawn(async move |_, _| finish_script(old, previous, executor).await)
+            cx.spawn(async move |_, _| finish_script(old, previous).await)
                 .detach();
         }
         self.definition = definition;
@@ -749,7 +763,7 @@ impl ModView {
         )
     }
 
-    fn snapshot(&self, visible: bool, window: &Window, cx: &App) -> String {
+    fn snapshot(&self, visible: bool, window: &Window, cx: &App) -> (String, Option<Value>) {
         let mut snapshot = json!({
             "visible": visible,
             "now": now_ms(),
@@ -762,7 +776,13 @@ impl ModView {
             self.definition.allows(Permission::SharedState),
             &mut snapshot,
         );
-        snapshot.to_string()
+        let serialized = snapshot.to_string();
+        (
+            serialized,
+            snapshot["host"]
+                .as_object_mut()
+                .and_then(|host| host.remove("panes")),
+        )
     }
 
     fn invalidate(&mut self, topic: Topic, cx: &mut Context<Self>) {
@@ -901,23 +921,11 @@ impl ModView {
         }
     }
 
-    fn take_script(&mut self) -> Option<(Script, Arc<Definition>)> {
+    fn take_script(&mut self) -> Option<(Worker, Arc<Definition>)> {
         self.jobs.cancel();
         self.script
             .take()
             .map(|script| (script, self.definition.clone()))
-    }
-
-    fn sync_jobs(&mut self, cx: &mut Context<Self>) {
-        let Some(script) = &self.script else { return };
-        let pending = match script.pending() {
-            Ok(pending) => pending,
-            Err(error) => {
-                self.fail(error, cx);
-                return;
-            }
-        };
-        self.install_pending(pending, cx);
     }
 
     fn install_pending(&mut self, pending: Pending, cx: &mut Context<Self>) {
@@ -981,36 +989,18 @@ impl ModView {
         id: u32,
         generation: u64,
         result: Option<serde_json::Value>,
-        window: &Window,
+        _window: &Window,
         cx: &mut Context<Self>,
     ) {
         if generation != self.runtime_generation || !self.authorized(cx) {
             return;
         }
-        let Some(_running) = self.jobs.take(id) else {
+        // Keep the completed task registered until the worker acknowledges
+        // the job. An earlier in-flight render may still list it as pending.
+        if !self.jobs.contains(id) {
             return;
-        };
-        // Keep the current task alive until this update has finished.
-        let visible = self.is_visible(window, cx);
-        let snapshot = self.snapshot(visible, window, cx);
-        let snapshot = if let Some(result) = result {
-            let Ok(mut data) = serde_json::from_str::<serde_json::Value>(&snapshot) else {
-                return;
-            };
-            data["effectResult"] = result;
-            data.to_string()
-        } else {
-            snapshot
-        };
-        if let Some(script) = &self.script {
-            match script.fire(id, &snapshot) {
-                Ok(requests) => {
-                    self.sync_jobs(cx);
-                    self.queue_requests(requests, window, cx);
-                }
-                Err(error) => self.fail(error, cx),
-            }
         }
+        self.submit(Turn::Fire(id, result), cx);
     }
 
     fn is_visible(&self, window: &Window, cx: &Context<Self>) -> bool {
@@ -1095,10 +1085,17 @@ impl ModView {
         }
         let p = window.mouse_position();
         self.elements.escape = None;
-        if cancel { cx.stop_active_drag(window); }
+        if cancel {
+            cx.stop_active_drag(window);
+        }
         let kind = if cancel { "drag_cancel" } else { "drag_end" };
-        self.element_event(None, self.snapshot_generation,
-            json!({"type":kind,"x":f32::from(p.x),"y":f32::from(p.y)}), window, cx);
+        self.element_event(
+            None,
+            self.snapshot_generation,
+            json!({"type":kind,"x":f32::from(p.x),"y":f32::from(p.y)}),
+            window,
+            cx,
+        );
     }
 
     fn element_event(
@@ -1106,25 +1103,17 @@ impl ModView {
         index: impl Into<Option<usize>>,
         generation: u64,
         payload: Value,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if generation != self.snapshot_generation || !self.authorized(cx) {
             return;
         }
-        let Some(script) = &self.script else { return };
-        let snapshot = self.snapshot(self.is_visible(window, cx), window, cx);
         let index = index.into();
         if index.is_some() && !self.elements.allow() {
             return;
         }
-        match script.event(index, &snapshot, &payload) {
-            Ok(requests) => {
-                self.sync_jobs(cx);
-                self.queue_requests(requests, window, cx);
-            }
-            Err(error) => self.fail(error, cx),
-        }
+        self.submit(Turn::Event(index, payload), cx);
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1144,16 +1133,13 @@ impl ModView {
         {
             return;
         }
-        let Some(script) = &self.script else { return };
-        let snapshot = self.snapshot(self.is_visible(window, cx), window, cx);
-        match script.key(&keystroke.key, &snapshot) {
-            Ok(Some(requests)) => {
-                cx.stop_propagation();
-                self.sync_jobs(cx);
-                self.queue_requests(requests, window, cx);
-            }
-            Ok(None) => {}
-            Err(error) => self.fail(error, cx),
+        if self
+            .script
+            .as_ref()
+            .is_some_and(|worker| worker.handles_keys)
+        {
+            cx.stop_propagation();
+            self.submit(Turn::Key(keystroke.key.to_string()), cx);
         }
     }
 
@@ -1179,7 +1165,9 @@ impl ModView {
                 let ticket = request.ticket;
                 let workspace = Workspace::for_window(window, cx)
                     .filter(|workspace| workspace.downgrade() == owner);
-                if !cancelled && workspace.is_some() && request.command.starts_with("files.")
+                if !cancelled
+                    && workspace.is_some()
+                    && request.command.starts_with("files.")
                     && let Some(ticket) = ticket
                 {
                     files::dispatch(&view, request, ticket, cx);
@@ -1203,15 +1191,7 @@ impl ModView {
                 if let Some(ticket) = ticket {
                     view.update(cx, |view, cx| {
                         if view.runtime_generation == generation && view.authorized(cx) {
-                            let script = view.script.as_ref().unwrap();
-                            match script.complete(ticket, &CommandError::response(result)) {
-                                Ok(()) => {
-                                    view.dirty = true;
-                                    view.sync_jobs(cx);
-                                    cx.notify();
-                                }
-                                Err(error) => view.fail(error, cx),
-                            }
+                            view.submit(Turn::Complete(ticket, CommandError::response(result)), cx);
                         }
                     });
                 } else if !cancelled && let Err(error) = result {
@@ -1234,52 +1214,56 @@ impl ModView {
         if generation != self.snapshot_generation || !self.authorized(cx) {
             return false;
         }
-        let Some(script) = &self.script else {
-            return false;
-        };
-        match script.start_drag(callback) {
-            Ok(()) => {
-                self.active_drag = true;
-                let weak = cx.weak_entity();
-                let owner = self.window;
-                self.elements.escape = Some(cx.intercept_keystrokes(move |event, window, cx| {
-                    if event.keystroke.key == "escape" && window.window_handle() == owner {
-                        weak.update(cx, |view, cx| view.end_drag(true, window, cx)).ok();
-                    }
-                }));
-                true
+        self.submit(Turn::StartDrag(callback), cx);
+        self.active_drag = true;
+        let weak = cx.weak_entity();
+        let owner = self.window;
+        self.elements.escape = Some(cx.intercept_keystrokes(move |event, window, cx| {
+            if event.keystroke.key == "escape" && window.window_handle() == owner {
+                weak.update(cx, |view, cx| view.end_drag(true, window, cx))
+                    .ok();
             }
-            Err(error) => {
-                self.fail(error, cx);
-                false
-            }
-        }
+        }));
+        true
     }
 
     fn drag(
         &mut self,
         position: Point<Pixels>,
         delta: Point<Pixels>,
-        window: &Window,
+        accepted: Option<Box<dyn FnOnce(&mut App)>>,
         cx: &mut Context<Self>,
-    ) -> bool {
-        if !self.active_drag || !self.elements.allow() || !self.authorized(cx) {
-            return false;
+    ) {
+        if self.active_drag && self.elements.allow() && self.authorized(cx) {
+            self.submit_with_drag(Turn::Drag(position, delta), accepted, cx);
         }
-        let Some(script) = &self.script else {
-            return false;
-        };
-        let snapshot = self.snapshot(self.is_visible(window, cx), window, cx);
-        match script.drag(position, delta, &snapshot) {
-            Ok(accepted) => {
-                self.sync_jobs(cx);
-                accepted
-            }
-            Err(error) => {
-                self.fail(error, cx);
-                false
-            }
+    }
+
+    fn publish(
+        &mut self,
+        tree: Arc<Node>,
+        metrics: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        self.mount_controls(&tree, window, cx)?;
+        self.snapshot_generation += 1;
+        self.elements.reconcile(&tree);
+        if self.elements.has_scroll() {
+            let generation = self.snapshot_generation;
+            cx.on_next_frame(window, move |view, _, cx| {
+                if generation == view.snapshot_generation
+                    && metrics != view.elements.metrics()
+                    && view.elements.allow()
+                {
+                    view.dirty = true;
+                    cx.notify();
+                }
+            });
         }
+        self.tree = Some(tree);
+        cx.notify();
+        Ok(())
     }
 
     fn element(
@@ -1444,42 +1428,7 @@ impl Render for ModView {
         self.dirty |= self.visible != visible && self.topics.contains(Topic::Visibility);
         self.visible = visible;
         if self.dirty {
-            self.dirty = false;
-            self.authorized(cx);
-            if let Some(script) = &self.script {
-                let snapshot = self.snapshot(visible, window, cx);
-                let metrics = self.elements.metrics();
-                let result = script.render_with_metrics(&snapshot, &metrics);
-                match result.and_then(|tree| {
-                    self.mount_controls(&tree, window, cx)?;
-                    Ok(tree)
-                }) {
-                    Ok(tree) => {
-                        self.snapshot_generation += 1;
-                        self.elements.reconcile(&tree);
-                        if self.elements.has_scroll() {
-                            let generation = self.snapshot_generation;
-                            cx.on_next_frame(window, move |view, _, cx| {
-                                if generation == view.snapshot_generation && metrics != view.elements.metrics() && view.elements.allow() {
-                                    view.dirty = true;
-                                    cx.notify();
-                                }
-                            });
-                        }
-                        self.tree = Some(tree);
-                        self.sync_jobs(cx);
-                        self.host_snapshots =
-                            self.host_data(Some(window), cx, |topic| self.topics.contains(topic));
-                        if self.topics.contains(Topic::Focus) {
-                            self.observe_pane_focus(window, cx);
-                        } else {
-                            self.pane_focus_subscriptions.clear();
-                            self.subscribed_panes.clear();
-                        }
-                    }
-                    Err(error) => self.fail(error, cx),
-                }
-            }
+            self.schedule(cx);
         }
         self.elements.activation.get_or_insert_with(|| {
             cx.observe_window_activation(window, |view, window, cx| {
@@ -1516,21 +1465,14 @@ impl Render for ModView {
                 _ => root.overflow_y_scroll(),
             })
             .on_key_down(cx.listener(|view, event, window, cx| view.key(event, window, cx)))
-            .on_drag_move(
-                cx.listener(|view, event: &DragMoveEvent<ModDrag>, window, cx| {
-                    let drag = event.drag(cx);
-                    if drag.owner == cx.entity_id()
-                        && let Some(start) = drag.pointer_start.get()
-                    {
-                        view.drag(
-                            event.event.position,
-                            event.event.position - start,
-                            window,
-                            cx,
-                        );
-                    }
-                }),
-            )
+            .on_drag_move(cx.listener(|view, event: &DragMoveEvent<ModDrag>, _, cx| {
+                let drag = event.drag(cx);
+                if drag.owner == cx.entity_id()
+                    && let Some(start) = drag.pointer_start.get()
+                {
+                    view.drag(event.event.position, event.event.position - start, None, cx);
+                }
+            }))
             .when_some(self.error.clone(), |root, error| {
                 root.child(Label::new(error).color(ui::Color::Error))
             })
@@ -1580,7 +1522,10 @@ impl Render for ModModal {
             .gap_2()
             .rounded_md()
             .bg(cx.theme().colors().elevated_surface_background)
-            .key_context(keymap::context("UiModModal", &self.view.read(cx).definition.id))
+            .key_context(keymap::context(
+                "UiModModal",
+                &self.view.read(cx).definition.id,
+            ))
             .track_focus(&self.focus)
             .child(self.view.clone())
             .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(DismissEvent)))
@@ -1592,18 +1537,8 @@ impl Render for ModModal {
     }
 }
 
-async fn finish_script(
-    script: Script,
-    definition: Arc<Definition>,
-    executor: gpui::BackgroundExecutor,
-) {
-    let result = script
-        .finish(
-            std::time::Instant::now,
-            |delay| executor.timer(delay),
-            || definition.still_authorized(paths::config_dir()),
-        )
-        .await;
+async fn finish_script(script: Worker, definition: Arc<Definition>) {
+    let result = script.close(definition.clone()).await;
     if let Err(error) = result {
         log::warn!("UI mod {} close failed: {error:#}", definition.id);
     }

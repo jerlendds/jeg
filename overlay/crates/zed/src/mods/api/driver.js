@@ -1,6 +1,6 @@
 export { enqueue } from "@jeg/queue";
 import { disposeControls, finishControls } from "@jeg/controls";
-import { updateMetrics } from "@jeg/elements";
+import { updateMetrics, withCache } from "@jeg/elements";
 import { setProps } from "@jeg/host";
 import { scope, close as closeView, setChecking, fireJob } from "@jeg/scope";
 export { pending } from "@jeg/scope";
@@ -10,6 +10,7 @@ import Mod from "@jeg/main";
 let view;
 let callbacks = [];
 let dragCallbacks = [];
+let previousCallbacks, previousDrags;
 let dragHandler, dragEnd;
 
 export function init(props, context, checking) {
@@ -19,7 +20,7 @@ export function init(props, context, checking) {
     view = new Mod();
     return view.init?.(JSON.parse(props), cx);
   });
-  return typeof view.onDrag === "function";
+  return (typeof view.onDrag === "function" ? 1 : 0) | (typeof view.onKey === "function" ? 2 : 0);
 }
 
 const MAX_NODES = 2048;
@@ -28,6 +29,8 @@ const MAX_JSON = 256 * 1024;
 export function render(context, metrics = "{}") {
   updateMetrics(metrics);
   const handles = new Set();
+  previousCallbacks = callbacks;
+  previousDrags = dragCallbacks;
   callbacks = [];
   dragCallbacks = [];
   let nodes = 0, dragEnds = 0;
@@ -82,14 +85,14 @@ export function render(context, metrics = "{}") {
     };
   }
 
-  const tree = scope(context, "render", cx => encode(describe(view.render(cx), 0)));
+  const tree = scope(context, "render", cx => withCache(() => encode(describe(view.render(cx), 0))));
   finishControls(controls);
   return tree;
 }
 
-export function click(index, context, payload = '{"type":"click"}') {
+export function click(index, context, payload = '{"type":"click"}', previous = false) {
   const requests = [];
-  const callback = index == null ? dragEnd : callbacks[index];
+  const callback = index == null ? dragEnd : (previous ? previousCallbacks : callbacks)[index];
   if (index == null) dragEnd = dragHandler = undefined;
   scope(context, "event", cx => callback?.(Object.freeze(JSON.parse(payload)), cx), requests);
   return encode(requests);
@@ -108,8 +111,8 @@ export function fire(id, context) {
   return encode(requests);
 }
 
-export function startDrag(index) {
-  [dragHandler, dragEnd] = index == null ? [view.onDrag.bind(view), view.onDragEnd?.bind(view)] : dragCallbacks[index];
+export function startDrag(index, previous = false) {
+  [dragHandler, dragEnd] = index == null ? [view.onDrag.bind(view), view.onDragEnd?.bind(view)] : (previous ? previousDrags : dragCallbacks)[index];
 }
 
 export function drag(x, y, deltaX, deltaY, context) {

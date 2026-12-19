@@ -130,7 +130,7 @@ impl gpui::private::schemars::JsonSchema for RunCommand {
 pub(super) fn palette() -> impl Iterator<Item = (SharedString, Box<dyn Action>)> {
     schema::palette().map(|(command, title)| {
         (
-            format!("Jeg: {title}").into(),
+            format!("jeg: {}", title.to_lowercase()).into(),
             RunCommand {
                 command: command.into(),
                 args: Value::Null,
@@ -580,4 +580,21 @@ pub(super) fn binding(request: Request, caller: Caller<'_>) -> anyhow::Result<Bo
             args: request.args,
         }),
     })
+}
+
+#[test]
+fn settings_uses_the_native_palette_entry_and_shortcut() {
+    assert!(schema::palette().all(|(id, _)| id != "app.settings"));
+    let request = Request {
+        command: "app.settings".into(),
+        args: Value::Null,
+        window_id: None,
+        ticket: None,
+    };
+    let action = binding(request, Caller::User).unwrap();
+    assert_eq!(action.name(), "zed::OpenSettings");
+    assert_eq!(
+        command_palette::humanize_action_name(action.name()),
+        "jeg: open settings"
+    );
 }

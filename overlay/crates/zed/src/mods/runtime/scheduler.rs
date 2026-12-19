@@ -61,6 +61,11 @@ impl<T> Queue<T> {
         }
     }
 
+    pub fn contains(&self, id: u32) -> bool {
+        self.0.contains_key(&id)
+    }
+
+    #[cfg(test)]
     pub fn take(&mut self, id: u32) -> Option<T> {
         self.0.remove(&id)
     }

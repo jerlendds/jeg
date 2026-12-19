@@ -217,7 +217,7 @@ impl ModView {
         id: usize,
         value: &str,
         selection: Option<Range<usize>>,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(item) = self.controls.0.get(&id) else {
@@ -231,16 +231,8 @@ impl ModView {
         if !self.authorized(cx) {
             return;
         }
-        let Some(script) = &self.script else { return };
-        let snapshot = self.snapshot(self.is_visible(window, cx), window, cx);
         let payload = json!({"value":value,"selection":selection});
-        match script.event(Some(index), &snapshot, payload) {
-            Ok(requests) => {
-                self.sync_jobs(cx);
-                self.queue_requests(requests, window, cx);
-            }
-            Err(error) => self.fail(error, cx),
-        }
+        self.submit(super::Turn::Event(Some(index), payload), cx);
     }
 }
 

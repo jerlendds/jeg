@@ -214,8 +214,7 @@ fn add_item(
     })
 }
 
-#[gpui::test]
-async fn terminal_blocks_and_headers_target_the_right_pane(cx: &mut TestAppContext) {
+async fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     let app_state = crate::zed::tests::init_test(cx);
     cx.update(|cx| crate::zed::mods::init(app_state.fs.clone(), cx));
     let project = project::Project::test(app_state.fs.clone(), [], cx).await;
@@ -227,6 +226,12 @@ async fn terminal_blocks_and_headers_target_the_right_pane(cx: &mut TestAppConte
     cx.simulate_resize(size(px(1200.), px(800.)));
     cx.run_until_parked();
 
+    (workspace, cx)
+}
+
+#[gpui::test]
+async fn terminal_blocks_and_headers_target_the_right_pane(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx).await;
     let (left, shell) = add_item(&workspace, cx);
     workspace.update_in(cx, |workspace, window, cx| {
         let right = workspace.split_pane(left.clone(), SplitDirection::Right, window, cx);
@@ -273,6 +278,7 @@ async fn terminal_blocks_and_headers_target_the_right_pane(cx: &mut TestAppConte
             let props = |pane: &Entity<Pane>| {
                 let view = panel.headers.get(&pane.entity_id())?.view.read(cx);
                 assert!(view.error.is_none(), "{:?}", view.error);
+                assert!(view.script.is_some() && view.tree.is_some());
                 Some((view.props["pane"].clone(), view.props["terminal"].clone()))
             };
             [props(&left), props(&right)]
@@ -354,4 +360,67 @@ fn launcher_commands_require_terminal_access() {
             Err(CommandError::arguments())
         );
     }
+}
+
+#[gpui::test]
+async fn split_mod_can_read_its_own_pane(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx).await;
+    let (left, _shell) = add_item(&workspace, cx);
+    // Use the bundled identity so the fixture needs no user grants on disk.
+    let id = crate::zed::mods::catalog::BUILTIN_ID;
+    let definition = Arc::new(Definition {
+        id: id.into(),
+        manifest: Manifest {
+            name: "Board".into(),
+            description: String::new(),
+            permissions: vec![Permission::ReadPanes],
+            links: Vec::new(),
+            commands: Vec::new(),
+            focusable: false,
+        },
+        source: Some(Arc::new(Sources::single(
+            r#"
+            import { View, div } from "gpui-kit";
+            import { panes } from "jeg";
+            export default class Board extends View {
+                render() { return div().child(String(panes().length)); }
+            }
+        "#,
+        ))),
+    });
+    let view = workspace.update_in(cx, |workspace, window, cx| {
+        let view = mount(
+            workspace,
+            definition,
+            Value::Null,
+            LocalKey::new(id, &Value::Null).unwrap(),
+            Surface::Split,
+            window,
+            cx,
+        )
+        .unwrap();
+        let pane = workspace.split_pane(left, SplitDirection::Right, window, cx);
+        workspace.add_item(pane, Box::new(view.clone()), None, true, true, window, cx);
+        view
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        cx.run_until_parked();
+        if view.read_with(cx, |view, _| {
+            assert!(view.error.is_none(), "{:?}", view.error);
+            view.host_snapshots
+                .get("panes")
+                .is_some_and(|panes| panes[1]["mod"] == id)
+        }) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "split pane snapshot");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    cx.update(|_, cx| Providers::changed(cx));
+    cx.run_until_parked();
+    view.update_in(cx, |view, window, cx| {
+        let host = view.host_data(Some(window), cx, |_| true);
+        assert_eq!(host["panes"][1]["title"], "Board");
+    });
 }

@@ -139,7 +139,7 @@ validation error leaves the last valid catalog active and writes
 With `panes.read`, use `pane.program` for a terminal or `pane.agent.program`
 for its reported agent. Agent lists and alert views can use the same program
 object. Render `programIcon(program)` from `gpui-kit` beside `program.name`.
-Use a Zed icon name such as `terminal` or a Unicode glyph. An agent report
+Use an editor icon name such as `terminal` or a Unicode glyph. An agent report
 wins over a local foreground process, then the stored task command. Remote
 terminals use reports and task metadata. Explicit keys beat aliases except
 for the generic `agent` match used by Cursor.
@@ -702,7 +702,30 @@ the view has focus. Tab, Enter and Space always operate buttons. `cx.now` is
 the current time in milliseconds. A modal, tab or split can close itself with
 `run("view.close")`, which needs no grant.
 
-One render can describe up to 2,048 elements and 256 KiB of output.
+Each live view owns a QuickJS VM on its own background thread in the editor
+process. While a render is running, the window keeps displaying the last
+validated tree. Events run in order, and clicks use the handlers for the tree
+you saw. Multiple requests to redraw during one turn become a single redraw.
+A worker call has a 100 ms deadline. One render can describe up to 2,048
+elements and 256 KiB of output.
+
+### Reusing unchanged sections
+
+Import `memo` from `gpui-kit` to skip rebuilding a section whose inputs are
+unchanged. For example, keep a revision counter on the view and increment
+it whenever the summary or its theme changes.
+
+```js
+return div()
+  .child(memo("summary", this.revision, () => this.buildSummary()))
+  .child(this.buildStatus(cx.now));
+```
+
+Use a unique string key per view and render. Jeg compares revisions with
+`Object.is` and forgets keys absent from a render. Treat a cached element as
+immutable. Include all inputs in the revision, including values captured by
+handlers. Read subscribed host state outside the builder so the view continues
+to receive invalidations. The worker still validates the entire output.
 
 ### Elements and scrolling
 
@@ -735,7 +758,14 @@ export default class Rows extends View {
 }
 ```
 
-Only intersecting rows run. `virtual_list` accepts the same arguments as
+Only intersecting rows run. Both list functions accept an optional final
+revision after the row builder. For example, pass
+`uniform_list(this.rows, count, 24, 240, i => this.row(i), this.revision)`.
+When the revision stays the same, only rows entering the viewport call the
+builder. Change it when content, ordering, or captured values change. Omit
+the revision to rebuild every visible row on each render.
+
+`virtual_list` accepts the same arguments as
 `uniform_list` or a variable-height index. Import `RowHeights` from
 `gpui-kit` and store `new RowHeights([24, 48, 32])` on the view as
 `this.heights`. Call `virtual_list(this.rows, this.heights, 60, i => String(i))`.
@@ -979,7 +1009,7 @@ jeg --host-command pane.focus --host-window WINDOW_ID --host-args '{"paneId":"PA
 The CLI emits one JSON result and exits nonzero on errors. With no window ID,
 it uses the active editor window. Choose the profile with the existing
 `--user-data-dir` option. User-initiated view opens require a `mod` ID; that
-mod must already be approved. There is no arbitrary Zed action bridge.
+mod must already be approved. There is no arbitrary editor action bridge.
 
 ### CLI control and offline checks
 
@@ -1225,10 +1255,10 @@ a nullable one-based anchor. A verified literal filename wins over a suffix
 such as `:12:4`. Remote and UNC paths stay unverified.
 
 Checking loads the module and checks its export without calling it. Each
-click uses a fresh synchronous QuickJS context with a 20 ms deadline and
+click runs in a fresh background QuickJS context with a 20 ms deadline and
 no imports or host commands. A failure appears in `link.js.error` and skips
 the remaining rules of that mod. Passing continues to the next rule. If no
-handler consumes the click, Zed handles the allowed destination normally.
+handler consumes the click, Jeg handles the allowed destination normally.
 
 An OSC 8 destination of `jeg-terminal://local/12` previews live terminal 12
 by selecting its existing workspace tab without requesting keyboard focus.

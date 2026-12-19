@@ -303,6 +303,18 @@ impl FloatingMod {
         }
     }
 }
+impl FloatingMod {
+    fn move_to(&mut self, point: Point<Pixels>, cx: &mut Context<Self>) {
+        self.position = Some(point);
+        if let Some((layout, record)) = &mut self.persistent {
+            record.position = Some([point.x.as_f32(), point.y.as_f32()]);
+            if let Err(error) = saved::remember(layout, record.clone(), cx) {
+                log::warn!("{error:#}");
+            }
+        }
+        cx.notify();
+    }
+}
 impl Render for FloatingMod {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = self.view.read(cx);
@@ -351,7 +363,7 @@ impl Render for FloatingMod {
             })
             .when(draggable, |card| {
                 card.on_drag_move(cx.listener(
-                    move |overlay, event: &DragMoveEvent<ModDrag>, window, cx| {
+                    move |overlay, event: &DragMoveEvent<ModDrag>, _, cx| {
                         let drag = event.drag(cx);
                         if drag.owner != cx.entity_id() {
                             return;
@@ -361,20 +373,22 @@ impl Render for FloatingMod {
                         };
                         let origin = *drag.pane_origin.get_or_init(|| event.bounds.origin);
                         let delta = event.event.position - start;
-                        let accepted = !callback
-                            || overlay.view.update(cx, |view, cx| {
-                                view.drag(event.event.position, delta, window, cx)
+                        let point = origin + delta;
+                        if callback {
+                            let weak = cx.weak_entity();
+                            overlay.view.update(cx, |view, cx| {
+                                view.drag(
+                                    event.event.position,
+                                    delta,
+                                    Some(Box::new(move |cx| {
+                                        let _ = weak
+                                            .update(cx, |overlay, cx| overlay.move_to(point, cx));
+                                    })),
+                                    cx,
+                                )
                             });
-                        if accepted {
-                            let point = origin + delta;
-                            overlay.position = Some(point);
-                            if let Some((layout, record)) = &mut overlay.persistent {
-                                record.position = Some([point.x.as_f32(), point.y.as_f32()]);
-                                if let Err(error) = saved::remember(layout, record.clone(), cx) {
-                                    log::warn!("{error:#}");
-                                }
-                            }
-                            cx.notify();
+                        } else {
+                            overlay.move_to(point, cx);
                         }
                     },
                 ))
@@ -436,10 +450,18 @@ impl Render for FloatingMod {
 }
 
 pub(super) fn status(workspace: &Workspace, cx: &App) -> Vec<Value> {
-    let Some(layer) = layer(workspace, cx) else { return Vec::new() };
+    let Some(layer) = layer(workspace, cx) else {
+        return Vec::new();
+    };
     let entries = &layer.read(cx).entries;
-    entries.nodes.iter().map(|entry| json!({
-        "id": entry.id.to_string(), "owner": entry.owner, "key": entry.key,
-        "visible": entries.visible(entry.id)
-    })).collect()
+    entries
+        .nodes
+        .iter()
+        .map(|entry| {
+            json!({
+                "id": entry.id.to_string(), "owner": entry.owner, "key": entry.key,
+                "visible": entries.visible(entry.id)
+            })
+        })
+        .collect()
 }

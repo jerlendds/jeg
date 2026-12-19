@@ -1,3 +1,36 @@
+// Keep only entries used in the last successful render. Dependencies must
+// include captured event state. The driver still validates the whole output
+// and assigns fresh callback indices even for reused elements.
+let committed = new Map();
+let building;
+export function withCache(render) {
+  building = new Map();
+  try {
+    const result = render();
+    committed = building;
+    return result;
+  } finally {
+    building = undefined;
+  }
+}
+
+function reuse(key, version, build) {
+  if (!building) throw new Error("Expected a render");
+  if (building.has(key)) throw new Error("Duplicate memo key");
+  if (building.size >= 2048) throw new RangeError("Too many cached elements");
+  building.set(key, null);
+  const old = committed.get(key);
+  const entry = old && Object.is(old.version, version) ? old : { version, element: build() };
+  building.set(key, entry);
+  return entry.element;
+}
+
+export function memo(key, version, build) {
+  if (typeof key !== "string" || !key || key.length > 256 || typeof build !== "function")
+    throw new TypeError("Expected a memo key and builder");
+  return reuse("memo:" + key, version, build);
+}
+
 // Metrics are replaced at the beginning of each render, scoped to one VM.
 let metrics = {};
 export function updateMetrics(json) { metrics = JSON.parse(json); }
@@ -47,7 +80,7 @@ function firstVisible(count, top, y) {
   return lo;
 }
 
-export function list(div, handle, count, rowHeight, height, row) {
+export function list(div, handle, count, rowHeight, height, row, revision) {
   const variable = rowHeight instanceof RowHeights;
   if (!(handle instanceof ScrollHandle) || !Number.isInteger(count) || count < 0 || count > 100000 ||
       (variable ? count !== rowHeight.length :
@@ -72,7 +105,9 @@ export function list(div, handle, count, rowHeight, height, row) {
     const content = div().flex_none();
     content.extent = extent;
     for (let i = first; i < end; i++) {
-      const cell = div().id("row-" + i).absolute().w("100%").h(top(i + 1) - top(i)).overflow_hidden().child(row(i));
+      const child = revision === undefined ? row(i) :
+        reuse("row:" + handle.id + ":" + i, revision, () => row(i));
+      const cell = div().id("row-" + i).absolute().w("100%").h(top(i + 1) - top(i)).overflow_hidden().child(child);
       cell.rowTop = top(i);
       content.child(cell);
     }

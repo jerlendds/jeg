@@ -1,0 +1,51 @@
+diff --git a/script/bundle-linux b/script/bundle-linux
+--- a/script/bundle-linux
++++ b/script/bundle-linux
+@@ -223,16 +223,16 @@
+ export APP_ARGS="%U"
+ if [[ "$channel" == "preview" ]]; then
+   export APP_NAME="Jeg Preview"
+-  APP_ID="dev.zed.Zed-Preview"
++  APP_ID="dev.jeg.Jeg-Preview"
+ elif [[ "$channel" == "nightly" ]]; then
+   export APP_NAME="Jeg Nightly"
+-  APP_ID="dev.zed.Zed-Nightly"
++  APP_ID="dev.jeg.Jeg-Nightly"
+ elif [[ "$channel" == "dev" ]]; then
+   export APP_NAME="Jeg Devel"
+-  APP_ID="dev.zed.Zed-Dev"
++  APP_ID="dev.jeg.Jeg-Dev"
+ else
+   export APP_NAME="Jeg"
+-  APP_ID="dev.zed.Zed"
++  APP_ID="dev.jeg.Jeg"
+ fi
+ 
+ mkdir -p "${zed_dir}/share/applications"
+diff --git a/script/install-linux b/script/install-linux
+--- a/script/install-linux
++++ b/script/install-linux
+@@ -5,18 +5,18 @@
+ if [[ $# -gt 0 ]]; then
+   echo "
+   Usage: ${0##*/}
+-  Builds and installs zed onto your system into ~/.local, making it available as ~/.local/bin/zed.
++  Builds and installs Jeg onto your system into ~/.local, making it available as ~/.local/bin/jeg.
+ 
+   Before running this you should ensure you have all the build dependencies installed with `./script/linux`.
+   "
+   exit 1
+ fi
+-export ZED_CHANNEL=$(<crates/zed/RELEASE_CHANNEL)
+-export ZED_UPDATE_EXPLANATION="You need to fetch and rebuild zed in $(pwd)"
++export JEG_CHANNEL=$(<crates/zed/RELEASE_CHANNEL)
++export ZED_UPDATE_EXPLANATION="You need to fetch and rebuild Jeg in $(pwd)"
+ script/bundle-linux
+ 
+ arch="$(uname -m)"
+ commit=$(git rev-parse HEAD | cut -c 1-7)
+-archive="zed-linux-${arch}.tar.gz"
+-export ZED_BUNDLE_PATH="${CARGO_TARGET_DIR:-target}/release/${archive}"
++archive="jeg-linux-${arch}.tar.gz"
++export JEG_BUNDLE_PATH="${CARGO_TARGET_DIR:-target}/release/${archive}"
+ script/install.sh

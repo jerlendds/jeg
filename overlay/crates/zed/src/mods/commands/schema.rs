@@ -590,7 +590,9 @@ pub(super) fn list(caller: Caller<'_>) -> Value {
 pub(super) fn palette() -> impl Iterator<Item = (&'static str, &'static str)> {
     SPECS
         .iter()
-        .filter(|spec| !spec.label.is_empty())
+        // The native OpenSettings entry already carries the user's shortcut.
+        // Keep the host command available to mods, bindings and the CLI.
+        .filter(|spec| !spec.label.is_empty() && spec.id != "app.settings")
         .map(|spec| (spec.id, spec.label))
 }
 

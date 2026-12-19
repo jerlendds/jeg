@@ -1,0 +1,519 @@
+diff --git a/script/install.sh b/script/install.sh
+--- a/script/install.sh
++++ b/script/install.sh
+@@ -1,171 +1,62 @@
+ #!/usr/bin/env sh
+ set -eu
+ 
+-# Downloads a tarball from https://zed.dev/releases and unpacks it
+-# into ~/.local/. If you'd prefer to do this manually, instructions are at
+-# https://zed.dev/docs/linux.
+-
+-main() {
+-    platform="$(uname -s)"
+-    arch="$(uname -m)"
+-    channel="${ZED_CHANNEL:-stable}"
+-    ZED_VERSION="${ZED_VERSION:-latest}"
+-    # Use TMPDIR if available (for environments with non-standard temp directories)
+-    if [ -n "${TMPDIR:-}" ] && [ -d "${TMPDIR}" ]; then
+-        temp="$(mktemp -d "$TMPDIR/zed-XXXXXX")"
+-    else
+-        temp="$(mktemp -d "/tmp/zed-XXXXXX")"
++# Install a local Jeg bundle only. Never download or replace Zed.
++prefix="${HOME:?}/.local"
++case "${JEG_CHANNEL:-stable}" in
++    stable) suffix=""; variant="" ;;
++    preview) suffix="-preview"; variant=" Preview" ;;
++    nightly) suffix="-nightly"; variant=" Nightly" ;;
++    dev) suffix="-dev"; variant=" Dev" ;;
++    *) echo "Unknown Jeg channel" >&2; exit 1 ;;
++esac
++app=""
++link="$prefix/bin/jeg"
++case "$(uname -s)" in
++    Linux) app="jeg$suffix.app"; cli="$prefix/$app/bin/jeg" ;;
++    Darwin) cli="/Applications/Jeg$variant.app/Contents/MacOS/cli" ;;
++    *) echo "Unsupported installer platform" >&2; exit 1 ;;
++esac
++if [ -L "$link" ] || [ -e "$link" ]; then
++    [ "$(readlink "$link" || true)" = "$cli" ] || {
++        echo "Refusing to replace an unrelated command at $link" >&2
++        exit 1
++    }
++fi
++mkdir -p "$prefix/bin"
++if [ -n "${app:-}" ]; then
++    : "${JEG_BUNDLE_PATH:?Set JEG_BUNDLE_PATH to a Jeg Linux archive or run script/install-linux}"
++    stage=$(mktemp -d "$prefix/.jeg-install.XXXXXX")
++    trap 'rm -rf "$stage"' EXIT
++    tar -xzf "$JEG_BUNDLE_PATH" -C "$stage" "$app"
++    desktop="dev.jeg.Jeg$(printf '%s' "$variant" | tr ' ' '-').desktop"
++    entry="$stage/$app/share/applications/$desktop"
++    [ -x "$stage/$app/bin/jeg" ] && [ -x "$stage/$app/libexec/zed-editor" ] && [ -f "$entry" ] || {
++        echo "Incomplete Jeg bundle" >&2
++        exit 1
++    }
++    mkdir -p "$prefix/share/applications"
++    if [ -e "$prefix/$app" ] || [ -L "$prefix/$app" ]; then
++        [ ! -L "$prefix/$app" ] && [ -x "$prefix/$app/bin/jeg" ] || {
++            echo "Refusing to replace $prefix/$app" >&2
++            exit 1
++        }
++        mv "$prefix/$app" "$stage/previous"
+     fi
+-
+-    if [ "$platform" = "Darwin" ]; then
+-        platform="macos"
+-    elif [ "$platform" = "Linux" ]; then
+-        platform="linux"
+-    else
+-        echo "Unsupported platform $platform"
++    if ! mv "$stage/$app" "$prefix/$app"; then
++        if [ -d "$stage/previous" ]; then mv "$stage/previous" "$prefix/$app"; fi
+         exit 1
+     fi
+-
+-    case "$platform-$arch" in
+-        macos-arm64* | linux-arm64* | linux-aarch64)
+-            arch="aarch64"
+-            ;;
+-        macos-x86* | linux-x86*)
+-            arch="x86_64"
+-            ;;
+-        *)
+-            echo "Unsupported platform or architecture"
+-            exit 1
+-            ;;
+-    esac
+-
+-    if command -v curl >/dev/null 2>&1; then
+-        curl () {
+-            command curl -fL "$@"
+-        }
+-    elif command -v wget >/dev/null 2>&1; then
+-        curl () {
+-            wget -O- "$@"
+-        }
+-    else
+-        echo "Could not find 'curl' or 'wget' in your path"
+-        exit 1
+-    fi
+-
+-    "$platform" "$@"
+-
+-    if [ "$(command -v zed)" = "$HOME/.local/bin/zed" ]; then
+-        echo "Zed has been installed. Run with 'zed'"
+-    else
+-        echo "To run Zed from your terminal, you must add ~/.local/bin to your PATH"
+-        echo "Run:"
+-
+-        case "$SHELL" in
+-            *zsh)
+-                echo "   echo 'export PATH=\$HOME/.local/bin:\$PATH' >> ~/.zshrc"
+-                echo "   source ~/.zshrc"
+-                ;;
+-            *fish)
+-                echo "   fish_add_path -U $HOME/.local/bin"
+-                ;;
+-            *)
+-                echo "   echo 'export PATH=\$HOME/.local/bin:\$PATH' >> ~/.bashrc"
+-                echo "   source ~/.bashrc"
+-                ;;
+-        esac
+-
+-        echo "To run Zed now, '~/.local/bin/zed'"
+-    fi
+-}
+-
+-linux() {
+-    if [ -n "${ZED_BUNDLE_PATH:-}" ]; then
+-        cp "$ZED_BUNDLE_PATH" "$temp/zed-linux-$arch.tar.gz"
+-    else
+-        echo "Downloading Zed version: $ZED_VERSION"
+-        curl "https://cloud.zed.dev/releases/$channel/$ZED_VERSION/download?asset=zed&arch=$arch&os=linux&source=install.sh" > "$temp/zed-linux-$arch.tar.gz"
+-    fi
+-
+-    suffix=""
+-    if [ "$channel" != "stable" ]; then
+-        suffix="-$channel"
+-    fi
+-
+-    appid=""
+-    case "$channel" in
+-      stable)
+-        appid="dev.zed.Zed"
+-        ;;
+-      nightly)
+-        appid="dev.zed.Zed-Nightly"
+-        ;;
+-      preview)
+-        appid="dev.zed.Zed-Preview"
+-        ;;
+-      dev)
+-        appid="dev.zed.Zed-Dev"
+-        ;;
+-      *)
+-        echo "Unknown release channel: ${channel}. Using stable app ID."
+-        appid="dev.zed.Zed"
+-        ;;
+-    esac
+-
+-    # Unpack
+-    rm -rf "$HOME/.local/zed$suffix.app"
+-    mkdir -p "$HOME/.local/zed$suffix.app"
+-    tar -xzf "$temp/zed-linux-$arch.tar.gz" -C "$HOME/.local/"
+-
+-    zed_editor="$HOME/.local/zed$suffix.app/libexec/zed-editor"
+-    if [ -f "$zed_editor" ] && command -v ldd >/dev/null 2>&1; then
+-        missing="$(ldd "$zed_editor" 2>/dev/null | sed -n 's/^[[:space:]]*\(.*\) => not found$/\1/p')"
+-        if [ -n "$missing" ]; then
+-            echo "Warning: your system is missing libraries that Zed needs:"
+-            echo "$missing" | sed 's/^/    /'
+-            echo "Install them with your package manager, or Zed will fail to start."
+-        fi
+-    fi
+-
+-    # Setup ~/.local directories
+-    mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications"
+-
+-    # Link the binary
+-    if [ -f "$HOME/.local/zed$suffix.app/bin/zed" ]; then
+-        ln -sf "$HOME/.local/zed$suffix.app/bin/zed" "$HOME/.local/bin/zed"
+-    else
+-        # support for versions before 0.139.x.
+-        ln -sf "$HOME/.local/zed$suffix.app/bin/cli" "$HOME/.local/bin/zed"
+-    fi
+-
+-    # Copy .desktop file
+-    desktop_file_path="$HOME/.local/share/applications/${appid}.desktop"
+-    src_dir="$HOME/.local/zed$suffix.app/share/applications"
+-    if [ -f "$src_dir/${appid}.desktop" ]; then
+-        cp "$src_dir/${appid}.desktop" "${desktop_file_path}"
+-    else
+-        # Fallback for older tarballs
+-        cp "$src_dir/zed$suffix.desktop" "${desktop_file_path}"
+-    fi
+-    sed -i "s|Icon=zed|Icon=$HOME/.local/zed$suffix.app/share/icons/hicolor/512x512/apps/zed.png|g" "${desktop_file_path}"
+-    sed -i "s|Exec=zed|Exec=$HOME/.local/zed$suffix.app/bin/zed|g" "${desktop_file_path}"
+-}
+-
+-macos() {
+-    echo "Downloading Zed version: $ZED_VERSION"
+-    curl "https://cloud.zed.dev/releases/$channel/$ZED_VERSION/download?asset=zed&os=macos&arch=$arch&source=install.sh" > "$temp/Zed-$arch.dmg"
+-    hdiutil attach -quiet "$temp/Zed-$arch.dmg" -mountpoint "$temp/mount"
+-    app="$(cd "$temp/mount/"; echo *.app)"
+-    echo "Installing $app"
+-    if [ -d "/Applications/$app" ]; then
+-        echo "Removing existing $app"
+-        rm -rf "/Applications/$app"
+-    fi
+-    ditto "$temp/mount/$app" "/Applications/$app"
+-    hdiutil detach -quiet "$temp/mount"
+-
+-    mkdir -p "$HOME/.local/bin"
+-    # Link the binary
+-    ln -sf "/Applications/$app/Contents/MacOS/cli" "$HOME/.local/bin/zed"
+-}
+-
+-main "$@"
++    awk -v dir="$prefix/$app" '
++        /^TryExec=jeg$/ { $0 = "TryExec=" dir "/bin/jeg" }
++        /^Icon=jeg$/ { $0 = "Icon=" dir "/share/icons/hicolor/512x512/apps/jeg.png" }
++        /^Exec=jeg / { $0 = "Exec=\"" dir "/bin/jeg\"" substr($0, 9) }
++        { print }
++    ' "$prefix/$app/share/applications/$desktop" > "$stage/entry"
++    mv -f "$stage/entry" "$prefix/share/applications/$desktop"
++elif [ ! -x "$cli" ]; then
++    echo "Install Jeg$variant.app in /Applications first" >&2
++    exit 1
++fi
++if [ ! -L "$link" ]; then ln -s "$cli" "$link"; fi
++echo "Installed $link"
+diff --git a/script/uninstall.sh b/script/uninstall.sh
+--- a/script/uninstall.sh
++++ b/script/uninstall.sh
+@@ -1,158 +1,28 @@
+ #!/usr/bin/env sh
+ set -eu
+ 
+-# Uninstalls Zed that was installed using the install.sh script
+-
+-check_remaining_installations() {
+-    platform="$(uname -s)"
+-    if [ "$platform" = "Darwin" ]; then
+-        # Check for any Zed variants in /Applications
+-        remaining=$(ls -d /Applications/Zed*.app 2>/dev/null | wc -l)
+-        [ "$remaining" -eq 0 ]
+-    else
+-        # Check for any Zed variants in ~/.local
+-        remaining=$(ls -d "$HOME/.local/zed"*.app 2>/dev/null | wc -l)
+-        [ "$remaining" -eq 0 ]
+-    fi
+-}
+-
+-prompt_remove_preferences() {
+-    printf "Do you want to keep your Zed preferences? [Y/n] "
+-    read -r response
+-    case "$response" in
+-        [nN]|[nN][oO])
+-            rm -rf "$HOME/.config/zed"
+-            echo "Preferences removed."
+-            ;;
+-        *)
+-            echo "Preferences kept."
+-            ;;
+-    esac
+-}
+-
+-main() {
+-    platform="$(uname -s)"
+-    channel="${ZED_CHANNEL:-stable}"
+-
+-    if [ "$platform" = "Darwin" ]; then
+-        platform="macos"
+-    elif [ "$platform" = "Linux" ]; then
+-        platform="linux"
+-    else
+-        echo "Unsupported platform $platform"
+-        exit 1
+-    fi
+-
+-    "$platform"
+-
+-    echo "Zed has been uninstalled"
+-}
+-
+-linux() {
+-    suffix=""
+-    if [ "$channel" != "stable" ]; then
+-        suffix="-$channel"
+-    fi
+-
+-    appid=""
+-    db_suffix="stable"
+-    case "$channel" in
+-      stable)
+-        appid="dev.zed.Zed"
+-        db_suffix="stable"
++prefix="${HOME:?}/.local"
++case "${JEG_CHANNEL:-stable}" in
++    stable) suffix=""; variant="" ;;
++    preview) suffix="-preview"; variant=" Preview" ;;
++    nightly) suffix="-nightly"; variant=" Nightly" ;;
++    dev) suffix="-dev"; variant=" Dev" ;;
++    *) echo "Unknown Jeg channel" >&2; exit 1 ;;
++esac
++case "$(uname -s)" in
++    Linux)
++        app="$prefix/jeg$suffix.app"
++        cli="$app/bin/jeg"
++        desktop="dev.jeg.Jeg$(printf '%s' "$variant" | tr ' ' '-').desktop"
++        rm -f "$prefix/share/applications/$desktop"
+         ;;
+-      nightly)
+-        appid="dev.zed.Zed-Nightly"
+-        db_suffix="nightly"
++    Darwin)
++        app="/Applications/Jeg$variant.app"
++        cli="$app/Contents/MacOS/cli"
++        if [ "$(readlink /usr/local/bin/jeg || true)" = "$cli" ]; then rm /usr/local/bin/jeg; fi
+         ;;
+-      preview)
+-        appid="dev.zed.Zed-Preview"
+-        db_suffix="preview"
+-        ;;
+-      dev)
+-        appid="dev.zed.Zed-Dev"
+-        db_suffix="dev"
+-        ;;
+-      *)
+-        echo "Unknown release channel: ${channel}. Using stable app ID."
+-        appid="dev.zed.Zed"
+-        db_suffix="stable"
+-        ;;
+-    esac
+-
+-    # Remove the app directory
+-    rm -rf "$HOME/.local/zed$suffix.app"
+-
+-    # Remove the binary symlink
+-    rm -f "$HOME/.local/bin/zed"
+-
+-    # Remove the .desktop file
+-    rm -f "$HOME/.local/share/applications/${appid}.desktop"
+-
+-    # Remove the database directory for this channel
+-    rm -rf "$HOME/.local/share/zed/db/0-$db_suffix"
+-
+-    # Remove socket file
+-    rm -f "$HOME/.local/share/zed/zed-$db_suffix.sock"
+-
+-    # Remove the entire Zed directory if no installations remain
+-    if check_remaining_installations; then
+-        rm -rf "$HOME/.local/share/zed"
+-        prompt_remove_preferences
+-    fi
+-
+-    rm -rf $HOME/.zed_server
+-}
+-
+-macos() {
+-    app="Zed.app"
+-    db_suffix="stable"
+-    app_id="dev.zed.Zed"
+-    case "$channel" in
+-      nightly)
+-        app="Zed Nightly.app"
+-        db_suffix="nightly"
+-        app_id="dev.zed.Zed-Nightly"
+-        ;;
+-      preview)
+-        app="Zed Preview.app"
+-        db_suffix="preview"
+-        app_id="dev.zed.Zed-Preview"
+-        ;;
+-      dev)
+-        app="Zed Dev.app"
+-        db_suffix="dev"
+-        app_id="dev.zed.Zed-Dev"
+-        ;;
+-    esac
+-
+-    # Remove the app bundle
+-    if [ -d "/Applications/$app" ]; then
+-        rm -rf "/Applications/$app"
+-    fi
+-
+-    # Remove the binary symlink
+-    rm -f "$HOME/.local/bin/zed"
+-
+-    # Remove the database directory for this channel
+-    rm -rf "$HOME/Library/Application Support/Zed/db/0-$db_suffix"
+-
+-    # Remove app-specific files and directories
+-    rm -rf "$HOME/Library/Application Support/com.apple.sharedfilelist/com.apple.LSSharedFileList.ApplicationRecentDocuments/$app_id.sfl"*
+-    rm -rf "$HOME/Library/Caches/$app_id"
+-    rm -rf "$HOME/Library/HTTPStorages/$app_id"
+-    rm -rf "$HOME/Library/Preferences/$app_id.plist"
+-    rm -rf "$HOME/Library/Saved Application State/$app_id.savedState"
+-
+-    # Remove the entire Zed directory if no installations remain
+-    if check_remaining_installations; then
+-        rm -rf "$HOME/Library/Application Support/Zed"
+-        rm -rf "$HOME/Library/Logs/Zed"
+-
+-        prompt_remove_preferences
+-    fi
+-
+-    rm -rf $HOME/.zed_server
+-}
+-
+-main "$@"
++    *) echo "Unsupported installer platform" >&2; exit 1 ;;
++esac
++if [ "$(readlink "$prefix/bin/jeg" || true)" = "$cli" ]; then rm "$prefix/bin/jeg"; fi
++if [ -x "$cli" ] && [ ! -L "$app" ]; then rm -rf "$app"; fi
++echo "Jeg uninstall finished. User settings and data were preserved."
+diff --git a/crates/install_cli/src/install_cli_binary.rs b/crates/install_cli/src/install_cli_binary.rs
+--- a/crates/install_cli/src/install_cli_binary.rs
++++ b/crates/install_cli/src/install_cli_binary.rs
+@@ -1,4 +1,3 @@
+-use super::register_zed_scheme;
+ use anyhow::Result;
+ use gpui::{AppContext as _, AsyncApp, Context, PromptLevel, Window, actions};
+ use release_channel::ReleaseChannel;
+@@ -12,12 +11,12 @@
+ actions!(
+     cli,
+     [
+-        /// Installs the Zed CLI tool to the system PATH.
++        /// Installs the Jeg CLI tool to the system PATH.
+         InstallCliBinary,
+     ]
+ );
+ 
+-const CANT_INSTALL_DOCS_URL: &str = "https://zed.dev/docs/macos#cant-install-cli";
++const CANT_INSTALL_DOCS_URL: &str = "https://github.com/jerlendds/jeg#building-jeg";
+ 
+ /// Attempts to install the CLI symlink. Returns the installed path on success,
+ /// or `None` if the user dismissed the macOS administrator authentication
+@@ -25,7 +24,7 @@
+ /// commonly because the user is not an admin.
+ async fn install_script(cx: &AsyncApp) -> Result<Option<PathBuf>> {
+     let cli_path = cx.update(|cx| cx.path_for_auxiliary_executable("cli"))?;
+-    let link_path = Path::new("/usr/local/bin/zed");
++    let link_path = Path::new("/usr/local/bin/jeg");
+     let bin_dir_path = link_path.parent().unwrap();
+ 
+     // Don't re-create symlink if it points to the same CLI binary.
+@@ -33,9 +32,8 @@
+         return Ok(Some(link_path.into()));
+     }
+ 
+-    // If the symlink is not there or is outdated, first try replacing it
+-    // without escalating.
+-    smol::fs::remove_file(link_path).await.log_err();
++    anyhow::ensure!(!link_path.exists() && !link_path.is_symlink(),
++        "Refusing to replace an existing command at {}", link_path.display());
+     if smol::fs::unix::symlink(&cli_path, link_path)
+         .await
+         .log_err()
+@@ -52,7 +50,7 @@
+             &format!(
+                 "do shell script \" \
+                     mkdir -p \'{}\' && \
+-                    ln -sf \'{}\' \'{}\' \
++                    ln -s \'{}\' \'{}\' \
+                 \" with administrator privileges",
+                 bin_dir_path.to_string_lossy(),
+                 cli_path.to_string_lossy(),
+@@ -80,7 +78,7 @@
+ }
+ 
+ pub fn install_cli_binary(window: &mut Window, cx: &mut Context<Workspace>) {
+-    const LINUX_PROMPT_DETAIL: &str = "If you installed Zed from our official release add ~/.local/bin to your PATH.\n\nIf you installed Zed from a different source like your package manager, then you may need to create an alias/symlink manually.\n\nDepending on your package manager, the CLI might be named zeditor, zedit, zed-editor or something else.";
++    const LINUX_PROMPT_DETAIL: &str = "Add ~/.local/bin to your PATH to launch Jeg with the jeg command.";
+ 
+     cx.spawn_in(window, async move |workspace, cx| {
+         if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+@@ -98,7 +96,7 @@
+             // The user dismissed the administrator prompt; nothing to do.
+             Ok(None) => return Ok(()),
+             Err(error) => {
+-                log::error!("failed to install zed CLI: {error:#}");
++                log::error!("failed to install Jeg CLI: {error:#}");
+                 workspace.update(cx, |workspace, cx| {
+                     struct CliInstallFailed;
+ 
+@@ -108,10 +106,10 @@
+                         |cx| {
+                             cx.new(|cx| {
+                                 MessageNotification::new(
+-                                    "You can add `zed` to your PATH manually.",
++                                    "You can add `jeg` to your PATH manually.",
+                                     cx,
+                                 )
+-                                .with_title("Couldn't install the Zed CLI")
++                                .with_title("Couldn't install the Jeg CLI")
+                                 .more_info_message("Show me how")
+                                 .more_info_url(CANT_INSTALL_DOCS_URL)
+                             })
+@@ -129,7 +127,7 @@
+                 Toast::new(
+                     NotificationId::unique::<InstalledZedCli>(),
+                     format!(
+-                        "Installed `zed` to {}. You can launch {} from your terminal.",
++                        "Installed `jeg` to {}. You can launch {} from your terminal.",
+                         path.to_string_lossy(),
+                         ReleaseChannel::global(cx).display_name()
+                     ),
+@@ -137,8 +135,7 @@
+                 cx,
+             )
+         })?;
+-        register_zed_scheme(cx).await.log_err();
+         Ok(())
+     })
+-    .detach_and_prompt_err("Cannot install the Zed CLI", window, cx, |_, _, _| None);
++    .detach_and_prompt_err("Cannot install the Jeg CLI", window, cx, |_, _, _| None);
+ }

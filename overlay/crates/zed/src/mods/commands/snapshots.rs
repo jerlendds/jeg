@@ -116,7 +116,10 @@ pub(in crate::zed::mods) fn collect(
     insert("panes", Topic::Panes, Permission::ReadPanes, &|| {
         live.map_or_else(
             || json!([]),
-            |(workspace, window)| workspace::jeg_panes::facts(workspace, window, cx),
+            |(workspace, window)| match caller {
+                Caller::Mod(_) => workspace::jeg_panes::snapshot(workspace),
+                Caller::User => workspace::jeg_panes::facts(workspace, window, cx),
+            },
         )
     });
     insert("window", Topic::Window, Permission::ReadWindow, &|| {

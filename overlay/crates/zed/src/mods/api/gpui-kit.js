@@ -1,9 +1,10 @@
+export { memo } from "@jeg/elements";
 import { list, RowHeights, ScrollHandle } from "@jeg/elements";
 export { RowHeights, ScrollHandle };
 export function uniform_list(...args) { return list(div, ...args); }
-export function virtual_list(handle, count, rowHeight, height, row) {
-  if (count instanceof RowHeights) return list(div, handle, count.length, count, rowHeight, height);
-  return uniform_list(handle, count, rowHeight, height, row);
+export function virtual_list(handle, count, rowHeight, height, row, revision) {
+  if (count instanceof RowHeights) return list(div, handle, count.length, count, rowHeight, height, row);
+  return uniform_list(handle, count, rowHeight, height, row, revision);
 }
 
 export class View {}

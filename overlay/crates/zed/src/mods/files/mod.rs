@@ -152,18 +152,10 @@ pub(super) fn dispatch(view: &Entity<ModView>, request: Request, ticket: u32, cx
             if generation != view.runtime_generation || !view.authorized(cx) {
                 return;
             }
-            if let Err(error) = view
-                .script
-                .as_ref()
-                .unwrap()
-                .complete(ticket, &CommandError::response(result))
-            {
-                view.fail(error, cx);
-            } else {
-                view.dirty = true;
-                view.sync_jobs(cx);
-                cx.notify();
-            }
+            view.submit(
+                super::Turn::Complete(ticket, CommandError::response(result)),
+                cx,
+            );
         });
     })
     .detach();

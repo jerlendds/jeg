@@ -1,6 +1,6 @@
 //! Connects the workspace's panes to the terminals and mods inside them.
 use super::{
-    ModView, Mods, ModsPanel, Topic,
+    ModView, Mods, ModsPanel, Permission,
     catalog::Surface,
     commands::{CommandError, id, snapshots::Providers},
     layout::mount,
@@ -142,7 +142,8 @@ fn is_watched(workspace: &Workspace, cx: &App) -> bool {
     cx.global::<Mods>().0.read(cx).views.iter().any(|view| {
         view.upgrade().is_some_and(|view| {
             let view = view.read(cx);
-            view.workspace == owner && view.script.is_some() && view.topics.contains(Topic::Panes)
+            // The first worker turn needs pane data before it can subscribe.
+            view.workspace == owner && view.definition.allows(Permission::ReadPanes)
         })
     })
 }

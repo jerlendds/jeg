@@ -3,7 +3,7 @@ use super::{
     catalog::{self, Permission},
     errors, runtime,
 };
-use gpui::{Context, Entity, WeakEntity, Window};
+use gpui::{AppContext as _, Context, Entity, WeakEntity, Window};
 use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -254,29 +254,51 @@ pub(super) fn open(
         .map(|p| p.entity_id().as_u64());
     let source = json!({"terminal":terminal.entity_id().as_u64(),"machine":machine,"cwd":cwd,
         "pane":pane,"tab":cx.entity_id().as_u64(),"workspace":ws.entity_id().as_u64()});
-    for m in mods {
-        if !m.still_authorized(paths::config_dir()) {
-            continue;
+    let original = original.to_owned();
+    let target = target.clone();
+    let workspace = workspace.clone();
+    cx.spawn_in(window, async move |view, cx| {
+        for m in mods {
+            if !m.still_authorized(paths::config_dir()) {
+                continue;
+            }
+            let input = json!({"original":original,"source":source,"target":resolved});
+            let definition = m.clone();
+            let text = original.clone();
+            let result = cx
+                .background_spawn(async move {
+                    dispatch(&definition.manifest.links, url, &text, |index| {
+                        let code = definition
+                            .source
+                            .as_ref()
+                            .and_then(|s| s.link())
+                            .ok_or_else(|| anyhow::anyhow!("missing link.js"))?;
+                        let mut input = input.clone();
+                        input["rule"] = json!(index);
+                        runtime::link(code, Some(&input.to_string()))
+                    })
+                })
+                .await;
+            if !m.still_authorized(paths::config_dir()) {
+                continue;
+            }
+            let _ = view.update_in(cx, |_, _, cx| {
+                errors::set(
+                    &catalog::mod_file(&m.id, "link.js"),
+                    result.as_ref().err().map(|e| format!("{e:#}")),
+                    cx,
+                );
+            });
+            if matches!(result, Ok(true)) {
+                return;
+            }
         }
-        let result = dispatch(&m.manifest.links, url, original, |index| {
-            let code = m
-                .source
-                .as_ref()
-                .and_then(|s| s.link())
-                .ok_or_else(|| anyhow::anyhow!("missing link.js"))?;
-            let input = json!({"original":original,"source":source,"target":resolved,"rule":index});
-            runtime::link(code, Some(&input.to_string()))
+        let _ = view.update_in(cx, |terminal, window, cx| {
+            terminal_view::open_terminal_target(&workspace, terminal, &target, window, cx);
         });
-        errors::set(
-            &catalog::mod_file(&m.id, "link.js"),
-            result.as_ref().err().map(|e| format!("{e:#}")),
-            cx,
-        );
-        if matches!(result, Ok(true)) {
-            return true;
-        }
-    }
-    false
+    })
+    .detach();
+    true
 }
 
 #[cfg(test)]

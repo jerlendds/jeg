@@ -104,3 +104,44 @@ test("program tiles preserve Unicode glyphs and names across reloads", async () 
   program.icon = "terminal";
   assert.match(JSON.stringify(render(build)), /"glyph":"terminal"/);
 });
+
+test("a click queued during rendering keeps its displayed frame's callback", () => {
+  const calls = [];
+  const button = name => div().id("button").on_click(() => calls.push(name));
+  const first = render(() => button("old"));
+  const second = render(() => button("new"));
+  driver.click(first.callback, "{}", "{}", true);
+  driver.click(second.callback, "{}");
+  assert.deepEqual(calls, ["old", "new"]);
+});
+
+test("memo rebuilds changed subtrees and evicts absent keys", async () => {
+  const { memo } = await import("gpui-kit");
+  let builds = 0;
+  const section = version => memo("details", version, () => String(++builds));
+  assert.equal(render(() => section(1)), "1");
+  assert.equal(render(() => section(1)), "1");
+  assert.equal(render(() => section(2)), "2");
+  assert.throws(() => render(() => div().child(section(2)).child(section(2))), /Duplicate memo/);
+  render(() => "hidden");
+  assert.equal(render(() => section(2)), "3");
+});
+
+test("revisioned virtual lists build only entering and invalidated rows", () => {
+  for (const size of [10, new RowHeights([10, 10, 10, 10])]) {
+    const handle = new ScrollHandle("items");
+    let revision = 1;
+    const visited = [];
+    const row = i => { visited.push(i); return i; };
+    const build = () => typeof size === "number" ?
+      uniform_list(handle, 4, size, 20, row, revision) :
+      virtual_list(handle, size, 20, row, revision);
+    render(build);
+    render(build, {items: {y: 10}});
+    assert.deepEqual(visited.splice(0), [0, 1, 2]);
+    revision++;
+    render(build, {items: {y: 10}});
+    assert.deepEqual(visited, [1, 2]);
+    render(() => "empty");
+  }
+});

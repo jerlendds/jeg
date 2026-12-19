@@ -8,14 +8,14 @@ tags:
 
 > [!warning] Not yet implemented
 > Durable remote workspaces and the file API are **planned**. Today a Jeg
-> workspace is a Zed window, and remote projects use Zed's upstream SSH remote
+> workspace is a Jeg window, and remote projects use Zed's upstream SSH remote
 > development.
 
 ## Workspaces
 
 A planned **Workspace** is a durable container. It holds projects, runs,
 terminals, views, artifacts, layouts, and policy. It is not the same thing as a
-Zed window. A **Project** points to repository roots and isolated worktrees.
+Jeg window. A **Project** points to repository roots and isolated worktrees.
 
 The first version supports multiple workspaces, with one remote daemon per
 connection. A combined view of several daemons comes later.
