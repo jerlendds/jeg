@@ -60,6 +60,7 @@ export function scope(context, phase, invoke, requests) {
   const maySchedule = phase === "event" || phase === "init" || phase === "job";
   const cx = freeze({
     get visible() { current(); observe("visibility"); return data.visible === true; },
+    get now() { current(); return data.now ?? 0; },
     subscribe(topic) { current(); subscribe(topic); },
     get checking() { current(); return checking; },
     notify() {

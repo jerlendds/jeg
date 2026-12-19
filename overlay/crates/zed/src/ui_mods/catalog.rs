@@ -31,10 +31,16 @@ pub enum Permission {
     WindowControl,
     #[serde(rename = "focus.control")]
     FocusControl,
+    #[serde(rename = "panes.control")]
+    ControlPanes,
+    #[serde(rename = "terminal.open")]
+    OpenTerminal,
     #[serde(rename = "project.read")]
     ReadProject,
     #[serde(rename = "workspace.read")]
     ReadWorkspace,
+    #[serde(rename = "panes.read")]
+    ReadPanes,
     #[serde(rename = "window.read")]
     ReadWindow,
     #[serde(rename = "settings.read")]
@@ -58,6 +64,8 @@ pub enum Surface {
     Overlay,
     #[serde(skip)]
     Layout,
+    #[serde(skip)]
+    Header,
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
@@ -77,6 +85,9 @@ pub struct Manifest {
     pub permissions: Vec<Permission>,
     #[serde(default)]
     pub commands: Vec<Contribution>,
+    /// Let `pane.go` give a copy shown by a layout the keyboard.
+    #[serde(default)]
+    pub focusable: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]

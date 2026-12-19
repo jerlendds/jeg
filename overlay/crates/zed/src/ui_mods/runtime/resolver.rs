@@ -83,8 +83,11 @@ impl Resolver for ModResolver {
         }
         match name {
             "gpui-kit" | "gpui-base" | "jeg" => Ok(name.into()),
+            "@jeg/queue" if matches!(base, DRIVER | "jeg") => Ok(name.into()),
             "@jeg/host" if matches!(base, DRIVER | "jeg" | "@jeg/scope") => Ok(name.into()),
+            "@jeg/elements" if matches!(base, DRIVER | "gpui-kit") => Ok(name.into()),
             "@jeg/scope" if base == DRIVER => Ok(name.into()),
+            "@jeg/controls" if matches!(base, DRIVER | "gpui-kit") => Ok(name.into()),
             "@jeg/state" if base == "@jeg/host" => Ok(name.into()),
             "@jeg/main" if base == DRIVER => Ok(ENTRY.into()),
             name if base.starts_with("local/") => relative(base, name).ok_or_else(denied),
@@ -173,8 +176,11 @@ impl Loader for ModLoader {
             "gpui-kit" => include_str!("../api/gpui-kit.js"),
             "gpui-base" => "export { v_flex } from 'gpui-kit';",
             "jeg" => include_str!("../api/jeg.js"),
+            "@jeg/queue" => include_str!("../keymap/queue.js"),
             "@jeg/host" => include_str!("../api/host.js"),
+            "@jeg/elements" => include_str!("../elements/builders.js"),
             "@jeg/scope" => include_str!("scope.js"),
+            "@jeg/controls" => include_str!("../controls/controls.js"),
             "@jeg/state" => include_str!("../state/bridge.js"),
             name if name.starts_with("local/") => {
                 let source = match self {

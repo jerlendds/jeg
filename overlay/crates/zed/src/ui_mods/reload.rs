@@ -1,9 +1,9 @@
 use super::{
     ModView,
-    catalog::{self, Catalog, Definition},
+    catalog::{self, Catalog, Definition, Surface},
     config, errors, recovery,
     runtime::Mode,
-    state::{Store, Transaction},
+    state::{LocalKey, Store, Transaction},
     watch,
 };
 use futures::{StreamExt as _, channel::mpsc};
@@ -27,6 +27,22 @@ pub(super) struct Registry {
 }
 
 impl Registry {
+    /// Forget closed views and check the limit for another. Headers come and
+    /// go with panes, so they don't use up the places of opened views.
+    pub(super) fn has_room(&mut self, surface: Surface, cx: &App) -> bool {
+        self.views.retain(|view| view.upgrade().is_some());
+        let is_header = surface == Surface::Header;
+        let limit = if is_header {
+            super::MAX_HEADERS
+        } else {
+            super::MAX_VIEWS
+        };
+        let open = self.views.iter().filter_map(WeakEntity::upgrade);
+        open.filter(|view| (view.read(cx).surface == Surface::Header) == is_header)
+            .count()
+            < limit
+    }
+
     pub(super) fn reload(&self) {
         self.reload
             .unbounded_send(watch::Changes {
@@ -106,26 +122,20 @@ impl Registry {
             // copy's own props and workspace snapshot.
             let mut transaction = Store::transaction(cx);
             let prepared = if views.is_empty() {
-                ModView::prepare(
-                    &candidate,
-                    &Value::Null,
-                    None,
-                    Mode::Check,
-                    &mut Transaction::default(),
-                    cx,
-                )
-                .or_else(|error| {
+                let check = |props: Value| {
                     ModView::prepare(
                         &candidate,
-                        &json!({ "inSplit": true }),
+                        &props,
+                        &LocalKey::new(&candidate.id, &props)?,
                         None,
                         Mode::Check,
                         &mut Transaction::default(),
                         cx,
                     )
-                    .map_err(|_| error)
-                })
-                .map(|_| Vec::new())
+                };
+                check(Value::Null)
+                    .or_else(|error| check(json!({ "inSplit": true })).map_err(|_| error))
+                    .map(|_| Vec::new())
             } else {
                 views
                     .iter()
@@ -134,6 +144,7 @@ impl Registry {
                         ModView::prepare(
                             &candidate,
                             &view.props,
+                            &view.local_key,
                             Some(&view.project),
                             Mode::Live,
                             &mut transaction,

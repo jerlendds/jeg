@@ -1,0 +1,382 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index ce26b2da218323e563327af986cda1151b683914..533790b8655e2244f240ee9169209c45e74948d0 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -22590,6 +22590,7 @@ dependencies = [
+  "url",
+  "util",
+  "uuid",
++ "wayland-client",
+  "zed_actions",
+  "zlog",
+ ]
+diff --git a/crates/settings/src/settings.rs b/crates/settings/src/settings.rs
+index a6e7cf37821029d7913f54b077147e6bd2c6d88e..5a2b8e8e2b02933ce522f5de87011079f2c17193 100644
+--- a/crates/settings/src/settings.rs
++++ b/crates/settings/src/settings.rs
+@@ -44,7 +44,7 @@ pub use keymap_file::{
+ pub use settings_file::*;
+ pub use settings_json::*;
+ pub use settings_store::{
+-    DefaultSemanticTokenRules, InvalidSettingsError, LSP_SETTINGS_SCHEMA_URL_PREFIX,
++    DefaultSemanticTokenRules, InvalidSettingsError, LSP_SETTINGS_SCHEMA_URL_PREFIX, LayoutLayer,
+     LocalSettingsKind, LocalSettingsPath, MigrationStatus, Settings, SettingsFile,
+     SettingsJsonSchemaParams, SettingsLocation, SettingsParseResult, SettingsStore,
+ };
+diff --git a/crates/settings/src/settings_store.rs b/crates/settings/src/settings_store.rs
+index b7a6b86dc1014b5f5c198728972eb9cc09ab08c5..08856fc01728d1efeed8474a0141748efd7bc084 100644
+--- a/crates/settings/src/settings_store.rs
++++ b/crates/settings/src/settings_store.rs
+@@ -142,6 +142,9 @@ pub struct SettingsLocation<'a> {
+     pub path: &'a RelPath,
+ }
+ 
++/// The active workspace layout's changes to the merged settings.
++pub type LayoutLayer = Arc<dyn Fn(&mut SettingsContent)>;
++
+ pub struct SettingsStore {
+     setting_values: TypeIdHashMap<Box<dyn AnySettingValue>>,
+     default_settings: Rc<SettingsContent>,
+@@ -150,6 +153,8 @@ pub struct SettingsStore {
+ 
+     extension_settings: Option<Box<SettingsContent>>,
+     server_settings: Option<Box<SettingsContent>>,
++    layout_layer: Option<LayoutLayer>,
++    theme_below_layout: Option<settings_content::ThemeSelection>,
+ 
+     language_semantic_token_rules: HashMap<SharedString, SemanticTokenRules>,
+ 
+@@ -313,6 +318,8 @@ impl SettingsStore {
+             default_settings: default_settings.clone(),
+             global_settings: None,
+             server_settings: None,
++            layout_layer: None,
++            theme_below_layout: None,
+             user_settings: None,
+             extension_settings: None,
+             language_semantic_token_rules: HashMap::default(),
+@@ -1088,6 +1095,18 @@ impl SettingsStore {
+         Ok(())
+     }
+ 
++    /// Set or clear the layout's changes. They apply above user settings and
++    /// below server and project settings, and are never written to a file.
++    pub fn set_layout_layer(&mut self, layer: Option<LayoutLayer>, cx: &mut App) {
++        self.layout_layer = layer;
++        self.recompute_values(None, cx);
++    }
++
++    /// The theme that shows when no layout sets one.
++    pub fn theme_below_layout(&self) -> Option<&settings_content::ThemeSelection> {
++        self.theme_below_layout.as_ref()
++    }
++
+     /// Sets language-specific semantic token rules.
+     ///
+     /// These rules are registered by language modules (e.g. the Rust language module)
+@@ -1456,6 +1475,10 @@ impl SettingsStore {
+                     merged.merge_from(&profile.settings);
+                 }
+             }
++            self.theme_below_layout = merged.theme.theme.clone();
++            if let Some(layer) = &self.layout_layer {
++                layer(&mut merged);
++            }
+             merged.merge_from_option(self.server_settings.as_deref());
+ 
+             // Merge `disable_ai` from all project/local settings into the global value.
+diff --git a/crates/terminal_view/src/terminal_element.rs b/crates/terminal_view/src/terminal_element.rs
+index 37b1ebd390d52269a66ba3c9861141d25d086199..72a704d5aef730d59cab990f3f5474b4b8e03396 100644
+--- a/crates/terminal_view/src/terminal_element.rs
++++ b/crates/terminal_view/src/terminal_element.rs
+@@ -450,6 +450,7 @@ impl TerminalElement {
+     ) {
+         let start_time = Instant::now();
+         let theme = cx.theme();
++        let bold_weight = workspace::jeg_layout::appearance::bold_weight(cx);
+         // A grid repeats few color pairs, and each contrast check costs several `powf` calls
+         // (dozens when the color needs adjusting).
+         let mut contrast_cache = HashMap::default();
+@@ -527,7 +528,7 @@ impl TerminalElement {
+                 {
+                     if !is_blank(cell) {
+                         cell_count += 1;
+-                        let cell_style = TerminalElement::cell_style(
++                        let mut cell_style = TerminalElement::cell_style(
+                             point,
+                             cell,
+                             fg,
+@@ -538,6 +539,9 @@ impl TerminalElement {
+                             minimum_contrast,
+                             &mut contrast_cache,
+                         );
++                        if cell.is_bold() {
++                            cell_style.font.weight = bold_weight;
++                        }
+ 
+                         let cell_point = LayoutPoint::new(display_line, point.column as i32);
+                         if Self::collect_block_element_regions(
+diff --git a/crates/theme/src/font_family_cache.rs b/crates/theme/src/font_family_cache.rs
+index b4ab57e52d5c48c432bfc8f139df29824c997224..1b63eb4fe46dc2490f7d33fbbe8b2b7d6e5b8496 100644
+--- a/crates/theme/src/font_family_cache.rs
++++ b/crates/theme/src/font_family_cache.rs
+@@ -53,6 +53,11 @@ impl FontFamilyCache {
+         lock.font_families.clone()
+     }
+ 
++    /// Forget the list, so that newly added fonts appear in it.
++    pub fn clear(&self) {
++        *self.state.write() = FontFamilyCacheState::default();
++    }
++
+     /// Returns the list of font families if they have been loaded
+     pub fn try_list_font_families(&self) -> Option<Vec<SharedString>> {
+         self.state
+diff --git a/crates/theme_selector/src/theme_selector.rs b/crates/theme_selector/src/theme_selector.rs
+index 3cb64c80c9048ccdc38706ff15e7780bbdfce5da..0d5dcfeaec42f9af55a6bb1fbd491846a013b6ca 100644
+--- a/crates/theme_selector/src/theme_selector.rs
++++ b/crates/theme_selector/src/theme_selector.rs
+@@ -552,9 +552,17 @@ impl PickerDelegate for ThemeSelectorDelegate {
+ 
+         telemetry::event!("Settings Changed", setting = "theme", value = theme_name);
+ 
+-        update_settings_file(self.fs.clone(), cx, move |settings, _| {
+-            theme_settings::set_theme(settings, theme_name, theme_appearance, system_appearance);
+-        });
++        // A layout's own theme hides the one in the settings file.
++        if !workspace::jeg_layout::appearance::pick_theme(&theme_name, theme_appearance, cx) {
++            update_settings_file(self.fs.clone(), cx, move |settings, _| {
++                theme_settings::set_theme(
++                    settings,
++                    theme_name,
++                    theme_appearance,
++                    system_appearance,
++                );
++            });
++        }
+ 
+         self.selector
+             .update(cx, |_, cx| {
+diff --git a/crates/title_bar/src/title_bar.rs b/crates/title_bar/src/title_bar.rs
+index 4295f3ca06d295202c72b5c9af642314fb7ec827..689c3d4aa7b49a5486e57321ebd76e37b38ff3c3 100644
+--- a/crates/title_bar/src/title_bar.rs
++++ b/crates/title_bar/src/title_bar.rs
+@@ -14,7 +14,9 @@ pub use platform_title_bar::{
+     self, DraggedWindowTab, MergeAllWindows, MoveTabToNewWindow, PlatformTitleBar,
+     ShowNextWindowTab, ShowPreviousWindowTab,
+ };
+-use platform_title_bar::{SystemWindowTabs, TitleBarSettings};
++use platform_title_bar::{
++    SystemWindowTabs, TitleBarSettings, render_left_window_controls, render_right_window_controls,
++};
+ use project::{
+     WorktreePaths, delta_checkout_short_name, linked_worktree_short_name, repo_identity_path,
+ };
+@@ -88,6 +90,19 @@ actions!(
+ pub fn init(cx: &mut App) {
+     platform_title_bar::PlatformTitleBar::init(cx);
+ 
++    workspace::jeg_layout::register_slot(
++        "window_controls",
++        |_, window, cx| {
++            let key = "jeg-window-controls";
++            let controls = window.use_keyed_state(key, cx, LayoutWindowControls::new);
++            Some(workspace::jeg_layout::Resource {
++                view: controls.into(),
++                exclusive: None,
++            })
++        },
++        cx,
++    );
++
+     update_layout_action_filter(cx);
+ 
+     cx.observe_global::<SettingsStore>(update_layout_action_filter)
+@@ -190,7 +205,14 @@ fn apply_title_bar_visibility(
+     }
+ 
+     #[cfg(target_os = "macos")]
+-    window.set_native_titlebar_visibility(visible);
++    {
++        // A layout that replaces the title bar keeps the window's buttons.
++        let traffic_lights = workspace::jeg_layout::appearance::traffic_lights(cx);
++        window.set_traffic_light_position(
++            traffic_lights.unwrap_or_else(|| gpui::point(px(9.), px(9.))),
++        );
++        window.set_native_titlebar_visibility(visible || traffic_lights.is_some());
++    }
+ }
+ 
+ /// Hides or shows the panel layout actions in the command palette based on
+@@ -215,6 +237,42 @@ fn set_window_layout(layout: WindowLayout, cx: &App) {
+     drop(AgentSettings::set_layout(layout, fs, cx));
+ }
+ 
++/// The window buttons this platform expects the app to draw, for a layout that
++/// hides the title bar. Empty where the system draws them.
++struct LayoutWindowControls {
++    _button_layout: gpui::Subscription,
++}
++
++impl LayoutWindowControls {
++    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
++        Self {
++            _button_layout: cx.observe_button_layout_changed(window, |_, _, cx| cx.notify()),
++        }
++    }
++}
++
++impl Render for LayoutWindowControls {
++    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
++        let buttons = TitleBarSettings::get_global(cx)
++            .button_layout
++            .or_else(|| cx.button_layout());
++        let close = || Box::new(workspace::CloseWindow);
++        let is_fullscreen = window.is_fullscreen() || window.is_simple_fullscreen();
++        h_flex()
++            .size_full()
++            .justify_between()
++            .when(!is_fullscreen, |controls| {
++                controls
++                    .child(h_flex().children(render_left_window_controls(buttons, close(), window)))
++                    .child(h_flex().children(render_right_window_controls(
++                        buttons,
++                        close(),
++                        window,
++                    )))
++            })
++    }
++}
++
+ pub struct TitleBar {
+     platform_titlebar: Entity<PlatformTitleBar>,
+     project: Entity<Project>,
+@@ -1523,6 +1581,38 @@ mod tests {
+         assert_eq!(chrome(&workspace, cx), Chrome::SHOWN);
+     }
+ 
++    #[gpui::test]
++    async fn test_layout_replaces_title_bar(cx: &mut TestAppContext) {
++        use settings::parse_json_with_comments as json;
++        use workspace::jeg_layout;
++
++        let (workspace, cx) = init_test(TitleBarVisibility::Always, cx).await;
++        cx.update(|_, cx| {
++            let layout = json(
++                r#"{ "title": "Fixture", "root": {
++                    "id": "root", "type": "column", "titlebar": "none", "children": [
++                        { "id": "bar", "type": "block", "window_drag": true,
++                          "size": { "px": 34 }, "content": { "slot": "window_controls" } },
++                        { "id": "editor", "type": "block", "content": { "tab": "active" } }
++                    ] } }"#,
++            )
++            .unwrap();
++            jeg_layout::init(None, cx);
++            jeg_layout::apply(Path::new("layouts/fixture.json"), Some(&layout), cx).unwrap();
++            let args = json(r#"{ "name": "fixture" }"#).unwrap();
++            jeg_layout::execute("layout.switch", args, cx).unwrap();
++        });
++        cx.run_until_parked();
++        assert_eq!(chrome(&workspace, cx), Chrome::HIDDEN);
++
++        cx.update(|_, cx| {
++            let args = json(r#"{ "name": "native" }"#).unwrap();
++            jeg_layout::execute("layout.switch", args, cx).unwrap();
++        });
++        cx.run_until_parked();
++        assert_eq!(chrome(&workspace, cx), Chrome::SHOWN);
++    }
++
+     #[gpui::test]
+     async fn test_window_tabs_stay_mounted_without_title_bar(cx: &mut TestAppContext) {
+         let other_window = cx.add_window(|_, _| Empty);
+diff --git a/crates/workspace/Cargo.toml b/crates/workspace/Cargo.toml
+index 49b4fcbaf562427446e24e46020920c486dc295e..e66e9e9b24f58d69d87d7eee5c3b3e6cf610adc5 100644
+--- a/crates/workspace/Cargo.toml
++++ b/crates/workspace/Cargo.toml
+@@ -74,6 +74,9 @@ util.workspace = true
+ uuid.workspace = true
+ zed_actions.workspace = true
+ 
++[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
++wayland-client = "0.31.11"
++
+ [dev-dependencies]
+ client = { workspace = true, features = ["test-support"] }
+ db = { workspace = true, features = ["test-support"] }
+diff --git a/crates/workspace/src/workspace.rs b/crates/workspace/src/workspace.rs
+index bb5b2978b39847a7dd94d2989328bab9a705f7d3..a0becd3650eca43b393ce03f84cadaef8bf659b9 100644
+--- a/crates/workspace/src/workspace.rs
++++ b/crates/workspace/src/workspace.rs
+@@ -9555,6 +9555,9 @@ impl Workspace {
+             }
+         };
+ 
++        if jeg_layout::appearance::pick_mode(next_mode, cx) {
++            return;
++        }
+         let fs = self.project().read(cx).fs().clone();
+         settings::update_settings_file(fs, cx, move |settings, _cx| {
+             theme_settings::set_mode(settings, next_mode);
+diff --git a/crates/zed/src/main.rs b/crates/zed/src/main.rs
+index 334efbab18be2822d13ff5a9a41a610b7ec18337..8a4e4cfdddfa8bfde9a881933cedb9ae5735561d 100644
+--- a/crates/zed/src/main.rs
++++ b/crates/zed/src/main.rs
+@@ -59,7 +59,7 @@ use std::{
+     time::{Duration, Instant},
+ };
+ use theme::{ActiveTheme, GlobalTheme, ThemeRegistry};
+-use theme_settings::load_user_theme;
++use workspace::jeg_layout::appearance::load_theme;
+ use util::{
+     ResultExt, maybe,
+     paths::{PathStyle, SanitizedPath},
+@@ -2379,7 +2379,7 @@ fn load_user_themes_in_background(fs: Arc<dyn fs::Fs>, cx: &mut App) {
+                     continue;
+                 };
+ 
+-                load_user_theme(&theme_registry, &bytes).log_err();
++                load_theme(&theme_registry, &theme_path, &bytes).log_err();
+             }
+ 
+             cx.update(theme_settings::reload_theme);
+@@ -2412,7 +2412,7 @@ fn watch_themes(fs: Arc<dyn fs::Fs>, cx: &mut App) {
+                         .await
+                         .with_context(|| format!("loading theme bytes from {:?}", event.path))
+                         .log_err()
+-                        && load_user_theme(&theme_registry, &bytes).log_err().is_some()
++                        && load_theme(&theme_registry, &event.path, &bytes).log_err().is_some()
+                     {
+                         cx.update(theme_settings::reload_theme);
+                     }
+diff --git a/crates/zed/src/zed.rs b/crates/zed/src/zed.rs
+index af2649279ebfd255d8012dc2ca8f6c62a011daa0..88e8f30f19ca941548c7d6272fd3142f4c60985e 100644
+--- a/crates/zed/src/zed.rs
++++ b/crates/zed/src/zed.rs
+@@ -1224,7 +1224,7 @@ fn register_actions(
+         .register_action({
+             let fs = app_state.fs.clone();
+             move |_, action: &zed_actions::IncreaseBufferFontSize, _window, cx| {
+-                if action.persist {
++                if action.persist && !workspace::jeg_layout::appearance::sets_font_size(cx) {
+                     update_settings_file(fs.clone(), cx, move |settings, cx| {
+                         let buffer_font_size =
+                             ThemeSettings::get_global(cx).buffer_font_size(cx) + px(1.0);
+@@ -1241,7 +1241,7 @@ fn register_actions(
+         .register_action({
+             let fs = app_state.fs.clone();
+             move |_, action: &zed_actions::DecreaseBufferFontSize, _window, cx| {
+-                if action.persist {
++                if action.persist && !workspace::jeg_layout::appearance::sets_font_size(cx) {
+                     update_settings_file(fs.clone(), cx, move |settings, cx| {
+                         let buffer_font_size =
+                             ThemeSettings::get_global(cx).buffer_font_size(cx) - px(1.0);
+@@ -1258,7 +1258,7 @@ fn register_actions(
+         .register_action({
+             let fs = app_state.fs.clone();
+             move |_, action: &zed_actions::ResetBufferFontSize, _window, cx| {
+-                if action.persist {
++                if action.persist && !workspace::jeg_layout::appearance::sets_font_size(cx) {
+                     update_settings_file(fs.clone(), cx, move |settings, _| {
+                         settings.theme.buffer_font_size = None;
+                     });

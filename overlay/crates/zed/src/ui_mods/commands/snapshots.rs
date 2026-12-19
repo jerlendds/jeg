@@ -113,6 +113,12 @@ pub(in crate::zed::ui_mods) fn collect(
         })
         .unwrap_or_default()
     });
+    insert("panes", Topic::Panes, Permission::ReadPanes, &|| {
+        live.map_or_else(
+            || json!([]),
+            |(workspace, window)| workspace::jeg_panes::facts(workspace, window, cx),
+        )
+    });
     insert("window", Topic::Window, Permission::ReadWindow, &|| {
         live.map(|(_, window)| {
             json!({
@@ -138,7 +144,11 @@ pub(in crate::zed::ui_mods) fn collect(
     );
     insert("theme", Topic::Theme, Permission::ReadSettings, &|| {
         let theme = cx.theme();
-        json!({ "name": &*theme.name, "appearance": format!("{:?}", theme.appearance()).to_lowercase() })
+        json!({
+            "name": &*theme.name,
+            "appearance": format!("{:?}", theme.appearance()).to_lowercase(),
+            "colors": workspace::jeg_layout::appearance::tokens(cx),
+        })
     });
     insert("layouts", Topic::Layouts, Permission::ReadLayout, &|| {
         live.map(|(workspace, _)| {
@@ -154,7 +164,12 @@ pub(in crate::zed::ui_mods) fn collect(
                     path.file_stem()
                         .map(|name| name.to_string_lossy().into_owned())
                 });
-            json!({ "paneIds": panes, "activeLayout": active, "authored": workspace::jeg_layout::authored(cx) })
+            json!({
+                "paneIds": panes,
+                "activeLayout": active,
+                "authored": workspace::jeg_layout::authored(cx),
+                "options": workspace::jeg_layout::options::values(cx),
+            })
         })
         .unwrap_or_default()
     });

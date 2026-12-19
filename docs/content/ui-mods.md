@@ -105,13 +105,62 @@ under `generated/` instead. It never writes `AGENTS.local.md`.
 Jeg also watches the native `settings.json` and `keymap.json`; invalid edits
 leave the last good configuration active. The reload layer monitors and
 validates `layouts/*.json`, `keys.json`, and `programs.json`. Named
-layouts are opt-in; the other two files are reserved for future providers.
+layouts are opt-in. The programs provider reserves `programs.json`.
 
 Press **Ctrl+Alt+Shift+Escape** to restore the editor's default bindings
 without parsing your custom key files. Jeg moves `keymap.json` and
 `keys.json` aside as `*.reset-<time>` backups. The recovery hook also
 backs up the active layout and returns to the native workspace.
 It leaves personal notes and other layouts alone.
+
+## Contextual shortcuts
+
+Put single GPUI keystrokes in `keys.json`. The example uses `secondary`
+(Command on macOS, Ctrl elsewhere). Layout names are file stems. Mod keys
+use manifest directory IDs.
+
+```json
+{
+  "global": {
+    "secondary-shift-f8": "app.palette",
+    "secondary-shift-f9": "window.set_title My editor",
+    "secondary-shift-f10": {"command":"window.set_visible","args":{"visible":true}}
+  },
+  "layouts": {"review": {"secondary-shift-f8": "app.settings"}},
+  "terminal": {
+    "secondary-shift-f8": {"passthrough":true},
+    "f9": {"sendText":"pwd\r"}
+  },
+  "mods": {"notes": {"secondary-shift-f8": {
+    "mod":"notes", "command":"jump", "args":{"line":12,"select":false}
+  }}}
+}
+```
+
+GPUI resolves the deepest focused context first. A focused mod or terminal
+wins over the active layout, which wins over global. At equal depth these
+bindings follow native `keymap.json` entries and win ties. Deeper editor or
+modal bindings still take priority. Terminal passthrough suppresses a matching
+shortcut and leaves the original key to the terminal encoder. Only terminal
+bindings accept `sendText` and `passthrough`.
+
+A string passes everything after the first space as one literal string.
+Use the object form for typed host arguments. Jeg validates the entire map
+before replacing bindings and refreshing menus. Check `keys.json.error` for
+rejected edits. The last valid map stays active. An otherwise unbound
+shortcut with invalid arguments shows an error when pressed. Plain Escape
+remains available to dismiss mod dialogs and overlays.
+
+A target with `mod` queues a message for each visible, approved copy of that
+mod in the current workspace and requests a render. Import `nextCommand`
+from `jeg` and drain it during render until it returns `null`. Each call
+returns the oldest `{command, args}`. Each copy keeps the newest 32 messages
+and starts empty on reload. Delivery grants no additional host permissions.
+
+With no file, **Secondary+Shift+F12** opens the command palette outside
+terminals. The version-one preset marker `{"defaults":1}` with an optional
+empty `global` follows that default in memory. Jeg never rewrites personal
+maps. Use `{}` to disable Jeg shortcuts and keep the native bindings.
 
 ## Workspace layouts
 
@@ -168,6 +217,220 @@ The host registry exposes `layout.list` (including previews) and
 Mods need `layouts.read` to list layouts and `layout.write` for mutations. Use
 `layout.switch { "name": "native" }` to turn composition off.
 
+### Appearance fields
+
+Any node accepts these fields:
+
+- `background`: a color, `{ "gradient": ["#2a6cbd", "#0b2a57"], "angle": 165 }`,
+  or `{ "image": "backgrounds/sky.jpg", "fit": "cover" }`. An image path is
+  relative to the config directory, and `fit` is `cover` or `contain`.
+- `border`: `{ "width": 1, "color": "border" }`.
+- `focus`: `{ "border": { "width": 1, "color": "accent" } }` replaces `border`
+  while the node contains the keyboard focus.
+- `radius`: rounds the node. Content moves in slightly to stay inside the curve.
+- `shadow`: `sm`, `md`, or `lg`. Leave `gap` or `padding` around the node for it.
+- `padding`: one number, or `[vertical, horizontal]`.
+
+Rows and columns accept `gap`. Colors are theme color names or `#rrggbb[aa]`.
+
+Rows, columns, and stacks can instead cut their square content with
+`"corners": { "radii": [11, 11, 11, 11], "outside": "chrome" }`. Radii run from
+top left, clockwise, and stop at 13. `outside` is the opaque color behind the
+container. The cut is skipped where it would slice another outline: if the
+container or a node in that corner has its own radius, border, or shadow.
+It is also skipped inside another rounded container and in translucent windows.
+
+The editor block can frame each native pane with `content.pane`:
+
+```json
+{ "tab": "active", "pane": {
+  "gap": 6, "radius": 6, "background": "editor_background",
+  "border": { "width": 1, "color": "border" },
+  "focus": { "width": 1, "color": "accent" },
+  "veil": 0.3,
+  "header": { "content": { "mod": "pane" }, "height": 30, "position": "top" }
+} }
+```
+
+- `focus` replaces `border` while the pane has focus. `gap` is the space between
+  panes.
+- `veil`, from 0 to 1, fades every pane except the selected one into the editor
+  background. A lone or zoomed pane isn't faded.
+- A pane on its own has no frame. Set `"lone": true` to frame it too, and
+  `"focus_lone": false` to keep its regular border.
+- `corners` cuts each pane's square content, with the same `radii` and `outside`
+  as above. Give the editor block a solid `background` of the same color as
+  `outside`. The cut is skipped if the pane has a `radius`, if a container
+  around it is rounded, or if its lines are translucent without an opaque
+  `background` behind them.
+
+`header` without `content` styles the native tab bar. With `content`, the pane's
+tab bar is replaced by one copy of that mod per pane:
+
+- `height` is in pixels (30 by default) and `position` is `top` or `bottom`.
+- `"reveal": "hover"` shows the header only while the pointer is on the pane. It
+  is drawn over the content, which keeps its size. This works for native tabs too.
+- `"hidden": true` removes the header, native or not.
+- `"program_background": true` fills the header with the background of a
+  full-screen terminal program when one solid color covers most of the screen.
+
+If the mod isn't available, the pane shows its native tab bar.
+
+### Arrange panes
+
+In a split, move the pointer to a pane's top edge to show its grip, and drag it
+onto another pane. Dropping on the center swaps the two; dropping near an edge
+puts the pane beside the other. Press **Escape** or drop anywhere else to cancel.
+Tabs, unsaved changes and focus stay as they were. A lone or zoomed pane has no
+grip. Set `"movable": false` on a layout node to turn grips off inside it; the
+nearest value wins. The native workspace has no grips.
+
+The `pane.*` commands in [Typed host commands](#typed-host-commands) do the same
+from mods, keybindings and the command line. `pane.go` moves to the nearest pane
+in a direction, and prefers the one used most recently if several touch that
+edge. Names given with `pane.rename` come back when the project is reopened.
+
+A terminal shown in a block of its own, outside the editor block, isn't a pane.
+It has no grip, and while it has the keyboard, pane commands that don't name a
+pane fail instead of changing the pane it came from.
+
+### Theme and fonts
+
+Put these fields on a layout's root. They apply to the whole app while the
+layout is active, and win over `settings.json`:
+
+```json
+{ "id": "workspace", "type": "row",
+  "theme": { "light": "paper", "dark": "ink" },
+  "colors": { "accent": "#a7b4c6" },
+  "font": "Geist Mono", "font_fallbacks": ["JetBrains Mono"],
+  "font_size": 15, "font_weight": 400, "font_weight_bold": 700,
+  "ui_font": "Geist", "children": [] }
+```
+
+- `theme` is an installed theme's name, or one name for each appearance. A pair
+  follows `theme.mode` in `settings.json`: `light`, `dark`, or `system`.
+- `colors` overrides colors in every theme the layout shows.
+- `font` is for editors and terminals, and `ui_font` for the interface.
+  `font_fallbacks` and `ui_font_fallbacks` are tried in order if the font isn't
+  installed. If none is, the font from `settings.json` stays.
+- `font_weight_bold` is the weight of bold terminal text.
+
+The theme picker and the light/dark toggle win over the layout. If the layout
+sets a theme, a pick is remembered for that layout until you edit its `theme`
+or reset it. Otherwise the pick goes to `settings.json`. Zoom applies on top of
+the layout's `font_size`.
+
+Every theme has the same short color names:
+
+| Names | Used for |
+| --- | --- |
+| `background`, `canvas`, `chrome` | Editors and terminals, the area behind them, side panels and bars |
+| `surface`, `popover`, `raised`, `hover`, `selected`, `selection` | Other fills |
+| `border`, `input` | Lines |
+| `foreground`, `muted`, `dim`, `accent`, `accent_foreground` | Text |
+| `solid`, `solid_foreground` | A primary button |
+| `working`, `blocked`, `done`, `idle`, `unknown` | Agent status |
+| `ansi0` to `ansi15` | Terminal colors |
+
+Native theme names such as `panel.background` work too. Overrides of `input`,
+`accent_foreground`, the button colors, and the status colors reach only layout
+fields and mods, because the editor has no matching color.
+
+To add a theme, save `themes/<name>.json` in the config directory:
+
+```json
+{ "background": "#101020", "foreground": "#e0e0f0", "selection": "#334466",
+  "cursor": "#ffcc66",
+  "ansi": ["#1c1c2c", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#abb2bf",
+           "#5c6370", "#e88388", "#a9d08e", "#ecd08f", "#7fbff5", "#d19ae6", "#74c7d1", "#ffffff"],
+  "colors": { "accent": "#ffcc66" } }
+```
+
+`cursor` and `colors` are optional. Panel colors are derived from the background
+and foreground. Themes in Zed's own format also work.
+
+Put `.ttf` and `.otf` files in `fonts/`, or in an approved mod's `fonts/`
+folder. They load at startup and when the layout's look changes.
+
+### Window
+
+These fields also go on the root, except `window_drag`:
+
+- `"titlebar": "none"` hides the title bar. It stays if no visible node has
+  `window_drag`, because the window couldn't be moved. `"native"` shows the
+  title bar even if `settings.json` hides it.
+- `"window_drag": true` on any node lets you drag it to move the window and
+  double-click it to maximize. A control in a mod opts out with
+  `.on_mouse_down("left", (_e, cx) => cx.stop_propagation())`.
+- `"traffic_lights": [12, 14]` places the macOS window buttons while the title
+  bar is hidden. Leave room for them.
+- `"window_blur": true` blurs what is behind the window on macOS, Windows, and
+  Wayland compositors that support it. Give `background`, `canvas`, or `chrome`
+  an alpha to see it. On X11, those colors become opaque instead.
+
+On Windows and Linux, show the system's window buttons with a block:
+
+```json
+{ "id": "buttons", "type": "block", "window_drag": true,
+  "size": { "px": 34 }, "content": { "slot": "window_controls" } }
+```
+
+The block is empty where the system draws the buttons itself.
+
+### Layout options
+
+Add an `options` object at the root of a layout. While that layout is active,
+its options appear in file order in **Settings > Look**:
+
+```json
+"options": {
+  "compact": { "kind": "switch", "label": "Compact", "default": false,
+    "set": { "on": { "files": { "size": { "px": 160 } }, "workspace": { "gap": 0 } } } },
+  "detail": { "kind": "choice", "label": "Details", "default": "short",
+    "description": "How much the side panel shows.",
+    "choices": [
+      { "value": "short", "label": "Short" },
+      { "value": "full", "label": "Full" }
+    ],
+    "set": { "full": { "meter": { "hidden": false } } } }
+}
+```
+
+Option names match `^[a-z_][a-z0-9_]*$`, and `__proto__` is reserved. A switch
+has a boolean default and uses `"on"` and `"off"` in `set`. A choice has two to
+six distinct values. `set` is optional, and a value with no entry leaves the
+layout and its clicks alone.
+
+`set` maps a value to existing node IDs and the fields to replace: `hidden`,
+`size`, `min`, `max`, `dividers`, the appearance fields above, and
+`content.pane`. Use `null` to clear an optional field. Structure, other content
+and themes can't be changed; such a declaration is a layout error. Other unknown
+fields of an option are ignored. An option with an unknown `kind` is skipped and
+reported, and the rest of the layout loads.
+
+A selected value applies at once and wins over saved clicks. If two options set
+the same field, the last one in the file wins. Show, hide, toggle and resize
+commands fail with `field_locked` on a size or visibility that an option sets,
+and the affected dividers can't be dragged. Choosing a value that leaves the
+field alone brings the saved click back.
+
+A value that shows a block whose mod is missing can't be selected. If it was
+already chosen, Jeg uses the default or the first available value and returns to
+the choice when the mod does. Choices are saved by layout name in `settings.json`,
+not in the layout file, and you can edit them there:
+
+```json
+"layout_options": { "my-layout": { "compact": true, "detail": "full" } }
+```
+
+They survive layout edits, upgrades and **Reset Current Clicks**, even if the
+layout stops declaring them. Duplicating a layout copies them to the new name.
+
+Mods with `layouts.read` can call `layoutOptions()` from `jeg` in render to get
+the choices, for example `layoutOptions().compact === true`. It reports the
+person's choice even during a fallback. `layout()` still returns the tree as written.
+
 ## UI and host APIs
 
 The modules `gpui-kit` and `gpui-base` describe native elements.
@@ -194,6 +457,154 @@ and position, and replaces the JavaScript instance inside it.
 To open one from a click handler, request `workspace.open_view` and call
 `run("overlay.open", { props: { start: 10 } })`. Like tabs and splits, this opens
 another instance of the calling mod.
+
+### Popups, dialogs and windows
+
+Use `commands.call` from a click or job to get the instance ID. Keep the ID
+for a later close in the same workspace. Both commands need
+`workspace.open_view`. Only the owning mod can close the instance.
+
+```js
+const result = await commands.call("overlay.open", {
+  options: { kind: "popup", anchor: [120, 80] },
+  props: { start: 10 }
+});
+if (result.ok) {
+  const id = result.value.id;
+  // To close this specific copy later, call commands.call("overlay.close", { id }).
+}
+```
+
+Popup anchors use logical pixels from the viewport's top left. The card stays
+inside the viewport. Use `{ kind: "dialog", frameless: true }` to draw your own
+dialog contents without a host title bar. Dialogs block clicks behind them.
+Escape dismisses the focused popup or dialog and restores focus.
+
+Use `{ kind: "window" }` for simultaneous nonmodal cards. Press a card to raise
+it and drag its title to move it. Windows close on layout changes. In a named
+layout, add a unique `key` (up to 96 bytes) to remember placement. Add
+`reopen: true` to reopen on returning to that layout or restarting with it
+active. Explicit close cancels reopening and keeps placement. Reopening
+requires an approved mod with the grant and starts a fresh instance with null
+props. Keep durable data in mod state. A live key cannot be opened twice.
+
+### Floating layout blocks
+
+Add `floating` to a non-editor block directly inside the root row or column.
+It takes no space in the split. For example, this block displays a live terminal
+with its own keyboard and selection handling.
+
+```json
+{
+  "type": "block", "id": "shell",
+  "content": { "terminal": "active" },
+  "floating": { "width": 480, "height": 300, "edge": "right", "offset": 40 }
+}
+```
+
+Dimensions are logical pixels from 48 to 16384. Omit `edge` to center the
+block or choose `left`, `right`, `top` or `bottom`. Offset runs along that
+edge. Drag the title to move the block. It snaps within 12 pixels of an edge
+and saves its position with the layout. Changing the floating settings or
+resetting the layout clears that placement. To make an edge drawer, add
+`"peek": 16` inside `floating`. Hovering the exposed strip slides the drawer
+open. Leaving slides it back.
+
+### Native motion
+
+Use one animation per element. Nest elements to combine effects.
+
+```js
+import { div, icon, h_flex } from "gpui-kit";
+
+h_flex().gap(8)
+  .child(icon("rotate_cw").spin(2))
+  .child(div().textFrames(["Saving.", "Saving..", "Saving..."], 300))
+  .child(div().h(4).bg("#5b8def").loop("w", 8, 64, 1200))
+  .transition("opacity", 0, 1, 200);
+```
+
+`textFrames` appends the current string after the other children. Supply 2–128
+strings of at most 4096 UTF-8 bytes each. The interval is per frame. `spin`
+takes 1–60 whole **seconds** per turn and defaults to one second. All other
+timings take 16–60000 whole **milliseconds**.
+
+`loop` makes a round trip in the specified time. `transition` runs once on
+mount and restarts when its range, property or duration changes. Both accept
+`opacity` (0–1), `w` and `h` (0–10000 logical pixels), or `left`, `right`,
+`top` and `bottom` (−10000 to 10000 logical pixels). Geometry participates
+in layout so the clickable area follows the element.
+
+GPUI advances the cached tree without calling JavaScript on each frame.
+Hidden or closed views stop animating. Reload creates a new timeline.
+With reduced motion, icons stay still, text and loops show their first
+value, and transitions show their final value.
+
+### Styling and drawing
+
+Elements take GPUI-like setters for size, flex alignment, position, padding,
+borders, color and text. Lengths are logical pixels; sizes and positions also
+accept a share of the parent, such as `"50%"`. Colors are `#rrggbb` or
+`#rrggbbaa`. `icon(name)` shows an editor icon, and `.tooltip(text)` works on
+any element with an `.id(...)`.
+
+`canvas(width, height)` draws many shapes as one element. Its coordinates
+stretch to fill the element, while strokes and dots keep their pixel size:
+
+```js
+import { canvas } from "gpui-kit";
+
+canvas(100, 100).w("100%").h(120)
+  .area([0, 100, 0, 60, 50, 20, 100, 40, 100, 100], "#5b8def80")
+  .line([0, 60, 50, 20, 100, 40], "#ffffff", { width: 1.5 })
+  .dot(100, 40, 4, "#ffffff")
+```
+
+Define `onKey({ key }, cx)` on the view class to handle unmodified keys while
+the view has focus. Tab, Enter and Space always operate buttons. `cx.now` is
+the current time in milliseconds. A tab or split can close itself with
+`run("view.close")`, which needs no grant.
+
+One render can describe up to 2,048 elements and 256 KiB of output.
+
+### Elements and scrolling
+
+Use `h_flex().children([a, b]).when(selected, el => el.bg("#334455"))` to
+build a row. Give interactive elements stable IDs. Use `.focusable()` for
+keyboard focus and `.hover_bg()`, `.active_bg()` and `.focus_bg()` for state
+colors. `asset(width, height, pixels)` draws up to 64 × 64 row-major hex
+colors. It accepts no paths or URLs. The render output limit still applies.
+
+Register `.on(name, (event, cx) => …)` for left-button `mouse_down` and
+`mouse_up`, `mouse_move`, `hover` (inside), `key_down` and `key_up` (key),
+same-view `drop`, `wheel` (deltaX and deltaY), `pinch` (fractional delta),
+and `size` (width and height). Positions are window-relative logical pixels.
+A view can register 512 callbacks per render. The host drops excess element
+events above 240 per second. Pass a second callback to `.onDrag(move, end)`
+to receive `drag_end` on release anywhere in the window or `drag_cancel`
+on Escape or window deactivation. Title bars use the view's `onDragEnd`.
+
+Keep a scroll handle on the view. Use `.track_scroll(handle)` on a sized
+container or pass it to a fixed-height virtual list.
+
+```js
+import { View, ScrollHandle, uniform_list, div } from "gpui-kit";
+
+export default class Rows extends View {
+  rows = new ScrollHandle("results");
+  render() {
+    return uniform_list(this.rows, 10000, 24, 240, i => div().child("Row " + i));
+  }
+}
+```
+
+Only intersecting rows run. `virtual_list` is an alias for `uniform_list`.
+Each list accepts up to 100,000 rows, 8 million logical pixels of content
+and a positive viewport spanning at most 255 row heights. Use up to 64
+distinct scroll IDs per view. `handle.metrics()` gives the last render's
+positive offsets x and y, maxX, maxY, width and height, initially zero.
+Call `handle.scrollTo(x, y)` or `handle.scrollToItem(index)` and then
+`cx.notify()` to apply a request on the next render. Indices start at zero.
 
 ### Jobs and view lifetime
 
@@ -288,12 +699,15 @@ Project Health does. The host moves the pane and keeps it in the window; return
 | --- | --- |
 | `diagnostics.read` | `diagnostics.summary()` returns workspace error and warning counts. |
 | `diagnostics.open` | `run("diagnostics.open")` opens the built-in diagnostics view. |
-| `workspace.open_view` | `run("pane.split", { direction, mod, props })`, `run("tab.open", { mod, props })`, `run("modal.open", { mod, props })`, and `run("overlay.open", { mod, props })` open another instance of the **same mod**. The `mod` field is optional. |
+| `workspace.open_view` | `run("pane.split", { direction, mod, props })`, `run("tab.open", { mod, props })`, `run("modal.open", { mod, props })`, and `run("overlay.open", { mod, props })` open another instance of the **same mod**. The `mod` field is optional, but `pane.split` needs `mod` or `props`; with neither, it opens a terminal. |
+| `terminal.open` | `run("pane.split", { direction, argv })` opens a terminal beside a pane. `argv` is a program and its exact arguments, without a shell; leave it out to start your usual shell. This lets a mod run programs as you. |
 | `notifications.show` | `run("notification.show", { message })` shows a short, mod-attributed toast. |
 | `state.shared` | `shared(key)`, `setShared(key, value)`, and `removeShared(key)` access profile-wide JSON state. |
 | `app.control` | `app.help`, `app.palette`, and `app.settings` open the editor's native surfaces. |
 | `window.control` | `window.minimize`, `window.maximize`, `window.close`, `window.restart`, `window.set_title`, `window.set_visible`. |
-| `focus.control` | `pane.focus` focuses an editor pane. |
+| `focus.control` | `pane.focus` focuses an editor pane, or a terminal with `{ terminal }`. `pane.go` with `{ direction }` moves to the nearest pane. |
+| `panes.control` | `pane.close`, `pane.zoom`, `pane.swap` with `{ direction }` or `{ target }`, `pane.rename` with `{ name }`, and `pane.resize` with `{ direction, px }`. Closing asks about unsaved changes. |
+| `panes.read` | `panes()` lists each pane's ID, terminal, title, name, folder, branch, focus, zoom and scroll state. `agent` is always null for now. |
 | `project.read` | `snapshot("project")` exposes visible root names and whether the project is remote. |
 | `workspace.read` | `workspace` and `focus` snapshots report pane count and actual center-pane focus. |
 | `window.read` | `window` reports the window ID, visibility, maximized and fullscreen state. |
@@ -330,10 +744,15 @@ temporary title when the active file or project changes.
 
 A mod may open only its own approved views, in its owning window. An explicit
 invalid ID is an error, not a request to use the focused target. A tab or split
-copy opening another tab or split defaults to its own pane. The UI Mods dock,
-modal and overlay use the last active center pane when opening another view.
-A layout slot must name the pane explicitly. Other commands without a pane ID
-require actual focus in a center pane.
+copy defaults to its own pane, and so does a pane header. The UI Mods dock,
+modal and overlay use the last active center pane. A layout slot must name the
+pane explicitly. Pane commands from keys, the palette and the command line
+require actual focus in a center pane if they don't name one. `pane` and
+`paneId` mean the same.
+
+With `"focusable": true` in its `mod.json`, a mod shown by a layout block can get
+the keyboard from `pane.go`. It receives keys in `onKey`, and can leave with
+`run("pane.go", { direction })`.
 
 The same allowlist serves **Jeg:** entries in the palette, native keybindings
 and the CLI. These are user actions, not mod grants. A sample entry in
@@ -363,5 +782,61 @@ no filesystem, network, subprocess, or worker APIs and no JavaScript global
 timers. These checks limit the host API; the in-process VM is not an OS sandbox for a marketplace. Only
 approve local code you trust.
 
-Context menus, tab or pane chrome injection, link handlers,
-custom animations, and batched canvas rendering are not part of this initial API.
+Context menus, link handlers,
+JavaScript frame callbacks, and batched canvas rendering are not part of this initial API.
+
+## Native controls
+
+Create a handle once per view. Each call to `render()` places its native widget
+in the current tree. Keeping the handle mounted preserves focus, undo history,
+and selection while you change wrapping or automatic indentation.
+
+```js
+import { View, v_flex, button, checkbox, editor, markdown } from "gpui-kit";
+
+export default class Notes extends View {
+  init(props) {
+    this.wrap = true;
+    this.field = editor(props.text ?? "", { language: "Rust" });
+    this.preview = markdown("**café**", {
+      highlights: [{ start: 2, end: 7 }],
+      onSelectionChange: (range, cx) => {
+        this.range = range;
+        cx.notify();
+      },
+    });
+  }
+  render() {
+    return v_flex()
+      .child(button("edit", "Edit", (_, cx) => this.field.focus(cx)))
+      .child(button("done", "Done", (_, cx) => this.field.blur(cx)))
+      .child(checkbox("wrap", this.wrap, (checked, cx) => {
+        this.wrap = checked;
+        cx.notify();
+      }))
+      .child(this.field.render({ wrap: this.wrap, autoIndent: true }).h(240))
+      .child(this.preview.render())
+      .child(this.range ? JSON.stringify(this.range) : "Select Markdown text");
+  }
+}
+```
+
+- `button` has no default background. `toggle` and `checkbox` take the current
+  boolean and report the next value. Store it and call `cx.notify()` to rerender.
+- Use `input` for one line and `textarea` for several. Read `handle.value`
+  or supply `onChange(value, cx)`. Call `blur(cx)` to return focus to the
+  containing mod surface. Remove a handle from the tree when calling
+  `release(cx)`. Further calls throw. Unmounting drops native state.
+- `code(text, options)` is read-only. Choose `editor` explicitly for editing.
+  Both accept a language name or extension, default to line numbers, and
+  support `lineNumbers`, `folded`, `wrap` and `autoIndent`. These are local
+  buffers. Passing a path displays the path itself. Supply file content via
+  props to display it. The widgets never open or save files.
+- `markdown` keeps HTML literal by default. Set `parseHtml: true` to use
+  native Markdown HTML support. Links are inert. Highlights are sorted,
+  non-overlapping ranges (up to 1,024). Both highlights and `selection`
+  use half-open UTF-8 byte offsets in the source including markup. A cleared
+  Markdown selection reports `null`. JavaScript string indices count UTF-16
+  units, so they differ for text such as `é`.
+- Mount each handle at most once, with up to 32 per view. Text counts toward
+  the existing 256 KiB serialized tree limit.

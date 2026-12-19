@@ -4,6 +4,8 @@ declare module "gpui-kit" {
     readonly visible: boolean;
     /** True in a probe that will never dispatch jobs or host effects. */
     readonly checking: boolean;
+    /** Milliseconds since the Unix epoch. There is no Date in a mod. */
+    readonly now: number;
     /** In render, invalidate this view when the topic changes. */
     subscribe(topic: import("jeg").SnapshotTopic | "visibility" | "local_storage" | "shared"): void;
     notify(): void;
@@ -36,14 +38,147 @@ declare module "gpui-kit" {
     readonly deltaY: number;
   }
 
+  export interface KeyEvent {
+    readonly type: "key";
+    /** The unmodified key name, such as "r", "1", "escape" or "left". */
+    readonly key: string;
+  }
+
+  /** Logical pixels, or a share of the parent such as "50%". */
+  export type Size = number | string;
+  /** "#rrggbb" or "#rrggbbaa". */
+  export type Color = string;
+
+  export type MotionProperty = "opacity" | "w" | "h" | "left" | "right" | "top" | "bottom";
+
+  export interface ScrollMetrics {
+    readonly x: number;
+    readonly y: number;
+    readonly maxX: number;
+    readonly maxY: number;
+    readonly width: number;
+    readonly height: number;
+  }
+  export class ScrollHandle {
+    constructor(id: string);
+    metrics(): ScrollMetrics;
+    scrollTo(x: number, y: number): void;
+    scrollToItem(index: number): void;
+  }
+  export function uniform_list(handle: ScrollHandle, count: number, rowHeight: number,
+    height: number, row: (index: number) => Element | string | number): Element;
+  export const virtual_list: typeof uniform_list;
+  export function asset(width: number, height: number, pixels: readonly Color[]): Element;
+  type Position = { x: number; y: number };
+  export interface ElementEvents {
+    mouse_down: Position;
+    mouse_up: Position;
+    mouse_move: Position;
+    hover: { inside: boolean };
+    key_down: { key: string };
+    key_up: { key: string };
+    drop: Position;
+    wheel: Position & { deltaX: number; deltaY: number };
+    pinch: Position & { delta: number };
+    size: { width: number; height: number };
+  }
+  export type DragEndEvent = Readonly<Position & { type: "drag_end" | "drag_cancel" }>;
+
   export interface Element {
+    children(values: readonly (Element | string | number)[]): this;
+    when(condition: unknown, build: (element: this) => this | void): this;
+    max_h(size: Size): this;
+    active_bg(color: Color): this;
+    focus_bg(color: Color): this;
+    focusable(): this;
+    track_scroll(handle: ScrollHandle): this;
+    on<K extends keyof ElementEvents>(type: K,
+      handler: (event: Readonly<ElementEvents[K] & { type: K }>, cx: ViewContext) => void): this;
+    w(size: Size): this;
+    h(size: Size): this;
+    min_w(size: Size): this;
+    min_h(size: Size): this;
+    max_w(size: Size): this;
+    /** Grow to share the remaining space equally. */
+    flex_1(): this;
+    /** Never grow or shrink. */
+    flex_none(): this;
+    /** Position against the parent, with left, right, top and bottom. */
+    absolute(): this;
+    left(size: Size): this;
+    right(size: Size): this;
+    top(size: Size): this;
+    bottom(size: Size): this;
+    items_start(): this;
+    items_center(): this;
+    items_end(): this;
+    items_baseline(): this;
+    justify_start(): this;
+    justify_center(): this;
+    justify_end(): this;
+    justify_between(): this;
+    px(pixels: number): this;
+    py(pixels: number): this;
+    pt(pixels: number): this;
+    pr(pixels: number): this;
+    pb(pixels: number): this;
+    pl(pixels: number): this;
+    mt(pixels: number): this;
+    ml(pixels: number): this;
+    /** Setting bg or hover_bg on a clickable element replaces the button colors. */
+    bg(color: Color): this;
+    hover_bg(color: Color): this;
+    /** Fill with diagonal lines. */
+    hatch(color: Color): this;
+    border(pixels: number): this;
+    border_t(pixels: number): this;
+    border_r(pixels: number): this;
+    border_b(pixels: number): this;
+    border_l(pixels: number): this;
+    border_color(color: Color): this;
+    rounded(pixels: number): this;
+    /** Also colors an icon. Text inside inherits it. */
+    text_color(color: Color): this;
+    text_size(pixels: number): this;
+    line_height(pixels: number): this;
+    font_weight(weight: number): this;
+    /** Use the buffer font. */
+    font_mono(): this;
+    /** Shorten text to one line with an ellipsis. Put it directly on the text's parent. */
+    truncate(): this;
+    whitespace_nowrap(): this;
+    overflow_hidden(): this;
+    opacity(value: number): this;
+    /** Append one frame at a time. The interval is per frame. */
+    textFrames(frames: readonly string[], intervalMs: number): this;
+    /** Icons only. One revolution every 1–60 whole seconds, default 1. */
+    spin(seconds?: number): this;
+    /** Travel from start to end and back over one cycle. */
+    loop(property: MotionProperty, from: number, to: number, cycleMs: number): this;
+    /** Play once when mounted or when the range or duration changes. */
+    transition(property: MotionProperty, from: number, to: number, durationMs: number): this;
+    /** Needs an id. */
+    tooltip(text: string): this;
     id(key: string): this;
     gap(pixels: number): this;
     p(pixels: number): this;
     cursor_pointer(): this;
     child(value: Element | string | number): this;
     on_click(handler: (event: ClickEvent, cx: ViewContext) => void | Promise<void>): this;
-    onDrag(handler: (event: DragEvent, cx: ViewContext) => boolean | void): this;
+    onDrag(handler: (event: DragEvent, cx: ViewContext) => boolean | void,
+      end?: (event: DragEndEvent, cx: ViewContext) => void): this;
+  }
+
+  /**
+   * A drawing that stretches to fill its element. Coordinates are in the units
+   * passed to canvas(); stroke widths, dashes and radii are in pixels.
+   */
+  export interface Canvas extends Element {
+    rect(x: number, y: number, w: number, h: number, color: Color, options?: { radius?: number; hatch?: boolean }): this;
+    /** Points are [x, y, x, y, …]. */
+    line(points: number[], color: Color, options?: { width?: number; dash?: [on: number, off: number] }): this;
+    area(points: number[], color: Color): this;
+    dot(x: number, y: number, radius: number, color: Color): this;
   }
 
   /** Live reload creates a fresh instance with the original props. */
@@ -53,10 +188,18 @@ declare module "gpui-kit" {
     abstract render(cx: ViewContext): Element | string | number;
     /** Enables title-bar dragging on overlays. Return false to reject a move. */
     onDrag?(event: DragEvent, cx: ViewContext): boolean | void;
+    onDragEnd?(event: DragEndEvent, cx: ViewContext): void;
+    /** Unmodified keys pressed while the view has focus, except Tab, Enter and Space. */
+    onKey?(event: KeyEvent, cx: ViewContext): void | Promise<void>;
   }
 
   export function div(): Element;
+  /** A row with vertically centered children. */
+  export function h_flex(): Element;
   export function v_flex(): Element;
+  export function canvas(width: number, height: number): Canvas;
+  /** One of the editor's icons, by snake_case name, such as "rotate_cw". */
+  export function icon(name: string): Element;
 }
 
 declare module "gpui-base" {
@@ -68,6 +211,8 @@ declare module "jeg" {
 
   /** A fresh copy of this view's original props, or null if none were supplied. */
   export function props(): Json;
+  /** Consume the oldest command queued for this visible copy. */
+  export function nextCommand(): { command: string; args: Json } | null;
 
   export interface LocalStorage {
     readonly length: number;
@@ -84,28 +229,89 @@ declare module "jeg" {
   export function setShared(key: string, value: Json): void;
   export function removeShared(key: string): void;
 
+  export type OverlayOptions =
+    | { kind?: "overlay" }
+    | { kind: "popup"; anchor: [number, number] }
+    | { kind: "dialog"; frameless?: boolean }
+    | { kind: "window"; key?: undefined; reopen?: false }
+    | { kind: "window"; key: string; reopen?: boolean };
+
   export interface ViewArgs {
     mod?: string;
     props?: Json;
   }
 
-  export interface TabArgs extends ViewArgs {
-    paneId?: string;
+  /** IDs come from panes(). `paneId` is the older spelling of `pane`; null means omitted. */
+  export interface PaneTarget {
+    pane?: string | null;
+    paneId?: string | null;
   }
 
-  export interface SplitArgs extends TabArgs {
-    direction?: "up" | "down" | "left" | "right";
+  export interface TabArgs extends ViewArgs, PaneTarget {}
+
+  export type Direction = "up" | "down" | "left" | "right";
+
+  /**
+   * With `mod` or `props`, another copy of this mod (workspace.open_view).
+   * Otherwise a terminal (terminal.open): `argv` is a program and its exact
+   * arguments, and without it the usual shell starts.
+   */
+  export type SplitArgs = PaneTarget & { direction?: Direction } & (
+    | { mod?: string; props?: Json; argv?: undefined }
+    | { argv?: string[]; mod?: undefined; props?: undefined }
+  );
+
+  export interface PaneInfo {
+    pane: string;
+    /** The ID of the terminal it shows, for `pane.focus`. */
+    terminal: string | null;
+    /** The ID of the mod it shows. */
+    mod: string | null;
+    title: string | null;
+    /** Set by `pane.rename`. */
+    name: string | null;
+    folder: string | null;
+    branch: string | null;
+    /** Null until an agent provider reports one. */
+    agent: { app: string; status: string } | null;
+    /** False for every pane while a block of the layout has the keyboard. */
+    focused: boolean;
+    zoomed: boolean;
+    movable: boolean;
+    /**
+     * Rows of a terminal's history, or null for other items and for full-screen
+     * programs. Reads are current, but only a change between the end, the
+     * history and a full-screen program redraws a view.
+     */
+    scroll: { total: number; offset: number; len: number; from_bottom: number } | null;
+    /** `#rrggbb` behind a header that set `program_background`, else null. */
+    program_background: string | null;
   }
+
+  /** Saved choices or defaults, by option ID: a switch is boolean, a choice is a string. */
+  export interface LayoutOptions { [option: string]: boolean | string }
+
+  /** Named colors as `#rrggbb[aa]`. Every theme, light or dark, has the same names. */
+  export type ThemeColors = Record<
+    | "background" | "canvas" | "chrome" | "surface" | "popover" | "raised"
+    | "hover" | "selected" | "selection" | "border" | "input"
+    | "foreground" | "muted" | "dim" | "accent" | "accent_foreground"
+    | "solid" | "solid_foreground"
+    | "working" | "blocked" | "done" | "idle" | "unknown"
+    | `ansi${0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15}`,
+    string
+  >;
 
   export interface HostSnapshots {
     diagnostics: { errors: number; warnings: number };
     project: { remote: boolean; roots: { name: string }[] } | null;
     workspace: { projectId: string; paneCount: number } | null;
     focus: { paneId: string | null; active: boolean } | null;
+    panes: PaneInfo[];
     window: { id: string; visible: boolean; maximized: boolean; fullscreen: boolean } | null;
     settings: { uiFontSize: number; bufferFontSize: number };
-    theme: { name: string; appearance: "light" | "dark" };
-    layouts: { paneIds: string[]; activeLayout: string | null; authored: Json } | null;
+    theme: { name: string; appearance: "light" | "dark"; colors: ThemeColors };
+    layouts: { paneIds: string[]; activeLayout: string | null; authored: Json; options: LayoutOptions } | null;
     keys: { bindingCount: number; revision: number };
     features: { [provider: string]: Json };
   }
@@ -118,7 +324,7 @@ declare module "jeg" {
     readonly id: string;
     readonly title: string;
     readonly args: Json;
-    readonly result: "accepted" | "schemas" | "snapshot" | "layout_catalog";
+    readonly result: "accepted" | "overlay" | "schemas" | "snapshot" | "layout_catalog";
   }
 
   export interface HostCommandArgs {
@@ -141,21 +347,33 @@ declare module "jeg" {
     "window.maximize": undefined;
     "window.close": undefined;
     "window.restart": undefined;
+    /** Close the calling tab or split. Other surfaces report "unsupported". */
+    "view.close": undefined;
     "window.set_title": { title: string };
     "window.set_visible": { visible: boolean };
-    "pane.focus": { paneId?: string } | undefined;
+    "pane.focus": PaneTarget | { terminal: string } | undefined;
+    "pane.go": { direction: Direction };
+    "pane.close": PaneTarget | undefined;
+    /** Reports "unsupported" for the only pane. */
+    "pane.zoom": PaneTarget | undefined;
+    "pane.swap": PaneTarget & ({ direction: Direction } | { target: string });
+    /** An empty name clears it. Up to 80 characters. */
+    "pane.rename": PaneTarget & { name: string };
+    /** Moves the nearest border along that axis. The default is 40. */
+    "pane.resize": PaneTarget & { direction: Direction; px?: number };
     "diagnostics.open": undefined;
     "notification.show": { message: string };
     "pane.split": SplitArgs | undefined;
     "tab.open": TabArgs | undefined;
     "modal.open": ViewArgs | undefined;
-    "overlay.open": ViewArgs | undefined;
+    "overlay.open": (ViewArgs & { options?: OverlayOptions }) | undefined;
+    "overlay.close": { id: string };
   }
 
   export interface CommandFailure {
     readonly code: "unknown_command" | "permission_denied" | "invalid_arguments"
       | "invalid_target" | "snapshot_unavailable" | "stale_context" | "unsupported"
-      | "open_failed" | "queue_unavailable" | "batch_cancelled";
+      | "open_failed" | "field_locked" | "queue_unavailable" | "batch_cancelled";
     readonly message: string;
   }
 
@@ -178,6 +396,7 @@ declare module "jeg" {
     (): CommandSchema[];
     readonly run: typeof run;
     /** Queue from a click or job; the result arrives after the callback returns. */
+    call(command: "overlay.open", ...args: CommandArguments<"overlay.open">): Promise<CommandResult<{ accepted: true; id: string }>>;
     call(command: "layout.list"): Promise<CommandResult<{
       active: string | null;
       layouts: { id: string; title: string; preview: string }[];
@@ -189,10 +408,58 @@ declare module "jeg" {
       command: C, ...args: CommandArguments<C>
     ): Promise<CommandResult<{ accepted: true }>>;
   };
+  /**
+   * The editor's panes in layout order, with the panes.read grant. Reads and
+   * subscribes during render. A layout can draw a mod as each pane's header;
+   * that copy's props() have `pane` and `terminal` to look itself up with.
+   */
+  export function panes(): PaneInfo[];
   /** The active authored layout, without overrides, with the layouts.read grant. */
   export function layout(): Json;
+  /**
+   * The active layout's option choices, with the layouts.read grant. Reads and
+   * subscribes during render. Empty if there is no active layout or no option.
+   * A choice is reported even while a missing mod forces another position.
+   */
+  export function layoutOptions(): LayoutOptions;
   export const diagnostics: { summary(): { errors: number; warnings: number } };
 }
 
 /** Also available as a named import from "jeg". */
 declare const localStorage: import("jeg").LocalStorage;
+
+declare module "gpui-kit" {
+  /** Half-open UTF-8 byte offsets in the original source. */
+  export interface SourceRange { readonly start: number; readonly end: number }
+  export interface ControlSettings {
+    wrap?: boolean;
+    autoIndent?: boolean;
+    lineNumbers?: boolean;
+    folded?: boolean;
+    /** Markdown only. Sorted, non-overlapping source ranges. */
+    highlights?: readonly SourceRange[];
+    onChange?(value: string, cx: ViewContext): void;
+    onSelectionChange?(range: SourceRange | null, cx: ViewContext): void;
+  }
+  export interface ControlOptions extends ControlSettings {
+    language?: string;
+    /** Markdown only. Defaults to false. */
+    parseHtml?: boolean;
+  }
+  export interface Control {
+    readonly value: string;
+    readonly selection: SourceRange | null;
+    render(settings?: ControlSettings): Element;
+    focus(cx: ViewContext): void;
+    blur(cx: ViewContext): void;
+    release(cx: ViewContext): void;
+  }
+  export function input(text?: string, options?: ControlOptions): Control;
+  export function textarea(text?: string, options?: ControlOptions): Control;
+  export function markdown(source: string, options?: ControlOptions): Control;
+  export function code(source: string, options?: ControlOptions): Control;
+  export function editor(source: string, options?: ControlOptions): Control;
+  export function button(id: string, label: string | Element, handler: (event: ClickEvent, cx: ViewContext) => void): Element;
+  export function toggle(id: string, checked: boolean, handler: (checked: boolean, cx: ViewContext) => void): Element;
+  export function checkbox(id: string, checked: boolean, handler: (checked: boolean, cx: ViewContext) => void): Element;
+}

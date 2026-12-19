@@ -4,14 +4,20 @@ pub(super) mod snapshots;
 pub(super) use schema::Request;
 
 use super::{
-    Definition, ModView, Mods, OpenContribution, Permission, Surface, open_view, show_error,
+    Definition, ModView, Mods, OpenContribution, Permission, Surface, open_view, panes, show_error,
 };
-use gpui::{Action, App, Entity, EntityId, Focusable as _, SharedString, Window};
-use schema::Command;
+use gpui::{
+    Action, App, Context, Entity, EntityId, Focusable as _, SharedString, TaskExt as _, Window,
+};
+use schema::{Command, PaneCommand};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
-use workspace::{MultiWorkspace, Pane, Toast, Workspace, notifications::NotificationId};
+use workspace::{
+    MultiWorkspace, Pane, Toast, Workspace,
+    jeg_panes::{self, Refusal},
+    notifications::NotificationId,
+};
 
 #[derive(Clone, Copy)]
 pub(super) enum Caller<'a> {
@@ -35,15 +41,15 @@ pub(super) struct CommandError {
 }
 
 impl CommandError {
-    const fn new(code: &'static str, message: &'static str) -> Self {
+    pub(super) const fn new(code: &'static str, message: &'static str) -> Self {
         Self { code, message }
     }
 
-    fn denied() -> Self {
+    pub(super) fn denied() -> Self {
         Self::new("permission_denied", "Command is not granted to this caller")
     }
 
-    fn arguments() -> Self {
+    pub(super) fn arguments() -> Self {
         Self::new(
             "invalid_arguments",
             "Arguments do not match the command schema",
@@ -64,7 +70,7 @@ impl CommandError {
         )
     }
 
-    fn target() -> Self {
+    pub(super) fn target() -> Self {
         Self::new("invalid_target", "The requested target is unavailable")
     }
 
@@ -72,6 +78,15 @@ impl CommandError {
         match result {
             Ok(value) => json!({ "ok": true, "value": value }),
             Err(error) => json!({ "ok": false, "error": error }),
+        }
+    }
+}
+
+impl From<Refusal> for CommandError {
+    fn from(refusal: Refusal) -> Self {
+        match refusal {
+            Refusal::Missing => Self::target(),
+            Refusal::Alone => Self::new("unsupported", "This is the only pane"),
         }
     }
 }
@@ -153,6 +168,11 @@ pub(super) fn describe(caller: Caller<'_>) -> Value {
     schema::list(caller)
 }
 
+#[cfg(test)]
+pub(super) fn check(caller: Caller<'_>, request: &Request) -> Result<(), CommandError> {
+    schema::parse(caller, request).map(drop)
+}
+
 pub(super) fn id(entity: EntityId) -> String {
     entity.to_string()
 }
@@ -176,6 +196,71 @@ fn resolve_pane(
         None => default.or_else(|| snapshots::focused_center(workspace, window, cx).cloned()),
     }
     .ok_or_else(CommandError::target)
+}
+
+/// The pane that a mod's command means when it doesn't name one. None is the
+/// focused pane.
+fn default_pane(
+    workspace: &Workspace,
+    origin: Option<(EntityId, Surface)>,
+    cx: &App,
+) -> Result<Option<Entity<Pane>>, CommandError> {
+    let Some((view, surface)) = origin else {
+        return Ok(None);
+    };
+    match surface {
+        Surface::Layout => Err(CommandError::target()),
+        Surface::Tab | Surface::Split => workspace
+            .center_panes()
+            .into_iter()
+            .find(|pane| pane.read(cx).items().any(|item| item.item_id() == view))
+            .cloned()
+            .map(Some)
+            .ok_or_else(CommandError::stale),
+        Surface::Header => jeg_panes::header_pane(workspace, view)
+            .map(Some)
+            .ok_or_else(CommandError::stale),
+        // Never the pane that a focused block's terminal came from.
+        Surface::Dock | Surface::Modal | Surface::Overlay
+            if jeg_panes::block_is_focused(workspace) =>
+        {
+            Err(CommandError::target())
+        }
+        // Preserve the documented dock-to-editor placement.
+        Surface::Dock | Surface::Modal | Surface::Overlay => Ok(workspace.last_center_pane()),
+    }
+}
+
+fn run_on_pane(
+    workspace: &mut Workspace,
+    pane: Entity<Pane>,
+    command: PaneCommand,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Result<(), Refusal> {
+    match command {
+        PaneCommand::Focus => window.focus(&pane.focus_handle(cx), cx),
+        PaneCommand::Close => jeg_panes::close(workspace, &pane, window, cx)?,
+        PaneCommand::Zoom => jeg_panes::zoom(workspace, &pane, window, cx)?,
+        PaneCommand::Swap(direction) => {
+            jeg_panes::swap_toward(workspace, &pane, direction, window, cx)?
+        }
+        PaneCommand::SwapWith(target) => {
+            let target = workspace
+                .center_panes()
+                .into_iter()
+                .find(|pane| id(pane.entity_id()) == target)
+                .cloned()
+                .ok_or(Refusal::Missing)?;
+            jeg_panes::swap(workspace, &pane, &target, window, cx)?
+        }
+        PaneCommand::Rename(name) => jeg_panes::rename(workspace, &pane, &name, window, cx)?,
+        PaneCommand::Resize(direction, amount) => {
+            jeg_panes::resize(workspace, &pane, direction, gpui::px(amount), window, cx)?
+        }
+        PaneCommand::Split(..) => unreachable!("terminals are opened outside the workspace"),
+    }
+    Ok(())
 }
 
 pub(super) fn execute(
@@ -222,7 +307,14 @@ fn run(
         Command::Layout(command, args) => {
             return workspace::jeg_layout::execute(command, args, cx).map_err(|error| {
                 log::warn!("Layout command failed: {error:#}");
-                CommandError::target()
+                if error.is::<workspace::jeg_layout::options::Locked>() {
+                    CommandError::new(
+                        "field_locked",
+                        "A selected layout option sets this field; change it in Settings > Look",
+                    )
+                } else {
+                    CommandError::target()
+                }
             });
         }
         Command::Snapshot(topic) => {
@@ -282,17 +374,46 @@ fn run(
                 root.close_window(&workspace::CloseWindow, window, cx)
             });
         }
+        Command::CloseView => {
+            let Some((item, Surface::Tab | Surface::Split)) = origin else {
+                return Err(CommandError::new(
+                    "unsupported",
+                    "Only a tab or split can close itself",
+                ));
+            };
+            let pane = workspace
+                .panes()
+                .iter()
+                .find(|pane| pane.read(cx).items().any(|open| open.item_id() == item))
+                .cloned()
+                .ok_or_else(CommandError::stale)?;
+            pane.update(cx, |pane, cx| {
+                pane.close_item_by_id(item, workspace::SaveIntent::Close, window, cx)
+                    .detach_and_log_err(cx);
+            });
+        }
         Command::Restart => {
             // Let this window update finish before native reload visits the windows.
             cx.defer(workspace::reload);
         }
         Command::SetTitle(title) => window.set_window_title(&title),
-        Command::FocusPane(target) => {
-            if target.is_none() && matches!(origin, Some((_, Surface::Layout))) {
-                return Err(CommandError::target());
+        Command::FocusTerminal(terminal) => panes::focus_terminal(owner, &terminal, window, cx)?,
+        Command::Go(direction) => owner.update(cx, |workspace, cx| {
+            jeg_panes::go(workspace, direction, window, cx)
+        })?,
+        Command::Pane(target, command) => {
+            let default = match target {
+                Some(_) => None,
+                None => default_pane(workspace, origin, cx)?,
+            };
+            let pane = resolve_pane(workspace, window, cx, target.as_deref(), default)?;
+            if let PaneCommand::Split(direction, argv) = command {
+                panes::split_terminal(owner, pane, direction, argv, window, cx)?;
+            } else {
+                owner.update(cx, |workspace, cx| {
+                    run_on_pane(workspace, pane, command, window, cx)
+                })?;
             }
-            let pane = resolve_pane(workspace, window, cx, target.as_deref(), None)?;
-            window.focus(&pane.focus_handle(cx), cx);
         }
         Command::Notify(message) => {
             let Caller::Mod(definition) = caller else {
@@ -309,7 +430,19 @@ fn run(
                 )
             });
         }
+        Command::CloseOverlay(id) => {
+            let Caller::Mod(definition) = caller else {
+                return Err(CommandError::denied());
+            };
+            let layer = super::overlays::layer(workspace, cx).ok_or_else(CommandError::target)?;
+            if !layer.update(cx, |layer, cx| layer.close(&definition.id, &id, window, cx)) {
+                return Err(CommandError::target());
+            }
+        }
         Command::OpenView(surface, args, direction) => {
+            if !args.options.valid() {
+                return Err(CommandError::arguments());
+            }
             let mod_id = match caller {
                 Caller::Mod(definition) => {
                     if args.mod_id.is_some_and(|id| id != definition.id) {
@@ -322,31 +455,9 @@ fn run(
             let pane = if matches!(surface, Surface::Split | Surface::Tab) {
                 // A composition copy targets its own center pane, even if focus
                 // changed while queued. A detached copy never targets another pane.
-                let default = if args.pane_id.is_some() {
-                    None
-                } else if matches!(origin, Some((_, Surface::Layout))) {
-                    return Err(CommandError::target());
-                } else if let Some((item, Surface::Tab | Surface::Split)) = origin {
-                    Some(
-                        workspace
-                            .center_panes()
-                            .into_iter()
-                            .find(|pane| {
-                                pane.read(cx)
-                                    .items()
-                                    .any(|candidate| candidate.item_id() == item)
-                            })
-                            .cloned()
-                            .ok_or_else(CommandError::stale)?,
-                    )
-                } else if matches!(
-                    origin,
-                    Some((_, Surface::Dock | Surface::Modal | Surface::Overlay))
-                ) {
-                    // Preserve the documented dock-to-editor placement.
-                    workspace.last_center_pane()
-                } else {
-                    None
+                let default = match args.pane_id {
+                    Some(_) => None,
+                    None => default_pane(workspace, origin, cx)?,
                 };
                 Some(resolve_pane(
                     workspace,
@@ -359,7 +470,7 @@ fn run(
                 None
             };
             let generation = cx.global::<Mods>().0.read(cx).generation;
-            owner
+            let id = owner
                 .update(cx, |workspace, cx| {
                     open_view(
                         OpenContribution {
@@ -370,6 +481,7 @@ fn run(
                         args.props,
                         direction,
                         pane,
+                        args.options,
                         workspace,
                         window,
                         cx,
@@ -378,6 +490,9 @@ fn run(
                 .map_err(|_| {
                     CommandError::new("open_failed", "The requested mod view could not be opened")
                 })?;
+            if surface == Surface::Overlay {
+                return Ok(json!({"accepted":true,"id":id.to_string()}));
+            }
         }
     }
     Ok(json!({ "accepted": true }))
@@ -432,4 +547,20 @@ pub(in crate::zed) fn cli(
     })();
     let ok = result.is_ok();
     (CommandError::response(result).to_string(), ok)
+}
+
+pub(super) fn literal(command: &str, text: &str) -> Result<Value, CommandError> {
+    schema::literal(command, text)
+}
+
+pub(super) fn binding(request: Request, caller: Caller<'_>) -> anyhow::Result<Box<dyn Action>> {
+    // Use menu action identities where the host commands have native equivalents.
+    Ok(match schema::parse(caller, &request)? {
+        Command::Palette => Box::new(zed_actions::command_palette::Toggle),
+        Command::Settings => Box::new(zed_actions::OpenSettings),
+        _ => Box::new(RunCommand {
+            command: request.command,
+            args: request.args,
+        }),
+    })
 }

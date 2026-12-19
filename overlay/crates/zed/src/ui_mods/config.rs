@@ -71,6 +71,9 @@ pub(super) fn read(config: &Path, relative: &Path) -> Result<Option<Value>> {
 
 pub(super) fn apply(path: &Path, value: Result<Option<Value>>, cx: &mut App) -> bool {
     let result = value.and_then(|value| {
+        if path == Path::new(KEYS_FILE) {
+            super::keymap::apply(value.as_ref(), cx)?;
+        }
         if let Some(consumer) = cx.try_global::<Consumer>() {
             (consumer.apply)(path, value.as_ref(), cx)?;
         }

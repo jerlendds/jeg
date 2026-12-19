@@ -1,7 +1,15 @@
+use super::{
+    appearance::{
+        Border, Corners, Fill, FocusLook, Frame, Padding, Shadow, ThemeChoice, Titlebar, within,
+    },
+    options::Declarations,
+};
+use crate::jeg_panes::PaneLook;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use theme::ThemeColorField;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -13,9 +21,8 @@ pub struct Layout {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<String>,
     pub root: Node,
-    // Task 06 owns interpretation. Preserve declarations across clone/set.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub options: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Declarations::is_empty")]
+    pub options: Declarations,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloned_from: Option<Origin>,
 }
@@ -38,6 +45,8 @@ pub enum Kind {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Node {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floating: Option<super::overlays::Float>,
     pub id: String,
     #[serde(rename = "type")]
     pub kind: Kind,
@@ -61,6 +70,52 @@ pub struct Node {
     pub header: Option<Header>,
     #[serde(default)]
     pub content: Option<Content>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub padding: Option<Padding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<Fill>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border: Option<Border>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<FocusLook>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<Shadow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corners: Option<Corners>,
+    /// Whether panes inside can be dragged. The nearest explicit value wins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub movable: Option<bool>,
+    /// Drag this node to move the window; double-click it to maximize.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub window_drag: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<ThemeChoice>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub colors: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_fallbacks: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_weight: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_weight_bold: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_font: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_font_fallbacks: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub titlebar: Option<Titlebar>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traffic_lights: Option<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub window_blur: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<Node>,
 }
@@ -90,13 +145,27 @@ pub struct ModSlot {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum Content {
-    Editor { tab: Active },
-    Panel { panel: String },
-    Dock { dock: Position },
+    Editor {
+        tab: Active,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pane: Option<PaneLook>,
+    },
+    Panel {
+        panel: String,
+    },
+    Dock {
+        dock: Position,
+    },
     Mod(ModSlot),
-    Terminal { terminal: String },
-    Agent { agent: String },
-    Slot { slot: String },
+    Terminal {
+        terminal: String,
+    },
+    Agent {
+        agent: String,
+    },
+    Slot {
+        slot: String,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -180,11 +249,20 @@ impl Layout {
         let mut ids = BTreeSet::new();
         let mut editors = 0;
         self.root.validate(0, &mut ids, &mut editors)?;
+        if self.root.kind == Kind::Stack {
+            ensure!(
+                self.root
+                    .children
+                    .iter()
+                    .all(|child| child.floating.is_none()),
+                "floating blocks need a row or column"
+            );
+        }
         ensure!(
             editors == 1,
             "a layout needs exactly one active editor block"
         );
-        Ok(())
+        self.validate_options()
     }
 
     pub(super) fn describe(&self) -> String {
@@ -217,13 +295,18 @@ impl Node {
             self.title.as_ref().is_none_or(|title| title.len() <= 80),
             "node title is too long"
         );
-        ensure!(
-            (0. ..=16384.).contains(&self.min.unwrap_or(0.))
-                && (self.min.unwrap_or(0.)..=16384.).contains(&self.max.unwrap_or(16384.)),
-            "invalid limits for {}",
-            self.id
-        );
-        self.size.validate()?;
+        self.validate_fields()?;
+        self.validate_window(depth == 0)?;
+        if let Some(float) = self.floating {
+            ensure!(
+                depth == 1
+                    && self.kind == Kind::Block
+                    && !matches!(self.content, Some(Content::Editor { .. }))
+                    && !self.window_drag,
+                "only non-editor blocks directly under the root axis can float"
+            );
+            float.validate()?;
+        }
         ensure!(
             self.kind == Kind::Stack || (self.header.is_none() && self.active.is_none()),
             "only stacks accept header and active"
@@ -274,6 +357,52 @@ impl Node {
         Ok(())
     }
 
+    /// Check the fields that a layout option can replace.
+    pub(super) fn validate_fields(&self) -> Result<()> {
+        ensure!(
+            (0. ..=16384.).contains(&self.min.unwrap_or(0.))
+                && (self.min.unwrap_or(0.)..=16384.).contains(&self.max.unwrap_or(16384.)),
+            "invalid limits for {}",
+            self.id
+        );
+        self.size.validate()?;
+        ensure!(
+            self.gap.is_none() || matches!(self.kind, Kind::Row | Kind::Column),
+            "only rows and columns accept gap"
+        );
+        within("gap", self.gap, 256.)?;
+        self.frame().validate()?;
+        self.validate_look()?;
+        if let Some(Content::Editor {
+            pane: Some(pane), ..
+        }) = &self.content
+        {
+            pane.validate()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn frame(&self) -> Frame<'_> {
+        Frame {
+            padding: self.padding,
+            background: self.background.as_ref(),
+            border: self.border.as_ref(),
+            focus: self.focus.as_ref().map(|focus| &focus.border),
+            radius: self.radius,
+            shadow: self.shadow,
+            native: self.content.as_ref().and_then(|content| match content {
+                Content::Editor { .. } => Some(ThemeColorField::EditorBackground),
+                Content::Terminal { .. } | Content::Agent { .. } => {
+                    Some(ThemeColorField::TerminalBackground)
+                }
+                Content::Panel { .. } | Content::Dock { .. } => {
+                    Some(ThemeColorField::PanelBackground)
+                }
+                Content::Mod(_) | Content::Slot { .. } => None,
+            }),
+        }
+    }
+
     pub(super) fn label(&self) -> &str {
         self.title.as_deref().unwrap_or(&self.id)
     }
@@ -285,6 +414,17 @@ impl Node {
         }
     }
 
+    /// The nodes from here down to the editor block.
+    pub(super) fn editor_path<'a>(&'a self, path: &mut Vec<&'a Self>) -> bool {
+        path.push(self);
+        let is_found = matches!(self.content, Some(Content::Editor { .. }))
+            || self.children.iter().any(|child| child.editor_path(path));
+        if !is_found {
+            path.pop();
+        }
+        is_found
+    }
+
     pub(super) fn find(&self, id: &str) -> Option<&Self> {
         if self.id == id {
             Some(self)
@@ -293,13 +433,25 @@ impl Node {
         }
     }
 
+    pub(super) fn find_mut(&mut self, id: &str) -> Option<&mut Self> {
+        if self.id == id {
+            Some(self)
+        } else {
+            self.children
+                .iter_mut()
+                .find_map(|child| child.find_mut(id))
+        }
+    }
+
     pub(super) fn clamp(&self, px: f32) -> f32 {
-        px.clamp(self.min.unwrap_or(0.), self.max.unwrap_or(16384.))
+        // Separate options can set crossing limits. As in layout, min wins.
+        px.min(self.max.unwrap_or(16384.))
+            .max(self.min.unwrap_or(0.))
     }
 }
 
 impl ModSlot {
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         ensure!(valid_id(&self.name), "invalid mod name");
         ensure!(
             serde_json::to_vec(&self.props)?.len() <= 16 * 1024,

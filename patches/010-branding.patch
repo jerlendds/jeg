@@ -45,6 +45,28 @@ index 91c9fc901ad44e8d21353fff3d5bad60c811c626..b594148e9a818bf9cf7f686847666279
          }
      }
  
+diff --git a/crates/workspace/src/workspace.rs b/crates/workspace/src/workspace.rs
+index 6159572d075fe4d0def183461f153d68d55a7540..5376af3578023c67f2ea5840c91ca625c0084021 100644
+--- a/crates/workspace/src/workspace.rs
++++ b/crates/workspace/src/workspace.rs
+@@ -14461,7 +14461,7 @@ mod tests {
+             });
+         });
+         cx.executor().run_until_parked();
+-        assert_eq!(cx.window_title().as_deref(), Some("Zed — root1, root2"));
++        assert_eq!(cx.window_title().as_deref(), Some("Jeg — root1, root2"));
+ 
+         let item = cx.new(|cx| {
+             TestItem::new(cx).with_project_items(&[TestProjectItem::new_in_worktree(
+@@ -14478,7 +14478,7 @@ mod tests {
+         let expected_file_path = path!("/root1/src/one.txt");
+         assert_eq!(
+             cx.window_title().as_deref(),
+-            Some(format!("Zed — root1, root2 — one — {expected_file_path}").as_str())
++            Some(format!("Jeg — root1, root2 — one — {expected_file_path}").as_str())
+         );
+     }
+ 
 diff --git a/crates/zed/src/main.rs b/crates/zed/src/main.rs
 index e9ae5831e5b3413dbb68422833e7f52d7e43bb4e..334efbab18be2822d13ff5a9a41a610b7ec18337 100644
 --- a/crates/zed/src/main.rs

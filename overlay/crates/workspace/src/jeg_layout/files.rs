@@ -1,4 +1,4 @@
-use super::{Layout, schema::valid_id, state::Saved};
+use super::{Layout, options::Choices, schema::valid_id, state::Saved};
 use anyhow::{Context as _, Result, ensure};
 use std::{
     fs,
@@ -20,6 +20,10 @@ impl Files {
         Self { root }
     }
 
+    pub fn home(&self) -> Option<&Path> {
+        self.root.parent()
+    }
+
     fn dir(&self) -> Result<()> {
         real_dir(&self.root)?;
         real_dir(&self.root.join(".state"))
@@ -32,12 +36,6 @@ impl Files {
 
     fn state(&self) -> PathBuf {
         self.root.join(".state/clicks.json")
-    }
-
-    fn options(&self, name: &str) -> PathBuf {
-        self.root
-            .join(".state")
-            .join(format!("{name}.options.json"))
     }
 
     pub fn load_state(&self) -> Result<Saved> {
@@ -69,7 +67,7 @@ impl Files {
         )
     }
 
-    pub fn free_name(&self, stem: &str, saved: &Saved) -> Result<String> {
+    pub fn free_name(&self, stem: &str, saved: &Saved, choices: &Choices) -> Result<String> {
         ensure!(valid_id(stem), "invalid layout name");
         let stem = &stem[..stem.len().min(59)];
         for index in 1..=999 {
@@ -78,18 +76,19 @@ impl Files {
             } else {
                 format!("{stem}-{index}")
             };
-            if self.available(&name, saved)? {
+            if self.available(&name, saved, choices)? {
                 return Ok(name);
             }
         }
         anyhow::bail!("no free layout name")
     }
 
-    pub fn available(&self, name: &str, saved: &Saved) -> Result<bool> {
+    pub fn available(&self, name: &str, saved: &Saved, choices: &Choices) -> Result<bool> {
         let path = self.layout(name)?;
         Ok(!self.exists(&path)?
-            && !self.exists(&self.options(name))?
-            && !saved.clicks.contains_key(name))
+            && !choices.contains(name)
+            && !saved.clicks.contains_key(name)
+            && !saved.windows.contains_key(name))
     }
 
     fn exists(&self, path: &Path) -> Result<bool> {
@@ -100,21 +99,7 @@ impl Files {
         }
     }
 
-    pub fn clone_layout(&self, from: &str, to: &str, layout: &Layout) -> Result<()> {
-        self.dir()?;
-        let options = read(&self.options(from))?;
-        self.write_layout(to, layout, false)?;
-        if let Some(options) = options {
-            if let Err(error) = atomic(&self.options(to), &options, false) {
-                // This file was just created with persist_noclobber.
-                let _ = fs::remove_file(self.layout(to)?);
-                return Err(error);
-            }
-        }
-        Ok(())
-    }
-
-    pub fn stock(&self, saved: &mut Saved) -> Result<()> {
+    pub fn stock(&self, saved: &mut Saved, choices: &mut Choices) -> Result<()> {
         self.dir()?;
         let source = STOCK_SOURCE.as_bytes();
         let stock = self.layout(STOCK)?;
@@ -126,11 +111,12 @@ impl Files {
                 .as_ref()
                 .is_some_and(|previous| equivalent(&user_file, previous))
         {
-            let name = self.free_name("stock-edited", saved)?;
+            let name = self.free_name("stock-edited", saved, choices)?;
             let rescue = self.layout(&name)?;
             atomic(&rescue, &user_file, false)?;
-            if let Some(options) = read(&self.options(STOCK))? {
-                atomic(&self.options(&name), &options, false)?;
+            choices.rescue_stock(name.clone());
+            if let Some(windows) = saved.windows.remove(STOCK) {
+                saved.windows.insert(name.clone(), windows);
             }
             if let Some(clicks) = saved.clicks.remove(STOCK) {
                 saved.clicks.insert(name.clone(), clicks);

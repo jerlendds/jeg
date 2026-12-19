@@ -1,15 +1,19 @@
 //! Opt-in composition of existing workspace views. This module never moves
 //! editor items between panes or creates terminal sessions.
+pub mod appearance;
+#[path = "../jeg_overlays/mod.rs"]
+pub mod overlays;
 mod files;
+pub mod options;
 mod render;
 mod schema;
 mod state;
 
 pub(crate) use render::prepare;
 pub use schema::{Content, Header, Layout, ModSlot, Node, Size};
-use state::observe as observe_layout;
+pub use state::observe;
 
-use crate::{Toast, Workspace, notifications::NotificationId};
+use crate::{Toast, Workspace, jeg_panes::BlockFocus, notifications::NotificationId};
 use anyhow::Result;
 use gpui::{
     Action, AnyView, App, BorrowAppContext as _, Context, EntityId, Global, SharedString, Window,
@@ -28,6 +32,8 @@ use std::{
 pub struct Resource {
     pub view: AnyView,
     pub exclusive: Option<EntityId>,
+    /// Set if the view can hold the keyboard outside any pane.
+    pub focus: Option<BlockFocus>,
 }
 
 pub struct Providers {
@@ -101,21 +107,50 @@ action!(Reset { name: Option<String> });
 
 pub fn init(root: Option<PathBuf>, cx: &mut App) {
     Layouts::init(root, cx);
+    appearance::init(cx);
 }
 
 pub fn apply(path: &Path, json: Option<&Value>, cx: &mut App) -> Result<()> {
     let Some(name) = path.file_stem().and_then(|name| name.to_str()) else {
         return Ok(());
     };
-    let layout = json.cloned().map(serde_json::from_value).transpose()?;
-    cx.update_global::<Layouts, _>(|layouts, _| layouts.ingest(name, layout))
+    let layout: Option<Layout> = json.cloned().map(serde_json::from_value).transpose()?;
+    let unsupported = layout
+        .as_ref()
+        .map(Layout::unsupported_options)
+        .unwrap_or_default();
+    cx.update_global::<Layouts, _>(|layouts, _| layouts.ingest(name, layout))?;
+    // The layout is live; this only reports the declarations it skipped.
+    anyhow::ensure!(
+        unsupported.is_empty(),
+        "Loaded without {}",
+        unsupported.join("; ")
+    );
+    Ok(())
 }
 
-/// Authored content, before any remembered clicks or future option overrides.
+/// Authored content, before any remembered clicks or option overrides.
 pub fn authored(cx: &App) -> Value {
     Layouts::active(cx)
-        .map(|active| serde_json::json!(active.layout.as_ref()))
+        .map(|active| serde_json::json!(active.authored.as_ref()))
         .unwrap_or(Value::Null)
+}
+
+/// Read just the active name while building the workspace dispatch context.
+pub(crate) fn active_key_context(cx: &App) -> Option<String> {
+    let layouts = cx.try_global::<Layouts>()?;
+    let name = layouts.saved.active.as_ref()?;
+    layouts.entries.contains_key(name).then(|| key_context_id(name))
+}
+
+/// Encode arbitrary layout names as a single GPUI context identifier.
+pub fn key_context_id(name: &str) -> String {
+    use std::fmt::Write as _;
+    let mut key = String::from("JegLayout_");
+    for byte in name.bytes() {
+        write!(key, "{byte:02x}").unwrap();
+    }
+    key
 }
 
 pub fn active_file(cx: &App) -> Option<PathBuf> {
@@ -155,7 +190,10 @@ pub fn commands(cx: &App) -> Vec<(SharedString, Box<dyn Action>)> {
         ),
     ]);
     if let Some(composition) = Layouts::active(cx) {
-        composition.layout.root.visit(&mut |node| {
+        composition.layout().root.visit(&mut |node| {
+            if composition.is_locked(node, options::Field::Hidden) {
+                return;
+            }
             let (label, action) = if composition.hidden(node) {
                 (
                     "Show",
@@ -183,7 +221,7 @@ pub fn commands(cx: &App) -> Vec<(SharedString, Box<dyn Action>)> {
 }
 
 pub fn register(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
-    observe_layout(cx);
+    observe(cx, |_, cx| cx.notify());
     workspace.register_action(|workspace, _: &Cycle, _, cx| {
         edit(workspace, cx, |layouts| layouts.switch(None));
     });
@@ -252,7 +290,7 @@ fn edit(
     cx: &mut Context<Workspace>,
     edit: impl FnOnce(&mut Layouts) -> Result<()>,
 ) {
-    if let Err(error) = cx.update_global::<Layouts, _>(|layouts, _| edit(layouts)) {
+    if let Err(error) = Layouts::change(cx, edit) {
         workspace.show_toast(
             Toast::new(
                 NotificationId::unique::<Layouts>(),
@@ -266,6 +304,18 @@ fn edit(
 
 pub fn contains_view(workspace: &Workspace, view: EntityId) -> bool {
     workspace.jeg_layout_claims.contains(&view) && workspace.zoomed_item().is_none()
+}
+
+/// Read the active layout's nodes from its root down to the editor block, with
+/// options applied. Zoom doesn't hide them.
+pub(crate) fn with_editor_path<R>(cx: &App, read: impl FnOnce(&[&Node]) -> R) -> Option<R> {
+    let composition = Layouts::active(cx)?;
+    let mut path = Vec::new();
+    composition
+        .layout()
+        .root
+        .editor_path(&mut path)
+        .then(|| read(&path))
 }
 
 #[cfg(test)]
@@ -288,7 +338,7 @@ pub fn execute(command: &str, args: Value, cx: &mut App) -> Result<Value> {
         args
     };
     // The same typed actions back both the keymap and allowlisted host APIs.
-    cx.update_global::<Layouts, _>(|layouts, _| -> Result<()> {
+    Layouts::change(cx, |layouts| -> Result<()> {
         match command {
             "layout.switch" => {
                 layouts.switch(serde_json::from_value::<Switch>(args)?.name.as_deref())

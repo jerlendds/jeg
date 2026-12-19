@@ -1,5 +1,6 @@
 use super::*;
 use anyhow::Result;
+use gpui::UpdateGlobal as _;
 use serde_json::json;
 use std::fs;
 
@@ -57,12 +58,14 @@ fn clicks_keep_unrelated_fields_but_yield_to_authored_changes(cx: &mut gpui::Tes
 
         let active = Layouts::active(cx).unwrap();
         assert_eq!(
-            active.size(active.layout.root.find("present").unwrap()).px,
+            active
+                .size(active.layout().root.find("present").unwrap())
+                .px,
             Some(500.)
         );
-        assert!(!active.hidden(active.layout.root.find("missing").unwrap()));
+        assert!(!active.hidden(active.layout().root.find("missing").unwrap()));
         assert_eq!(
-            active.selected(active.layout.root.find("stack").unwrap()),
+            active.selected(active.layout().root.find("stack").unwrap()),
             Some("missing")
         );
 
@@ -70,11 +73,13 @@ fn clicks_keep_unrelated_fields_but_yield_to_authored_changes(cx: &mut gpui::Tes
         apply(path, Some(&source), cx).unwrap();
         let active = Layouts::active(cx).unwrap();
         assert_eq!(
-            active.size(active.layout.root.find("present").unwrap()).px,
+            active
+                .size(active.layout().root.find("present").unwrap())
+                .px,
             Some(325.)
         );
         assert_eq!(
-            active.selected(active.layout.root.find("stack").unwrap()),
+            active.selected(active.layout().root.find("stack").unwrap()),
             Some("missing")
         );
 
@@ -82,7 +87,9 @@ fn clicks_keep_unrelated_fields_but_yield_to_authored_changes(cx: &mut gpui::Tes
         apply(path, Some(&source), cx).unwrap();
         let active = Layouts::active(cx).unwrap();
         assert_eq!(
-            active.size(active.layout.root.find("present").unwrap()).px,
+            active
+                .size(active.layout().root.find("present").unwrap())
+                .px,
             Some(250.)
         );
         execute("layout.switch", json!({"name":"native"}), cx).unwrap();
@@ -92,24 +99,29 @@ fn clicks_keep_unrelated_fields_but_yield_to_authored_changes(cx: &mut gpui::Tes
 
 #[gpui::test]
 fn stock_rescue_clone_and_reset_preserve_files_and_restart_state(cx: &mut gpui::TestAppContext) {
+    crate::tests::init_test(cx);
+    let choices = r#"{ "layout_options": { "stock": { "compact": true } } }"#;
+    let compact = |name: &str, cx: &App| {
+        let layouts = cx.global::<Layouts>();
+        layouts.preferences(name).get("compact").cloned()
+    };
     let root = tempfile::tempdir().unwrap();
     let layouts = root.path().join("layouts");
     let path = Path::new("layouts/stock.json");
     let read_stock =
         || serde_json::from_slice::<Value>(&fs::read(layouts.join("stock.json")).unwrap()).unwrap();
-    let options = layouts.join(".state/stock.options.json");
     cx.update(|cx| {
+        <dyn ::fs::Fs>::set_global(::fs::FakeFs::new(cx.background_executor().clone()), cx);
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.set_user_settings(choices, cx).result().unwrap()
+        });
         init(Some(layouts.clone()), cx);
         apply(path, Some(&read_stock()), cx).unwrap();
         execute("layout.switch", json!({"name":"stock"}), cx).unwrap();
         execute("layout.resize", json!({"id":"right","px":410}), cx).unwrap();
-        fs::write(&options, r#"{"compact":true}"#).unwrap();
         execute("layout.clone", json!({"name":"stock","as":"personal"}), cx).unwrap();
         assert_eq!(Layouts::active(cx).unwrap().name, "personal");
-        assert_eq!(
-            fs::read_to_string(layouts.join(".state/personal.options.json")).unwrap(),
-            r#"{"compact":true}"#
-        );
+        assert_eq!(compact("personal", cx), Some(json!(true)));
         execute("layout.switch", json!({"name":"stock"}), cx).unwrap();
         let mut edited = read_stock();
         edited["title"] = json!("My local edits");
@@ -127,8 +139,9 @@ fn stock_rescue_clone_and_reset_preserve_files_and_restart_state(cx: &mut gpui::
         apply(Path::new("layouts/stock-edited.json"), Some(&rescued), cx).unwrap();
         let active = Layouts::active(cx).unwrap();
         assert_eq!(active.name, "stock-edited");
+        assert_eq!(compact("stock-edited", cx), Some(json!(true)));
         assert_eq!(
-            active.size(active.layout.root.find("right").unwrap()).px,
+            active.size(active.layout().root.find("right").unwrap()).px,
             Some(410.)
         );
         assert!(layouts.join("personal.json").exists());
@@ -140,5 +153,81 @@ fn stock_rescue_clone_and_reset_preserve_files_and_restart_state(cx: &mut gpui::
                 .to_string_lossy()
                 .starts_with("stock.json.old-")
         }));
+    });
+}
+
+#[gpui::test]
+async fn a_short_dock_panel_still_fills_and_paints_its_block(cx: &mut gpui::TestAppContext) {
+    use crate::dock::{DockPosition, test::TestPanel};
+    use gpui::{AppContext as _, px};
+
+    crate::tests::init_test(cx);
+    let project = project::Project::test(::fs::FakeFs::new(cx.executor()), [], cx).await;
+    cx.update(|cx| {
+        init(None, cx);
+        let layout = json!({ "title": "Fixture", "root": {
+            "id": "root", "type": "row", "children": [
+                { "id": "editor", "type": "block", "content": { "tab": "active" } },
+                { "id": "right", "type": "block", "content": { "dock": "right" },
+                  "size": { "px": 317 } }
+            ]
+        } });
+        apply(Path::new("layouts/fixture.json"), Some(&layout), cx).unwrap();
+        execute("layout.switch", json!({ "name": "fixture" }), cx).unwrap();
+    });
+    let (workspace, cx) = cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        let panel = cx.new(|cx| TestPanel::new(DockPosition::Right, 100, cx));
+        workspace.add_panel(panel, window, cx);
+        workspace.toggle_dock(DockPosition::Right, window, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        use theme::ActiveTheme as _;
+        let background: gpui::Background = cx.theme().colors().panel_background.into();
+        let scale = window.scale_factor();
+        let (width, window_height) = (317. * scale, window.viewport_size().height);
+        let painted = window.painted_quads().into_iter().any(|quad| {
+            quad.background == background
+                && (quad.bounds.size.width.as_f32() - width).abs() < 1.
+                && quad.bounds.size.height.as_f32() > f32::from(window_height - px(120.)) * scale
+        });
+        assert!(painted, "the panel's background doesn't reach the bottom");
+    });
+}
+
+#[gpui::test]
+fn floating_blocks_and_saved_windows_follow_the_layout(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        init(None, cx);
+        let mut source: Value = serde_json::from_str(EXAMPLE).unwrap();
+        let float = json!({"width":320,"height":180,"edge":"bottom","peek":12});
+        source["root"]["children"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id":"drawer","type":"block","content":{"terminal":"active"},"floating":float
+            }));
+        for path in ["layouts/first.json", "layouts/second.json"] {
+            apply(Path::new(path), Some(&source), cx).unwrap();
+        }
+        source["root"]["children"][0]["floating"] = float;
+        assert!(apply(Path::new("layouts/invalid.json"), Some(&source), cx).is_err());
+
+        execute("layout.switch", json!({"name":"first"}), cx).unwrap();
+        let window = overlays::Placement {
+            owner: "fixture".into(),
+            key: "tools".into(),
+            position: Some([100., 200.]),
+            reopen: true,
+        };
+        overlays::remember("first", window.clone(), cx).unwrap();
+        execute("layout.switch", json!({"name":"second"}), cx).unwrap();
+        assert!(overlays::placements(cx).is_empty());
+        assert!(overlays::remember("first", window.clone(), cx).is_err());
+        execute("layout.switch", json!({"name":"first"}), cx).unwrap();
+        assert_eq!(overlays::placements(cx), &[window]);
+        execute("layout.reset", json!({"name":"first"}), cx).unwrap();
+        assert!(overlays::placements(cx).is_empty());
     });
 }

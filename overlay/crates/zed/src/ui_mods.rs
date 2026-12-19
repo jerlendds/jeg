@@ -1,13 +1,27 @@
+#[path = "ui_mods/overlays.rs"]
+mod overlays;
 #[path = "ui_mods/catalog.rs"]
 mod catalog;
 #[path = "ui_mods/commands/mod.rs"]
 mod commands;
 #[path = "ui_mods/config.rs"]
 mod config;
+#[path = "ui_mods/controls/mod.rs"]
+mod controls;
+#[path = "ui_mods/element.rs"]
+mod element;
+#[path = "ui_mods/elements/mod.rs"]
+mod elements;
 #[path = "ui_mods/errors.rs"]
 mod errors;
+#[path = "ui_mods/keymap/mod.rs"]
+pub(super) mod keymap;
 #[path = "ui_mods/layout.rs"]
 mod layout;
+#[path = "ui_mods/motion/mod.rs"]
+mod motion;
+#[path = "ui_mods/panes.rs"]
+mod panes;
 #[path = "ui_mods/recovery.rs"]
 mod recovery;
 #[path = "ui_mods/reload.rs"]
@@ -26,7 +40,7 @@ use commands::{Caller, CommandError, Request};
 use gpui::{
     Action, AnyElement, AnyWindowHandle, App, AppContext as _, Context, DismissEvent,
     DragMoveEvent, Entity, EntityId, EventEmitter, FocusHandle, Focusable, Global, IntoElement,
-    Pixels, Point, SharedString, Subscription, Task, WeakEntity,
+    KeyDownEvent, Pixels, Point, SharedString, Subscription, Task, WeakEntity,
 };
 use project::Project;
 use reload::Registry;
@@ -35,6 +49,7 @@ use serde_json::{Value, json};
 use state::{LocalKey, Store, Topic, Topics, Transaction};
 use std::cell::{Cell, OnceCell};
 use std::path::Path;
+use std::str::FromStr as _;
 use std::sync::Arc;
 use ui::{Button, ButtonStyle, IconName, Label, prelude::*, v_flex};
 use workspace::{
@@ -45,6 +60,7 @@ use workspace::{
 };
 
 const MAX_VIEWS: usize = 12;
+const MAX_HEADERS: usize = 48;
 
 gpui::actions!(
     ui_mods,
@@ -82,6 +98,7 @@ pub fn init(fs: Arc<dyn fs::Fs>, cx: &mut App) {
     let state_ready = Store::start(fs.clone(), cx);
     let registry = reload::start(fs, state_ready, cx);
     cx.set_global(Mods(registry.clone()));
+    cx.observe(&registry, layout::publish_mods).detach();
     commands::snapshots::Providers::init(cx);
 
     CommandPaletteContributions::set(cx, move |cx| {
@@ -114,11 +131,14 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     let weak_workspace = cx.entity().downgrade();
     let panel = cx.new(|cx| ModsPanel::new(weak_workspace, registry, cx));
     workspace.add_panel(panel, window, cx);
+    overlays::register(workspace, window, cx);
     workspace::jeg_layout::register(workspace, cx);
+    panes::observe(workspace, cx);
     let layouts_registry = cx.global::<Mods>().0.clone();
     cx.observe(&layouts_registry, |_, _, cx| cx.notify())
         .detach();
     commands::register(workspace);
+    keymap::register(workspace);
     workspace.register_action(|workspace, _: &Toggle, window, cx| {
         workspace.toggle_panel_focus::<ModsPanel>(window, cx);
     });
@@ -139,6 +159,7 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
                 initial_props,
                 SplitDirection::Right,
                 None,
+                Default::default(),
                 workspace,
                 window,
                 cx,
@@ -154,10 +175,11 @@ fn open_view(
     props: Value,
     direction: SplitDirection,
     pane: Option<Entity<workspace::Pane>>,
+    options: overlays::Options,
     workspace: &mut Workspace,
     window: &mut Window,
     cx: &mut Context<Workspace>,
-) -> Result<()> {
+) -> Result<EntityId> {
     let registry = cx.global::<Mods>().0.clone();
     let definition = {
         let registry = registry.read(cx);
@@ -200,9 +222,8 @@ fn open_view(
     }
 
     let view = registry.update(cx, |registry, cx| {
-        registry.views.retain(|view| view.upgrade().is_some());
         ensure!(
-            registry.views.len() < MAX_VIEWS,
+            registry.has_room(action.surface, cx),
             "Close a UI mod view before opening another"
         );
         let view = cx.new(|cx| {
@@ -221,6 +242,7 @@ fn open_view(
         Ok::<_, anyhow::Error>(view)
     })?;
 
+    let id = view.entity_id();
     let mounted = view.downgrade();
     match action.surface {
         Surface::Dock => {
@@ -260,22 +282,17 @@ fn open_view(
                 focus: cx.focus_handle(),
             });
         }
-        Surface::Overlay => {
-            let previous_focus = window.focused(cx);
-            let overlay = cx.new(|cx| FloatingMod::new(view, previous_focus, cx));
-            let focus = overlay.focus_handle(cx);
-            workspace.add_floating_view(overlay.into(), cx);
-            cx.notify();
-            window.focus(&focus, cx);
+        Surface::Overlay => overlays::mount(view, options, workspace, window, cx)?,
+        Surface::Layout | Surface::Header => {
+            bail!("Layout views must be opened by a composition")
         }
-        Surface::Layout => bail!("Layout views must be opened by a composition"),
     }
 
     window.defer(cx, move |window, cx| {
         let _ = mounted.update(cx, |view, cx| view.observe_visibility(window, cx));
     });
 
-    Ok(())
+    Ok(id)
 }
 
 fn show_error(workspace: &mut Workspace, error: anyhow::Error, cx: &mut Context<Workspace>) {
@@ -291,6 +308,8 @@ struct ModsPanel {
     registry: Entity<Registry>,
     selected: Option<Entity<ModView>>,
     layout_views: layout::Views,
+    overlays: Entity<overlays::Layer>,
+    headers: panes::Headers,
     _catalog: Subscription,
 }
 
@@ -307,6 +326,8 @@ impl ModsPanel {
             registry,
             selected: None,
             layout_views: layout::Views::default(),
+            overlays: cx.new(|_| overlays::Layer::default()),
+            headers: Default::default(),
             _catalog: catalog,
         }
     }
@@ -418,6 +439,7 @@ impl Render for ModsPanel {
                                             Value::Null,
                                             SplitDirection::Right,
                                             None,
+                                            Default::default(),
                                             workspace,
                                             window,
                                             cx,
@@ -461,9 +483,11 @@ struct ModView {
     visible: bool,
     jobs: Queue<Task<()>>,
     runtime_generation: u64,
+    elements: elements::Registry,
     active_drag: bool,
     snapshot_generation: u64,
     script: Option<Script>,
+    controls: controls::Controls,
     tree: Option<Node>,
     dirty: bool,
     error: Option<String>,
@@ -520,6 +544,7 @@ impl ModView {
         let result = Self::prepare(
             &definition,
             &props,
+            &local_key,
             Some(&project),
             Mode::Live,
             &mut transaction,
@@ -571,9 +596,11 @@ impl ModView {
             visible: false,
             jobs: Queue::new(),
             runtime_generation: 0,
+            elements: Default::default(),
             active_drag: false,
             snapshot_generation: 0,
             script: None,
+            controls: Default::default(),
             tree: None,
             dirty: false,
             error: None,
@@ -594,15 +621,15 @@ impl ModView {
     fn prepare(
         definition: &Arc<Definition>,
         props: &Value,
+        key: &LocalKey,
         project: Option<&WeakEntity<Project>>,
         mode: Mode,
         transaction: &mut Transaction,
         cx: &App,
     ) -> Result<(Script, Node, Pending)> {
-        let key = LocalKey::new(&definition.id, props)?;
         let shared = definition.allows(Permission::SharedState);
         let mut initial = snapshot(definition, project, false, cx);
-        transaction.snapshot(&key, shared, &mut initial);
+        transaction.snapshot(key, shared, &mut initial);
         let snapshot = initial.to_string();
         let source = definition.source.clone().context("No source")?;
         let script =
@@ -611,7 +638,7 @@ impl ModView {
             .render(&snapshot)
             .context("Initial mod render failed")?;
         let mut pending = script.pending()?;
-        transaction.apply(&key, shared, std::mem::take(&mut pending.writes))?;
+        transaction.apply(key, shared, std::mem::take(&mut pending.writes))?;
         Ok((script, tree, pending))
     }
 
@@ -629,6 +656,8 @@ impl ModView {
                 .detach();
         }
         self.definition = definition;
+        self.elements = Default::default();
+        self.controls = Default::default();
         self.script = Some(script);
         self.tree = Some(tree);
         self.error = None;
@@ -687,6 +716,7 @@ impl ModView {
     fn snapshot(&self, visible: bool, window: &Window, cx: &App) -> String {
         let mut snapshot = json!({
             "visible": visible,
+            "now": now_ms(),
             "host": self.host_data(Some(window), cx, |_| true),
             "commands": commands::describe(Caller::Mod(&self.definition)),
         });
@@ -784,11 +814,16 @@ impl ModView {
         let current = self.host_data(Some(window), cx, |topic| {
             topic != Topic::Diagnostics && self.topics.contains(topic)
         });
-        if current
-            .iter()
-            .any(|(name, value)| self.host_snapshots.get(name) != Some(value))
-            && self.authorized(cx)
-        {
+        let is_changed = |name: &str, value: &Value| {
+            let previous = self.host_snapshots.get(name);
+            if name != "panes" || previous == Some(value) {
+                return previous != Some(value);
+            }
+            // Scroll positions change with each row of output.
+            let settled = workspace::jeg_panes::settled;
+            previous.cloned().map(settled) != Some(settled(value.clone()))
+        };
+        if current.iter().any(|(name, value)| is_changed(name, value)) && self.authorized(cx) {
             self.dirty = true;
             cx.notify();
         }
@@ -945,27 +980,9 @@ impl ModView {
                 .active_modal::<ModModal>(cx)
                 .is_some_and(|modal| modal.read(cx).view.entity_id() == cx.entity_id()),
             Surface::Layout => workspace::jeg_layout::contains_view(workspace, cx.entity_id()),
-            Surface::Overlay => {
-                // The workspace renders only the top floating view; earlier copies
-                // still own their VM and timers.
-                cx.global::<Mods>()
-                    .0
-                    .read(cx)
-                    .views
-                    .iter()
-                    .rev()
-                    .find_map(|weak| {
-                        if *weak == cx.weak_entity() {
-                            return Some(true);
-                        }
-                        weak.upgrade().and_then(|view| {
-                            let view = view.read(cx);
-                            (view.workspace == self.workspace && view.surface == Surface::Overlay)
-                                .then_some(false)
-                        })
-                    })
-                    .unwrap_or(false)
-            }
+            Surface::Header => workspace::jeg_panes::shows_header(workspace, cx.entity_id(), cx),
+            Surface::Overlay => overlays::layer(workspace, cx)
+                .is_some_and(|layer| layer.read(cx).visible(cx.entity_id())),
         }
     }
 
@@ -975,6 +992,7 @@ impl ModView {
         self.active_drag = false;
         self.jobs.cancel();
         self.script = None;
+        self.controls = Default::default();
         self.tree = None;
         self._project_subscription = None;
         self.error = Some("Mod unloaded: its files or approval are unavailable.".into());
@@ -997,10 +1015,23 @@ impl ModView {
         self.error = Some(format!("Mod stopped: {error:#}"));
     }
 
-    fn click(
+    fn end_drag(&mut self, cancel: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.active_drag) {
+            return;
+        }
+        let p = window.mouse_position();
+        self.elements.escape = None;
+        if cancel { cx.stop_active_drag(window); }
+        let kind = if cancel { "drag_cancel" } else { "drag_end" };
+        self.element_event(None, self.snapshot_generation,
+            json!({"type":kind,"x":f32::from(p.x),"y":f32::from(p.y)}), window, cx);
+    }
+
+    fn element_event(
         &mut self,
-        index: usize,
+        index: impl Into<Option<usize>>,
         generation: u64,
+        payload: Value,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1009,11 +1040,45 @@ impl ModView {
         }
         let Some(script) = &self.script else { return };
         let snapshot = self.snapshot(self.is_visible(window, cx), window, cx);
-        match script.click(index, &snapshot) {
+        let index = index.into();
+        if index.is_some() && !self.elements.allow() {
+            return;
+        }
+        match script.event(index, &snapshot, &payload) {
             Ok(requests) => {
                 self.sync_jobs(cx);
                 self.queue_requests(requests, window, cx);
             }
+            Err(error) => self.fail(error, cx),
+        }
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.controls.focused(window, cx) {
+            return;
+        }
+        let keystroke = &event.keystroke;
+        let modifiers = keystroke.modifiers;
+        // Modified keys belong to the keymap; these three operate focused buttons.
+        if event.is_held
+            || modifiers.control
+            || modifiers.alt
+            || modifiers.platform
+            || modifiers.function
+            || matches!(keystroke.key.as_str(), "tab" | "enter" | "space")
+            || !self.authorized(cx)
+        {
+            return;
+        }
+        let Some(script) = &self.script else { return };
+        let snapshot = self.snapshot(self.is_visible(window, cx), window, cx);
+        match script.key(&keystroke.key, &snapshot) {
+            Ok(Some(requests)) => {
+                cx.stop_propagation();
+                self.sync_jobs(cx);
+                self.queue_requests(requests, window, cx);
+            }
+            Ok(None) => {}
             Err(error) => self.fail(error, cx),
         }
     }
@@ -1095,6 +1160,13 @@ impl ModView {
         match script.start_drag(callback) {
             Ok(()) => {
                 self.active_drag = true;
+                let weak = cx.weak_entity();
+                let owner = self.window;
+                self.elements.escape = Some(cx.intercept_keystrokes(move |event, window, cx| {
+                    if event.keystroke.key == "escape" && window.window_handle() == owner {
+                        weak.update(cx, |view, cx| view.end_drag(true, window, cx)).ok();
+                    }
+                }));
                 true
             }
             Err(error) => {
@@ -1111,7 +1183,7 @@ impl ModView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.active_drag || !self.authorized(cx) {
+        if !self.active_drag || !self.elements.allow() || !self.authorized(cx) {
             return false;
         }
         let Some(script) = &self.script else {
@@ -1130,7 +1202,13 @@ impl ModView {
         }
     }
 
-    fn element(node: &Node, generation: u64, cx: &Context<Self>) -> AnyElement {
+    fn element(
+        &self,
+        node: &Node,
+        next: &mut usize,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         match node {
             Node::Text(text) => SharedString::from(text.clone()).into_any_element(),
             Node::Element {
@@ -1141,35 +1219,128 @@ impl ModView {
                 pointer,
                 callback,
                 drag_callback,
+                style,
+                drawing,
+                motion,
+                glyph,
+                hint,
+                control,
+                widget,
+                checked,
+                bindings,
                 children,
             } => {
+                let generation = self.snapshot_generation;
+                let playback = motion::Playback {
+                    motion: motion.as_ref(),
+                    active: self.visible && !cx.reduce_motion(),
+                    generation: self.runtime_generation,
+                    index: *next,
+                    key,
+                };
+                *next += 1;
                 let element = gpui::div()
-                    .flex()
+                    // Truncation needs the text itself to own the line.
+                    .when(!style.truncate, |element| element.flex())
                     .when(*column, |element| element.flex_col())
                     .gap(gpui::px(spacing.clamp(0., 48.)))
                     .p(gpui::px(padding.clamp(0., 48.)))
+                    .map(|element| bindings.layout(style.apply(element)))
+                    .when(style.mono, |element| element.font_buffer(cx))
                     .when(*pointer, |element| element.cursor_pointer())
+                    .children(
+                        control
+                            .as_ref()
+                            .and_then(|spec| self.controls.element(spec, window, cx)),
+                    )
+                    .children(drawing.as_ref().map(|drawing| drawing.element()))
+                    .children(glyph.as_deref().and_then(|glyph| {
+                        let icon = Icon::new(IconName::from_str(glyph).ok()?);
+                        Some(
+                            icon.size(IconSize::Small)
+                                .when_some(playback.spin(), |icon, seconds| {
+                                    ui::CommonAnimationExt::with_rotate_animation(icon, seconds)
+                                })
+                                .map(|icon| match style.icon_color() {
+                                    Some(color) => icon.color(ui::Color::Custom(color)),
+                                    None => icon,
+                                }),
+                        )
+                    }))
                     .children(
                         children
                             .iter()
-                            .map(|node| Self::element(node, generation, cx)),
+                            .map(|node| self.element(node, next, window, cx)),
                     );
-                let Some(index) = callback.or(*drag_callback) else {
-                    return element.into_any_element();
-                };
-                element
-                    .id((SharedString::from(key.clone()), index))
+                if let (
+                    Some(kind @ (controls::Widget::Checkbox | controls::Widget::Toggle)),
+                    Some(index),
+                ) = (*widget, *callback)
+                {
+                    let state = if *checked {
+                        ui::ToggleState::Selected
+                    } else {
+                        ui::ToggleState::Unselected
+                    };
+                    let handler = cx.listener(move |view, _: &ui::ToggleState, window, cx| {
+                        view.element_event(index, generation, json!({"type":"click"}), window, cx);
+                    });
+                    let id = SharedString::from(key.clone());
+                    let choice = if kind == controls::Widget::Checkbox {
+                        ui::Checkbox::new(id, state)
+                            .on_click(handler)
+                            .into_any_element()
+                    } else {
+                        ui::Switch::new(id, state)
+                            .on_click(handler)
+                            .into_any_element()
+                    };
+                    return playback.wrap(element.child(choice));
+                }
+                if key.is_empty() {
+                    return playback.wrap(element);
+                }
+                let element = element
+                    .id(SharedString::from(key.clone()))
+                    .map(|el| bindings.attach(el, key, &self.elements, generation, cx))
+                    .when(callback.is_none(), |el| style.hover(el))
+                    .when_some(style.active_bg, |el, color| {
+                        el.active(|style| style.bg(color))
+                    })
+                    .when_some(style.focus_bg, |el, color| {
+                        el.focus(|style| style.bg(color))
+                    })
+                    .when_some(hint.clone(), |element, hint| {
+                        element.tooltip(ui::Tooltip::text(hint))
+                    })
                     .when_some(*callback, |element, index| {
                         element
                             .tab_index(0)
                             .tab_stop(true)
                             .role(gpui::accesskit::Role::Button)
                             .cursor_pointer()
-                            .rounded_md()
-                            .bg(cx.theme().colors().element_background)
-                            .hover(|style| style.bg(cx.theme().colors().element_hover))
+                            .when(widget.is_none() && style.rounded.is_none(), |element| {
+                                element.rounded_md()
+                            })
+                            .map(|element| {
+                                if widget.is_some()
+                                    || style.bg.is_some()
+                                    || style.hover_bg.is_some()
+                                {
+                                    return style.hover(element);
+                                }
+                                element
+                                    .bg(cx.theme().colors().element_background)
+                                    .hover(|style| style.bg(cx.theme().colors().element_hover))
+                            })
                             .on_click(cx.listener(move |view, _, window, cx| {
-                                view.click(index, generation, window, cx);
+                                view.element_event(
+                                    index,
+                                    generation,
+                                    json!({"type":"click"}),
+                                    window,
+                                    cx,
+                                );
                             }))
                     })
                     .when_some(*drag_callback, |element, index| {
@@ -1180,8 +1351,8 @@ impl ModView {
                                 drag.start(&view, Some(index), generation, window, cx)
                             },
                         )
-                    })
-                    .into_any_element()
+                    });
+                playback.wrap(element)
             }
         }
     }
@@ -1197,9 +1368,24 @@ impl Render for ModView {
             self.authorized(cx);
             if let Some(script) = &self.script {
                 let snapshot = self.snapshot(visible, window, cx);
-                match script.render(&snapshot) {
+                let metrics = self.elements.metrics();
+                let result = script.render_with_metrics(&snapshot, &metrics);
+                match result.and_then(|tree| {
+                    self.mount_controls(&tree, window, cx)?;
+                    Ok(tree)
+                }) {
                     Ok(tree) => {
                         self.snapshot_generation += 1;
+                        self.elements.reconcile(&tree);
+                        if self.elements.has_scroll() {
+                            let generation = self.snapshot_generation;
+                            cx.on_next_frame(window, move |view, _, cx| {
+                                if generation == view.snapshot_generation && metrics != view.elements.metrics() && view.elements.allow() {
+                                    view.dirty = true;
+                                    cx.notify();
+                                }
+                            });
+                        }
                         self.tree = Some(tree);
                         self.sync_jobs(cx);
                         self.host_snapshots =
@@ -1215,10 +1401,41 @@ impl Render for ModView {
                 }
             }
         }
+        self.elements.activation.get_or_insert_with(|| {
+            cx.observe_window_activation(window, |view, window, cx| {
+                if !window.is_window_active() {
+                    view.end_drag(true, window, cx);
+                }
+            })
+        });
+        let weak = cx.weak_entity();
         v_flex()
             .track_focus(&self.focus)
             .id("jeg-mod-view")
-            .overflow_y_scroll()
+            .child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |_, _, window, _| {
+                        window.on_mouse_event(move |e: &gpui::MouseUpEvent, phase, window, cx| {
+                            if phase == gpui::DispatchPhase::Capture
+                                && e.button == gpui::MouseButton::Left
+                            {
+                                weak.update(cx, |view, cx| view.end_drag(false, window, cx))
+                                    .ok();
+                            }
+                        });
+                    },
+                )
+                .absolute(),
+            )
+            .key_context(keymap::context("UiMod", &self.definition.id))
+            .map(|root| match self.surface {
+                // A pane's size is fixed, so a wide view scrolls sideways too.
+                Surface::Tab | Surface::Split => root.size_full().overflow_scroll(),
+                Surface::Header => root.size_full().overflow_hidden(),
+                _ => root.overflow_y_scroll(),
+            })
+            .on_key_down(cx.listener(|view, event, window, cx| view.key(event, window, cx)))
             .on_drag_move(
                 cx.listener(|view, event: &DragMoveEvent<ModDrag>, window, cx| {
                     let drag = event.drag(cx);
@@ -1238,7 +1455,7 @@ impl Render for ModView {
                 root.child(Label::new(error).color(ui::Color::Error))
             })
             .when_some(self.tree.as_ref(), |root, tree| {
-                root.child(Self::element(tree, self.snapshot_generation, cx))
+                root.child(self.element(tree, &mut 0, window, cx))
             })
     }
 }
@@ -1283,7 +1500,7 @@ impl Render for ModModal {
             .gap_2()
             .rounded_md()
             .bg(cx.theme().colors().elevated_surface_background)
-            .key_context("UiModModal")
+            .key_context(keymap::context("UiModModal", &self.view.read(cx).definition.id))
             .track_focus(&self.focus)
             .child(self.view.clone())
             .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(DismissEvent)))
@@ -1292,145 +1509,6 @@ impl Render for ModModal {
                     .tab_index(0isize)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
             )
-    }
-}
-
-struct FloatingMod {
-    view: Entity<ModView>,
-    focus: FocusHandle,
-    previous_focus: Option<FocusHandle>,
-    position: Option<Point<Pixels>>,
-    _title: Subscription,
-}
-
-impl FloatingMod {
-    fn new(
-        view: Entity<ModView>,
-        previous_focus: Option<FocusHandle>,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let title = cx.observe(&view, |_, _, cx| cx.notify());
-        Self {
-            view,
-            focus: cx.focus_handle(),
-            previous_focus,
-            position: None,
-            _title: title,
-        }
-    }
-
-    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(owner) = self.view.read(cx).workspace.upgrade() else {
-            return;
-        };
-        if self.focus.contains_focused(window, cx)
-            && let Some(previous_focus) = &self.previous_focus
-        {
-            window.focus(previous_focus, cx);
-        }
-        let id = cx.entity_id();
-        owner.update(cx, |workspace, cx| {
-            workspace.remove_floating_view(id, cx);
-            cx.notify();
-        });
-    }
-}
-
-impl Focusable for FloatingMod {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
-    }
-}
-
-impl Render for FloatingMod {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let view = self.view.read(cx);
-        let title = view.definition.manifest.name.clone();
-        let generation = view.snapshot_generation;
-        let draggable = view
-            .script
-            .as_ref()
-            .is_some_and(|script| script.titlebar_drag);
-        let card = v_flex()
-            .id("floating-ui-mod")
-            .key_context("UiModOverlay")
-            .track_focus(&self.focus)
-            .w(gpui::rems(28.))
-            .max_w(window.viewport_size().width * 0.9)
-            .max_h(window.viewport_size().height * 0.8)
-            .overflow_hidden()
-            .occlude()
-            .rounded_md()
-            .border_1()
-            .border_color(cx.theme().colors().border)
-            .bg(cx.theme().colors().elevated_surface_background)
-            .shadow_lg()
-            .p_3()
-            .gap_2()
-            .on_action(cx.listener(|overlay, _: &menu::Cancel, window, cx| {
-                overlay.close(window, cx);
-            }))
-            .when(draggable, |card| {
-                card.on_drag_move(cx.listener(
-                    |overlay, event: &DragMoveEvent<ModDrag>, window, cx| {
-                        let drag = event.drag(cx);
-                        if drag.owner != cx.entity_id() {
-                            return;
-                        }
-                        let Some(start) = drag.pointer_start.get() else {
-                            return;
-                        };
-                        let origin = *drag.pane_origin.get_or_init(|| event.bounds.origin);
-                        let delta = event.event.position - start;
-                        let accepted = overlay.view.update(cx, |view, cx| {
-                            view.drag(event.event.position, delta, window, cx)
-                        });
-                        if accepted {
-                            overlay.position = Some(origin + delta);
-                            cx.notify();
-                        }
-                    },
-                ))
-            })
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        h_flex()
-                            .id("floating-ui-mod-titlebar")
-                            .flex_1()
-                            .min_w_0()
-                            .self_stretch()
-                            .child(Label::new(title).truncate())
-                            .when(draggable, |titlebar| {
-                                let view = self.view.downgrade();
-                                titlebar.cursor_grab().on_drag(
-                                    ModDrag::new(cx.entity_id()),
-                                    move |drag, _, window, cx| {
-                                        drag.start(&view, None, generation, window, cx)
-                                    },
-                                )
-                            }),
-                    )
-                    .child(
-                        Button::new("close-floating-ui-mod", "Close")
-                            .tab_index(0isize)
-                            .on_click(cx.listener(|overlay, _, window, cx| {
-                                overlay.close(window, cx);
-                            })),
-                    ),
-            )
-            .child(self.view.clone());
-        match self.position {
-            Some(position) => gpui::anchored()
-                .position(position)
-                .snap_to_window()
-                .child(card)
-                .into_any_element(),
-            None => card.into_any_element(),
-        }
     }
 }
 
@@ -1451,6 +1529,12 @@ async fn finish_script(
     }
 }
 
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
+
 fn snapshot(
     definition: &Arc<Definition>,
     project: Option<&WeakEntity<Project>>,
@@ -1461,6 +1545,7 @@ fn snapshot(
     let project = project.and_then(WeakEntity::upgrade);
     json!({
         "visible": visible,
+        "now": now_ms(),
         "host": commands::snapshots::collect(caller, project.as_ref().map(|p| p.read(cx)), None, cx, |_| true),
         "commands": commands::describe(caller),
     })

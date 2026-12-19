@@ -1,11 +1,19 @@
-use super::{ModView, Mods, ModsPanel, catalog::Surface, config, state::LocalKey};
-use gpui::{App, AppContext as _, Entity, Window};
-use std::collections::BTreeMap;
+use super::{
+    ModView, Mods, ModsPanel,
+    catalog::{Definition, Surface},
+    config, panes,
+    reload::Registry,
+    state::LocalKey,
+};
+use gpui::{App, AppContext as _, Entity, FocusHandle, Focusable as _, Window};
+use serde_json::Value;
+use std::{collections::BTreeMap, sync::Arc};
 use terminal_view::{TerminalView, terminal_panel::TerminalPanel};
 use workspace::{
     Workspace,
     item::Item as _,
     jeg_layout::{self, Content, Header, Layout, ModSlot, Resource},
+    jeg_panes::BlockFocus,
 };
 
 #[derive(Default)]
@@ -26,6 +34,19 @@ pub(super) fn init(production: bool, cx: &mut App) {
         active_layout: jeg_layout::active_file,
     });
     cx.set_global(jeg_layout::Providers { reconcile, resolve });
+    panes::init(cx);
+}
+
+/// Layout options fall back while a mod that a choice shows can't be mounted.
+pub(super) fn publish_mods(registry: Entity<Registry>, cx: &mut App) {
+    let mods = registry
+        .read(cx)
+        .mods
+        .values()
+        .filter(|definition| definition.source.is_some())
+        .map(|definition| definition.id.clone())
+        .collect();
+    jeg_layout::options::set_available_mods(mods, cx);
 }
 
 fn reconcile(workspace: &Workspace, active: Option<(&str, &Layout)>, cx: &mut App) {
@@ -83,8 +104,23 @@ fn resolve(
     cx: &mut App,
 ) -> Option<Resource> {
     let mut exclusive = None;
+    let block = |handle: FocusHandle| BlockFocus {
+        handle,
+        is_reachable: false,
+    };
+    let mut focus = None;
     let view = match content {
-        Content::Mod(slot) => mod_view(workspace, id, slot, window, cx)?.into(),
+        Content::Mod(slot) => {
+            let view = mod_view(workspace, id, slot, window, cx)?;
+            let state = view.read(cx);
+            if state.definition.manifest.focusable {
+                focus = Some(BlockFocus {
+                    handle: state.focus.clone(),
+                    is_reachable: true,
+                });
+            }
+            view.into()
+        }
         Content::Terminal { terminal } => {
             let named = |view: &Entity<TerminalView>| {
                 view.read(cx).tab_content_text(0, cx).as_ref() == terminal
@@ -111,7 +147,9 @@ fn resolve(
                     )
                     .find(named)
             };
-            view?.into()
+            let view = view?;
+            focus = Some(block(view.focus_handle(cx)));
+            view.into()
         }
         Content::Agent { agent } => {
             let handle = workspace.panel::<agent_ui::AgentPanel>(cx)?;
@@ -120,6 +158,7 @@ fn resolve(
                 && (agent == "focused" || view.read(cx).tab_content_text(0, cx).as_ref() == agent)
             {
                 exclusive = Some(handle.entity_id());
+                focus = Some(block(view.focus_handle(cx)));
                 view.clone().into()
             } else {
                 let view = if agent == "focused" {
@@ -131,12 +170,17 @@ fn resolve(
                         .find_map(|(id, view)| (id.to_key_string() == *agent).then_some(view))
                 }?;
                 exclusive = Some(handle.entity_id());
+                focus = Some(block(view.focus_handle(cx)));
                 view.clone().into()
             }
         }
         _ => return None,
     };
-    Some(Resource { view, exclusive })
+    Some(Resource {
+        view,
+        exclusive,
+        focus,
+    })
 }
 
 fn mod_view(
@@ -155,17 +199,45 @@ fn mod_view(
     if let Some((_, view)) = panel.read(cx).layout_views.slots.get(id) {
         return Some(view.clone());
     }
+    let props = slot.props.clone();
+    let key = LocalKey::new(&definition.id, &props).ok()?;
+    let view = mount(
+        workspace,
+        definition,
+        props,
+        key,
+        Surface::Layout,
+        window,
+        cx,
+    )?;
+    panel.update(cx, |panel, _| {
+        panel
+            .layout_views
+            .slots
+            .insert(id.to_owned(), (slot.clone(), view.clone()));
+    });
+    Some(view)
+}
+
+/// Start a copy of an approved mod for the host to draw.
+pub(super) fn mount(
+    workspace: &Workspace,
+    definition: Arc<Definition>,
+    props: Value,
+    key: LocalKey,
+    surface: Surface,
+    window: &Window,
+    cx: &mut App,
+) -> Option<Entity<ModView>> {
     if !definition.still_authorized(paths::config_dir()) {
         return None;
     }
-    let props = slot.props.clone();
-    let key = LocalKey::new(&definition.id, &props).ok()?;
-    let owner = panel.read(cx).workspace.clone();
+    let registry = cx.global::<Mods>().0.clone();
+    let owner = workspace.weak_handle();
     let project = workspace.project().downgrade();
     let window_handle = window.window_handle();
     let view = registry.update(cx, |registry, cx| {
-        registry.views.retain(|view| view.upgrade().is_some());
-        if registry.views.len() >= super::MAX_VIEWS {
+        if !registry.has_room(surface, cx) {
             return None;
         }
         let view = cx.new(|cx| {
@@ -175,7 +247,7 @@ fn mod_view(
                 key,
                 owner,
                 project,
-                Surface::Layout,
+                surface,
                 window_handle,
                 cx,
             )
@@ -186,12 +258,6 @@ fn mod_view(
     let mounted = view.downgrade();
     window.defer(cx, move |window, cx| {
         let _ = mounted.update(cx, |view, cx| view.observe_visibility(window, cx));
-    });
-    panel.update(cx, |panel, _| {
-        panel
-            .layout_views
-            .slots
-            .insert(id.to_owned(), (slot.clone(), view.clone()));
     });
     Some(view)
 }

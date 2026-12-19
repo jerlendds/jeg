@@ -1,31 +1,42 @@
 use super::{
     Layout, Node, Size,
+    appearance::ThemePick,
     files::{Files, STOCK, STOCK_SOURCE},
+    options::{self, Choices, Field, Mods, Preferences, Resolved, Write, ensure_choice},
     schema::{Kind, Origin, valid_id},
 };
 use anyhow::{Context as _, Result, ensure};
 use gpui::{App, BorrowAppContext as _, Context, Global, Task};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, LazyLock},
     time::Duration,
 };
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(super) struct Saved {
     pub active: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub windows: BTreeMap<String, Vec<super::overlays::Placement>>,
     pub clicks: BTreeMap<String, Clicks>,
 }
 
 pub(super) type Clicks = BTreeMap<String, Click>;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct Click {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub placement: Option<([f32; 2], super::overlays::Float)>,
     size: Option<Override<Size>>,
     hidden: Option<Override<bool>>,
     selected: Option<Override<Option<String>>>,
+    /// Set on the root only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    theme: Option<Override<ThemePick>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -36,13 +47,17 @@ struct Override<T> {
 
 impl Click {
     fn empty(&self) -> bool {
-        self.size.is_none() && self.hidden.is_none() && self.selected.is_none()
+        *self == Self::default()
     }
 }
 
 pub(super) struct Layouts {
     pub entries: BTreeMap<String, Arc<Layout>>,
     pub saved: Saved,
+    pub mods: Mods,
+    /// The layout and message of the last choice that could not be saved.
+    pub choice_error: Option<(String, String)>,
+    pub choices: Choices,
     files: Option<Files>,
     save: Option<Task<()>>,
 }
@@ -52,12 +67,28 @@ impl Global for Layouts {}
 #[derive(Clone)]
 pub(super) struct Composition {
     pub name: String,
-    pub layout: Arc<Layout>,
+    /// The layout as written. Clicks are recorded against these values.
+    pub authored: Arc<Layout>,
+    /// The layout to show, with the selected options applied.
+    resolved: Resolved,
     clicks: Clicks,
 }
 
 impl Composition {
+    pub fn layout(&self) -> &Layout {
+        &self.resolved.layout
+    }
+
+    pub fn is_locked(&self, node: &Node, field: Field) -> bool {
+        self.resolved.is_locked(&node.id, field)
+    }
+
+    // These take nodes from `layout`. A field without a lock still has its
+    // authored value there, so it can be compared with the click's record.
     pub fn size(&self, node: &Node) -> Size {
+        if self.is_locked(node, Field::Size) {
+            return node.size;
+        }
         self.clicks
             .get(&node.id)
             .and_then(|click| click.size.as_ref())
@@ -66,6 +97,9 @@ impl Composition {
     }
 
     pub fn hidden(&self, node: &Node) -> bool {
+        if self.is_locked(node, Field::Hidden) {
+            return node.hidden;
+        }
         self.clicks
             .get(&node.id)
             .and_then(|click| click.hidden.as_ref())
@@ -82,17 +116,30 @@ impl Composition {
                 selected.chosen.as_deref()
             })
     }
+
+    /// The picker's theme, or the authored one once that changes.
+    pub fn theme_pick(&self) -> ThemePick {
+        let root = &self.authored.root;
+        let authored = ThemePick::authored(root);
+        self.clicks
+            .get(&root.id)
+            .and_then(|click| click.theme.as_ref())
+            .filter(|theme| theme.authored == authored)
+            .map_or(authored, |theme| theme.chosen.clone())
+    }
 }
 
 impl Layouts {
     pub fn init(root: Option<PathBuf>, cx: &mut App) {
         let mut files = root.map(Files::new);
+        let persistent = files.is_some();
+        let mut choices = Choices::new(persistent, cx);
         let mut saved = Saved::default();
         if let Some(disk) = &files {
             match disk.load_state() {
                 Ok(state) => {
                     saved = state;
-                    if let Err(error) = disk.stock(&mut saved) {
+                    if let Err(error) = disk.stock(&mut saved, &mut choices) {
                         log::warn!("Could not provision the shipped workspace layout: {error:#}");
                     }
                 }
@@ -105,9 +152,16 @@ impl Layouts {
         cx.set_global(Self {
             entries: BTreeMap::new(),
             saved,
+            mods: None,
+            choice_error: None,
+            choices,
             files,
             save: None,
         });
+        if persistent {
+            options::observe_settings(cx);
+            options::save(cx);
+        }
         cx.on_app_quit(|cx| {
             if let Some(layouts) = cx.try_global::<Self>()
                 && let Err(error) = layouts.persist(&layouts.saved)
@@ -119,16 +173,52 @@ impl Layouts {
         .detach();
     }
 
+    /// Run a command, then save any option choices it changed.
+    pub fn change<R>(cx: &mut App, change: impl FnOnce(&mut Self) -> R) -> R {
+        let result = cx.update_global::<Self, _>(|layouts, _| change(layouts));
+        options::save(cx);
+        result
+    }
+
     pub fn active(cx: &App) -> Option<Composition> {
         let layouts = cx.try_global::<Self>()?;
         let name = layouts.saved.active.as_ref()?;
-        let layout = layouts.entries.get(name)?.clone();
+        let authored = layouts.entries.get(name)?.clone();
         let clicks = layouts.saved.clicks.get(name).cloned().unwrap_or_default();
         Some(Composition {
             name: name.clone(),
-            layout,
+            resolved: layouts.resolve(name, &authored),
+            authored,
             clicks,
         })
+    }
+
+    /// The folder that layout pictures and fonts are relative to.
+    pub fn home(&self) -> Option<&Path> {
+        self.files.as_ref()?.home()
+    }
+
+    pub fn preferences(&self, name: &str) -> &Preferences {
+        static NONE: LazyLock<Preferences> = LazyLock::new(Preferences::new);
+        self.choices.get(name).unwrap_or(&NONE)
+    }
+
+    fn resolve(&self, name: &str, authored: &Arc<Layout>) -> Resolved {
+        Resolved::new(authored, self.preferences(name), &self.mods)
+    }
+
+    pub fn choose(&mut self, name: &str, option: &str, value: Value) -> Result<()> {
+        let layout = self
+            .entries
+            .get(name)
+            .with_context(|| format!("layout {name} is unavailable"))?;
+        ensure_choice(layout, option, &value, &self.mods)?;
+        self.choices.write(Write::Choose {
+            layout: name.to_owned(),
+            option: option.to_owned(),
+            value,
+        });
+        Ok(())
     }
 
     fn persist(&self, state: &Saved) -> Result<()> {
@@ -164,6 +254,9 @@ impl Layouts {
                         let Some(node) = layout.root.find(id) else {
                             return false;
                         };
+                        click
+                            .placement
+                            .take_if(|(_, authored)| node.floating != Some(*authored));
                         click.size.take_if(|size| {
                             size.authored != node.size || size.chosen.validate().is_err()
                         });
@@ -175,6 +268,10 @@ impl Layouts {
                                 || selected.chosen.as_ref().is_some_and(|child| {
                                     !node.children.iter().any(|node| &node.id == child)
                                 })
+                        });
+                        click.theme.take_if(|theme| {
+                            id != &layout.root.id
+                                || theme.authored != ThemePick::authored(&layout.root)
                         });
                         !click.empty()
                     });
@@ -213,7 +310,9 @@ impl Layouts {
     }
 
     pub fn hidden(&mut self, id: &str, hidden: Option<bool>) -> Result<()> {
-        let (name, node) = self.node(id)?;
+        let (name, layout, node) = self.node(id)?;
+        self.resolve(&name, layout)
+            .ensure_unlocked(id, Field::Hidden)?;
         let authored = node.hidden;
         let current = self
             .saved
@@ -229,7 +328,7 @@ impl Layouts {
     }
 
     pub fn select(&mut self, stack: &str, child: &str) -> Result<()> {
-        let (name, node) = self.node(stack)?;
+        let (name, _, node) = self.node(stack)?;
         ensure!(
             node.kind == Kind::Stack && node.children.iter().any(|node| node.id == child),
             "unknown stack child"
@@ -237,6 +336,23 @@ impl Layouts {
         let authored = node.active.clone();
         self.edit(&name, stack, true, |click| {
             click.selected = change(authored, Some(child.to_owned()))
+        })
+    }
+
+    pub fn pick_theme(&mut self, chosen: ThemePick) -> Result<()> {
+        let name = self
+            .saved
+            .active
+            .clone()
+            .context("no file-defined layout is active")?;
+        let root = &self
+            .entries
+            .get(&name)
+            .context("active layout is unavailable")?
+            .root;
+        let (id, authored) = (root.id.clone(), ThemePick::authored(root));
+        self.edit(&name, &id, true, |click| {
+            click.theme = change(authored, chosen)
         })
     }
 
@@ -250,15 +366,18 @@ impl Layouts {
             .entries
             .get(&name)
             .context("active layout is unavailable")?;
+        let resolved = self.resolve(&name, layout);
         let mut updates = Vec::with_capacity(sizes.len());
         for (id, size) in sizes {
             let node = layout
                 .root
                 .find(id)
                 .with_context(|| format!("unknown layout node {id}"))?;
+            resolved.ensure_unlocked(id, Field::Size)?;
             let mut chosen = size.validate()?;
             if let Some(px) = chosen.px {
-                chosen = Size::fixed(node.clamp(px));
+                let limits = resolved.layout.root.find(id).unwrap_or(node);
+                chosen = Size::fixed(limits.clamp(px));
             }
             updates.push((*id, change(node.size, chosen)));
         }
@@ -277,18 +396,21 @@ impl Layouts {
         )
     }
 
-    fn node(&self, id: &str) -> Result<(String, &Node)> {
+    fn node(&self, id: &str) -> Result<(String, &Arc<Layout>, &Node)> {
         let name = self
             .saved
             .active
             .clone()
             .context("no file-defined layout is active")?;
-        let node = self
+        let layout = self
             .entries
             .get(&name)
-            .and_then(|layout| layout.root.find(id))
+            .context("active layout is unavailable")?;
+        let node = layout
+            .root
+            .find(id)
             .with_context(|| format!("unknown layout node {id}"))?;
-        Ok((name, node))
+        Ok((name, layout, node))
     }
 
     fn edit(
@@ -343,7 +465,7 @@ impl Layouts {
             (Some(name), _) => name.to_owned(),
             (None, Some(files)) => {
                 let from = &from[..from.len().min(54)];
-                files.free_name(&format!("{from}-copy"), &self.saved)?
+                files.free_name(&format!("{from}-copy"), &self.saved, &self.choices)?
             }
             (None, None) => format!("{from}-copy"),
         };
@@ -352,7 +474,8 @@ impl Layouts {
                 && to != STOCK
                 && to != "native"
                 && !self.entries.contains_key(&to)
-                && !self.saved.clicks.contains_key(&to),
+                && !self.saved.clicks.contains_key(&to)
+                && !self.choices.contains(&to),
             "layout name is unavailable"
         );
         layout.cloned_from = Some(Origin {
@@ -361,10 +484,10 @@ impl Layouts {
         });
         if let Some(files) = &self.files {
             ensure!(
-                files.available(&to, &self.saved)?,
+                files.available(&to, &self.saved, &self.choices)?,
                 "layout name is unavailable"
             );
-            files.clone_layout(&from, &to, &layout)?;
+            files.write_layout(&to, &layout, false)?;
         }
         self.update(
             |saved| {
@@ -375,6 +498,10 @@ impl Layouts {
             },
             true,
         )?;
+        if self.choices.contains(&from) {
+            let to = to.clone();
+            self.choices.write(Write::Copy { from, to });
+        }
         self.entries.insert(to, Arc::new(layout));
         Ok(())
     }
@@ -394,6 +521,7 @@ impl Layouts {
         self.update(
             |saved| {
                 saved.clicks.remove(&name);
+                saved.windows.remove(&name);
             },
             true,
         )?;
@@ -427,6 +555,10 @@ pub(super) fn filepath(name: &str) -> PathBuf {
     Path::new("layouts").join(format!("{name}.json"))
 }
 
-pub fn observe(cx: &mut Context<crate::Workspace>) {
-    cx.observe_global::<Layouts>(|_, cx| cx.notify()).detach();
+/// Run on any layout, click or option change.
+pub fn observe<T: 'static>(
+    cx: &mut Context<T>,
+    changed: impl FnMut(&mut T, &mut Context<T>) + 'static,
+) {
+    cx.observe_global::<Layouts>(changed).detach();
 }

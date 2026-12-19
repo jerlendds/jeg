@@ -382,3 +382,109 @@ fn host_commands_complete_after_the_turn_and_read_only_granted_topics() -> Resul
     render("2:invalid_target:1")?;
     Ok(())
 }
+
+#[test]
+fn describes_styles_drawings_and_keys() -> Result<()> {
+    let script = script(
+        r##"
+        import { View, canvas, icon, v_flex } from "gpui-kit";
+        import { run } from "jeg";
+        export default class extends View {
+          render(cx) {
+            return v_flex().w("50%").px(4).bg("#26272b").text_color("#ffffff80").border(1).truncate()
+              .child(canvas(10, 10).line([0, 0, 10, 10], "#ffffff", { dash: [4, 3] }).rect(0, 0, 1, 1, "#5b8def").dot(1, 1, 2, "#5b8def").area([0, 0, 1, 1, 1, 0], "#5b8def"))
+              .child(icon("rotate_cw")).child(cx.now);
+          }
+          onKey({ key }) { if (key === "x") run("view.close"); }
+        }"##,
+        &Value::Null,
+        "{}",
+    )?;
+    let Node::Element { children, .. } = script.render(r#"{"now":42}"#)? else {
+        bail!("expected an element");
+    };
+    assert!(matches!(
+        &children[0],
+        Node::Element {
+            drawing: Some(_),
+            ..
+        }
+    ));
+    assert!(matches!(&children[1], Node::Element { glyph: Some(name), .. } if name == "rotate_cw"));
+    assert!(matches!(&children[2], Node::Text(text) if text == "42"));
+    assert_eq!(
+        script.key("x", "{}")?.context("unhandled")?[0].command,
+        "view.close"
+    );
+    assert!(script.key("y", "{}")?.context("unhandled")?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn rejects_invalid_styles_and_leaves_keys_without_a_handler() -> Result<()> {
+    for body in [
+        r#"div().bg("red")"#,
+        r##"div().bg("#12345g")"##,
+        r#"div().w("wide")"#,
+        r#"div().text_size(0 / 0)"#,
+        r#"div().tooltip("needs an id")"#,
+        r#"icon("not_an_icon")"#,
+        r#"canvas(0, 10)"#,
+        r##"canvas(1, 1).line([0, 0, 1], "#ffffff")"##,
+    ] {
+        let source = format!(
+            r#"import {{ canvas, div, icon }} from "gpui-kit";
+            export default class {{ render() {{ return {body}; }} }}"#
+        );
+        let script = script(&source, &Value::Null, "{}")?;
+        assert!(script.render("{}").is_err(), "{body}");
+        assert!(script.key("x", "{}")?.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn next_command_is_bounded_typed_and_per_copy() -> Result<()> {
+    let source = r#"
+        import { nextCommand } from 'jeg';
+        export default class {
+            render() { return JSON.stringify(nextCommand()); }
+        }
+    "#;
+    let first = script(source, &Value::Null, "{}")?;
+    let other = script(source, &Value::Null, "{}")?;
+    for i in 0..33 {
+        first.enqueue(&json!({"command":"jump","args":[i,false,null]}).to_string())?;
+    }
+    assert_text(&other, "null")?;
+    for i in 1..33 {
+        assert_text(&first, &json!({"command":"jump","args":[i,false,null]}).to_string())?;
+    }
+    assert_text(&first, "null")
+}
+
+#[test]
+fn describes_native_motion_without_frame_callbacks() -> Result<()> {
+    let script = script(
+        r#"
+        import { View, div, icon } from "gpui-kit";
+        export default class extends View {
+          render() {
+            return div().transition("opacity", 0, 1, 200)
+              .child(icon("rotate_cw").spin(2))
+              .child(div().textFrames(["a", "b"], 100))
+              .child(div().loop("left", -5, 5, 500));
+          }
+        }"#,
+        &Value::Null,
+        "{}",
+    )?;
+    let Node::Element { motion: Some(_), children, .. } = script.render("{}")? else {
+        bail!("missing transition");
+    };
+    assert_eq!(children.len(), 3);
+    assert!(children.iter().all(|child| matches!(child, Node::Element {
+        motion: Some(_), callback: None, ..
+    })));
+    Ok(())
+}

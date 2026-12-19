@@ -14,12 +14,15 @@ pub(super) use scheduler::{Pending, Queue};
 use serde::Deserialize;
 use serde_json::Value;
 use std::future::Future;
+use std::str::FromStr as _;
 use std::sync::{Arc, Mutex, atomic::Ordering};
 use std::time::{Duration, Instant};
+use ui::IconName;
 
 const DEADLINE: Duration = Duration::from_millis(20);
 const MAX_MICROTASKS: usize = 64;
 const MAX_OUTPUT: usize = 256 * 1024;
+const MAX_NODES: usize = 2048;
 const DRIVER: &str = "@jeg/driver";
 
 #[derive(Deserialize)]
@@ -40,6 +43,18 @@ pub enum Node {
         callback: Option<usize>,
         #[serde(rename = "dragCallback")]
         drag_callback: Option<usize>,
+        #[serde(default)]
+        style: Style,
+        motion: Option<super::motion::Motion>,
+        drawing: Option<Arc<Drawing>>,
+        glyph: Option<String>,
+        hint: Option<String>,
+        control: Option<Box<super::controls::Spec>>,
+        widget: Option<super::controls::Widget>,
+        #[serde(default)]
+        checked: bool,
+        #[serde(default)]
+        bindings: super::elements::Bindings,
         children: Vec<Node>,
     },
 }
@@ -52,6 +67,11 @@ impl Node {
             key,
             callback,
             drag_callback,
+            drawing,
+            motion,
+            control,
+            glyph,
+            bindings,
             children,
             ..
         } = self
@@ -62,6 +82,19 @@ impl Node {
                     && drag_callback.is_none_or(|idx| idx < 512),
                 "Invalid UI event handle"
             );
+            if let Some(control) = control {
+                control.validate()?;
+            }
+            if let Some(motion) = motion {
+                motion.validate(glyph.is_some())?;
+            }
+            bindings.validate(key)?;
+            if let Some(drawing) = drawing {
+                drawing.validate()?;
+            }
+            if let Some(glyph) = glyph {
+                ensure!(IconName::from_str(glyph).is_ok(), "Unknown icon {glyph:?}");
+            }
             for child in children {
                 child.validate(remaining)?;
             }
@@ -71,6 +104,7 @@ impl Node {
 }
 
 use super::commands::Request;
+use super::element::{Drawing, Style};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -158,6 +192,8 @@ pub struct Script {
     start_drag: Persistent<Function<'static>>,
     drag: Persistent<Function<'static>>,
     fire: Persistent<Function<'static>>,
+    key: Persistent<Function<'static>>,
+    enqueue: Persistent<Function<'static>>,
     pending: Persistent<Function<'static>>,
     close: Persistent<Function<'static>>,
     pub titlebar_drag: bool,
@@ -173,31 +209,44 @@ impl Script {
         vm.runtime.set_loader(resolver, ModLoader::Snapshot(source));
         let props = serde_json::to_string(props)?;
         ensure!(props.len() <= 16 * 1024, "Mod props are too large");
-        let (render, click, complete, start_drag, drag, fire, pending, close, titlebar_drag) =
-            vm.call(|cx| {
-                let driver = Module::declare(cx.clone(), DRIVER, include_str!("api/driver.js"))?;
-                sealed.store(true, Ordering::Relaxed);
-                let (driver, initialization) = driver.eval()?;
-                initialization.result::<()>().ok_or_else(|| {
-                    Error::new_from_js_message("module", "mod", "top-level await is not supported")
-                })??;
-                let initialize: Function = driver.get("init")?;
-                let titlebar_drag =
-                    initialize.call::<_, bool>((props.as_str(), snapshot, mode == Mode::Check))?;
-                let get =
-                    |name| Ok::<_, Error>(Persistent::save(&cx, driver.get::<_, Function>(name)?));
-                Ok((
-                    get("render")?,
-                    get("click")?,
-                    get("complete")?,
-                    get("startDrag")?,
-                    get("drag")?,
-                    get("fire")?,
-                    get("pending")?,
-                    get("close")?,
-                    titlebar_drag,
-                ))
-            })?;
+        let (
+            render,
+            click,
+            complete,
+            start_drag,
+            drag,
+            fire,
+            key,
+            enqueue,
+            pending,
+            close,
+            titlebar_drag,
+        ) = vm.call(|cx| {
+            let driver = Module::declare(cx.clone(), DRIVER, include_str!("api/driver.js"))?;
+            sealed.store(true, Ordering::Relaxed);
+            let (driver, initialization) = driver.eval()?;
+            initialization.result::<()>().ok_or_else(|| {
+                Error::new_from_js_message("module", "mod", "top-level await is not supported")
+            })??;
+            let initialize: Function = driver.get("init")?;
+            let titlebar_drag =
+                initialize.call::<_, bool>((props.as_str(), snapshot, mode == Mode::Check))?;
+            let get =
+                |name| Ok::<_, Error>(Persistent::save(&cx, driver.get::<_, Function>(name)?));
+            Ok((
+                get("render")?,
+                get("click")?,
+                get("complete")?,
+                get("startDrag")?,
+                get("drag")?,
+                get("fire")?,
+                get("key")?,
+                get("enqueue")?,
+                get("pending")?,
+                get("close")?,
+                titlebar_drag,
+            ))
+        })?;
 
         let script = Self {
             render,
@@ -206,6 +255,8 @@ impl Script {
             start_drag,
             drag,
             fire,
+            key,
+            enqueue,
             pending,
             close,
             titlebar_drag,
@@ -228,15 +279,50 @@ impl Script {
         serde_json::from_str(&json).context("Invalid UI output")
     }
 
+    pub fn enqueue(&self, payload: &str) -> Result<()> {
+        self.vm
+            .call(|cx| self.enqueue.clone().restore(&cx)?.call((payload,)))
+    }
+
     pub fn render(&self, snapshot: &str) -> Result<Node> {
-        let mut remaining = 512;
-        let node: Node = self.decode(|cx| self.render.clone().restore(&cx)?.call((snapshot,)))?;
+        self.render_with_metrics(snapshot, "{}")
+    }
+
+    pub fn render_with_metrics(&self, snapshot: &str, metrics: &str) -> Result<Node> {
+        let mut remaining = MAX_NODES;
+        let node: Node =
+            self.decode(|cx| self.render.clone().restore(&cx)?.call((snapshot, metrics)))?;
         node.validate(&mut remaining)?;
         Ok(node)
     }
 
+    pub fn event(
+        &self,
+        index: Option<usize>,
+        snapshot: &str,
+        payload: impl std::borrow::Borrow<Value>,
+    ) -> Result<Vec<Request>> {
+        self.requests(|cx| {
+            self.click
+                .clone()
+                .restore(&cx)?
+                .call((index, snapshot, payload.borrow().to_string()))
+        })
+    }
+
+    #[cfg(test)]
     pub fn click(&self, index: usize, snapshot: &str) -> Result<Vec<Request>> {
         self.requests(|cx| self.click.clone().restore(&cx)?.call((index, snapshot)))
+    }
+
+    /// `None` means the mod has no key handler, so the key is still unhandled.
+    pub fn key(&self, key: &str, snapshot: &str) -> Result<Option<Vec<Request>>> {
+        let requests: Option<Vec<Request>> =
+            self.decode(|cx| self.key.clone().restore(&cx)?.call((key, snapshot)))?;
+        if let Some(requests) = &requests {
+            ensure!(requests.len() <= 4, "Too many commands in this event");
+        }
+        Ok(requests)
     }
 
     fn requests(

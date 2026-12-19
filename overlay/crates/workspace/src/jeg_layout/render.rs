@@ -1,12 +1,19 @@
 use super::{
-    Content, Header, Providers, Resource, Select, edit,
+    Content, Header, Providers, Resource, Select,
+    appearance::{Pressed, drag_region, pressed},
+    edit,
+    options::Field,
     schema::{Kind, Node, Position, Size},
     state::{Composition, Layouts},
 };
-use crate::{Workspace, dock::DockPosition};
+use crate::{
+    Workspace,
+    dock::DockPosition,
+    jeg_panes::{BlockFocus, Blocks},
+};
 use gpui::{
-    Action as _, AnyElement, App, DragMoveEvent, EntityId, MouseButton, Pixels, SharedString,
-    Window, canvas, px,
+    Action as _, AnyElement, App, DragMoveEvent, EntityId, FocusHandle, MouseButton, Pixels,
+    SharedString, Window, canvas, px,
 };
 use std::{cell::Cell, collections::HashSet, rc::Rc};
 use ui::prelude::*;
@@ -14,17 +21,28 @@ use ui::prelude::*;
 pub(crate) struct Prepared {
     composition: Composition,
     node: Option<Plan>,
+    floats: Vec<Plan>,
+    scene: super::overlays::Scene,
     pub(crate) claims: HashSet<EntityId>,
 }
 
-struct Plan {
-    node: Node,
-    body: Body,
+pub(super) struct Plan {
+    pub node: Node,
+    pub body: Body,
+    /// Set if the node looks different with focus inside, with whether it is.
+    focus: Option<(FocusHandle, bool)>,
+    /// Set if dragging the node moves the window.
+    drag: Option<Pressed>,
 }
 
-enum Body {
+pub(super) enum Body {
     Editor,
-    View(gpui::AnyView),
+    /// `panel` is set for views that rely on their dock's frame.
+    View {
+        view: gpui::AnyView,
+        panel: bool,
+        focus: Option<BlockFocus>,
+    },
     Missing,
     Axis(Vec<Plan>),
     Stack {
@@ -47,7 +65,7 @@ pub(crate) fn prepare(
             workspace,
             composition
                 .as_ref()
-                .map(|value| (value.name.as_str(), value.layout.as_ref())),
+                .map(|value| (value.name.as_str(), value.authored.as_ref())),
             cx,
         );
     }
@@ -58,14 +76,26 @@ pub(crate) fn prepare(
     let composition = composition?;
     let mut claims = Claims::default();
     let node = plan(
-        &composition.layout.root,
+        &composition.layout().root,
         &composition,
         workspace,
         &mut claims,
         window,
         cx,
     );
+    // Claim normal slots first so a float never mounts a live view twice.
+    let floats = composition
+        .layout()
+        .root
+        .children
+        .iter()
+        .filter(|_| !composition.hidden(&composition.layout().root))
+        .filter(|child| child.floating.is_some())
+        .filter_map(|child| plan(child, &composition, workspace, &mut claims, window, cx))
+        .collect();
     Some(Prepared {
+        floats,
+        scene: super::overlays::Scene::new(&composition.name, window, cx),
         composition,
         node,
         claims: claims.views,
@@ -87,10 +117,16 @@ fn plan(
         Kind::Block => match node.content.as_ref()? {
             Content::Editor { .. } => Body::Editor,
             content => {
-                let view = resolve(workspace, &node.id, content, window, cx)
-                    .and_then(|resource| claim(resource, claims));
-                match view {
-                    Some(view) => Body::View(view),
+                let resource = resolve(workspace, &node.id, content, window, cx);
+                let focus = resource
+                    .as_ref()
+                    .and_then(|resource| resource.focus.clone());
+                match resource.and_then(|resource| claim(resource, claims)) {
+                    Some(view) => Body::View {
+                        view,
+                        focus,
+                        panel: matches!(content, Content::Dock { .. } | Content::Panel { .. }),
+                    },
                     None if node.optional => return None,
                     None => Body::Missing,
                 }
@@ -100,6 +136,7 @@ fn plan(
             let children: Vec<_> = node
                 .children
                 .iter()
+                .filter(|child| child.floating.is_none())
                 .filter_map(|child| plan(child, composition, workspace, claims, window, cx))
                 .collect();
             if children.is_empty() && node.optional {
@@ -142,9 +179,18 @@ fn plan(
             }
         }
     };
+    let focus = node.focus.is_some().then(|| {
+        let key = SharedString::from(format!("layout-focus-{}", node.id));
+        let state = window.use_keyed_state(key, cx, |_, cx| cx.focus_handle());
+        let handle = state.read(cx).clone();
+        let is_inside = handle.contains_focused(window, cx);
+        (handle, is_inside)
+    });
     Some(Plan {
-        node: node.clone(),
         body,
+        focus,
+        drag: node.window_drag.then(|| pressed(&node.id, window, cx)),
+        node: node.clone(),
     })
 }
 
@@ -202,6 +248,7 @@ fn resolve(
     Some(Resource {
         view,
         exclusive: None,
+        focus: None,
     })
 }
 
@@ -226,25 +273,81 @@ impl Prepared {
     pub(crate) fn render(
         self,
         editor: impl FnOnce(&mut gpui::Context<Workspace>) -> AnyElement,
+        blocks: &Blocks,
         cx: &mut gpui::Context<Workspace>,
     ) -> AnyElement {
         let mut editor = Some(editor);
+        let floats = self
+            .floats
+            .into_iter()
+            .map(|plan| {
+                let node = plan.node.clone();
+                (
+                    node,
+                    render(plan, &self.composition, &mut editor, blocks, false, cx),
+                )
+            })
+            .collect();
         div()
             .id("jeg-layout")
+            .relative()
             .size_full()
             .overflow_hidden()
             .children(
                 self.node
-                    .map(|node| render(node, &self.composition, &mut editor, cx)),
+                    .map(|node| render(node, &self.composition, &mut editor, blocks, false, cx)),
             )
+            .children(self.scene.render(floats, cx))
             .into_any_element()
     }
 }
 
+/// `rounded` is set inside a container that already rounds its corners.
 fn render(
+    mut plan: Plan,
+    composition: &Composition,
+    editor: &mut Option<impl FnOnce(&mut gpui::Context<Workspace>) -> AnyElement>,
+    blocks: &Blocks,
+    rounded: bool,
+    cx: &mut gpui::Context<Workspace>,
+) -> AnyElement {
+    let node = plan.node.clone();
+    let cut = node
+        .corners
+        .as_ref()
+        .filter(|_| !rounded)
+        .and_then(|corners| corners.cut(&plan, cx));
+    let rounded = rounded || cut.is_some() || node.radius.is_some_and(|radius| radius > 0.);
+    let (focus, drag) = (plan.focus.take(), plan.drag.take());
+
+    let body = render_body(plan, composition, editor, blocks, rounded, cx);
+    let is_focused = focus.as_ref().is_some_and(|(_, is_inside)| *is_inside);
+    let mut element = node.frame().wrap(is_focused, body, cx);
+    if let Some(cut) = cut {
+        element = cut.wrap(element);
+    }
+    if let Some((handle, _)) = focus {
+        // The handle only reports focus inside. A press on empty space must
+        // not move the keyboard here; this runs before the handle's listener.
+        element = div()
+            .size_full()
+            .track_focus(&handle)
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
+            .child(element)
+            .into_any_element();
+    }
+    if let Some(pressed) = drag {
+        element = drag_region(pressed, element);
+    }
+    element
+}
+
+fn render_body(
     plan: Plan,
     composition: &Composition,
     editor: &mut Option<impl FnOnce(&mut gpui::Context<Workspace>) -> AnyElement>,
+    blocks: &Blocks,
+    rounded: bool,
     cx: &mut gpui::Context<Workspace>,
 ) -> AnyElement {
     let node = plan.node;
@@ -252,9 +355,22 @@ fn render(
     let id = SharedString::from(node.id.clone());
     match plan.body {
         Body::Editor => editor.take().expect("layout has one editor slot")(cx),
-        Body::View(view) => div()
+        // As in a dock, fill the block and paint behind the panel's rows.
+        Body::View {
+            view, panel: true, ..
+        } => div()
             .size_full()
             .overflow_hidden()
+            .when(node.background.is_none(), |div| {
+                div.bg(cx.theme().colors().panel_background)
+            })
+            .child(view.cached(gpui::StyleRefinement::default().v_flex().size_full()))
+            .into_any_element(),
+        Body::View { view, focus, .. } => div()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .children(focus.map(|focus| blocks.probe(view.entity_id(), focus)))
             .child(view)
             .into_any_element(),
         Body::Missing => div()
@@ -288,29 +404,42 @@ fn render(
                         .collect::<Vec<_>>(),
                 )
             };
-            let content = selected.map(|plan| render(*plan, composition, editor, cx));
+            let has_shadow = selected
+                .as_ref()
+                .is_some_and(|plan| plan.node.shadow.is_some());
+            let content =
+                selected.map(|plan| render(*plan, composition, editor, blocks, rounded, cx));
             v_flex()
                 .id(id)
                 .size_full()
-                .overflow_hidden()
+                .when(!has_shadow, |stack| stack.overflow_hidden())
                 .child(match header {
                     Some(header) => header.into_any_element(),
                     None => tabs().into_any_element(),
                 })
-                .child(div().flex_1().min_h_0().overflow_hidden().children(content))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .when(!has_shadow, |div| div.overflow_hidden())
+                        .children(content),
+                )
                 .into_any_element()
         }
         Body::Axis(children) => {
             let horizontal = node.kind == Kind::Row;
             let axis_id = node.id.clone();
+            // A clip here would cut the shadow. Framed content clips itself.
+            let has_shadow = children.iter().any(|child| child.node.shadow.is_some());
             let mut row = div()
                 .id(id)
                 .flex()
                 .size_full()
                 .min_w_0()
                 .min_h_0()
-                .overflow_hidden()
+                .when(!has_shadow, |row| row.overflow_hidden())
                 .when(!horizontal, |row| row.flex_col())
+                .when_some(node.gap, |row, gap| row.gap(px(gap)))
                 .on_drag_move(cx.listener(
                     move |workspace, event: &DragMoveEvent<ResizeDrag>, window, cx| {
                         let drag = event.drag(cx);
@@ -320,7 +449,12 @@ fn render(
                         let Some(origin) = drag.start.get() else {
                             return;
                         };
-                        if Layouts::active(cx).is_none_or(|layout| layout.name != drag.layout) {
+                        // An option can take over a size during a drag.
+                        if Layouts::active(cx).is_none_or(|layout| {
+                            layout.name != drag.layout
+                                || layout.is_locked(&drag.first, Field::Size)
+                                || layout.is_locked(&drag.second, Field::Size)
+                        }) {
                             return;
                         }
                         let pointer = window.mouse_position();
@@ -348,6 +482,8 @@ fn render(
                 if node.dividers
                     && let Some((before, before_measure)) = previous.take()
                 {
+                    let locked = composition.is_locked(&before, Field::Size)
+                        || composition.is_locked(&limits, Field::Size);
                     row = row.child(handle(
                         ResizeDrag {
                             layout: composition.name.clone(),
@@ -362,13 +498,14 @@ fn render(
                         before_measure,
                         measure.clone(),
                         cx.theme().colors().border,
+                        locked,
                     ));
                 }
                 let mut cell = div()
                     .relative()
                     .min_w_0()
                     .min_h_0()
-                    .overflow_hidden()
+                    .when(limits.shadow.is_none(), |cell| cell.overflow_hidden())
                     .child(
                         canvas(
                             move |bounds, _, _| {
@@ -383,7 +520,7 @@ fn render(
                         .absolute()
                         .size_full(),
                     )
-                    .child(render(child, composition, editor, cx));
+                    .child(render(child, composition, editor, blocks, rounded, cx));
                 if let Some(value) = size.px {
                     let length = px(limits.clamp(value));
                     cell = if horizontal {
@@ -477,6 +614,7 @@ fn handle(
     first: Rc<Cell<f32>>,
     second: Rc<Cell<f32>>,
     border: gpui::Hsla,
+    locked: bool,
 ) -> impl IntoElement {
     let horizontal = drag.horizontal;
     div()
@@ -487,19 +625,26 @@ fn handle(
         .flex_none()
         .occlude()
         .bg(border)
-        .when(horizontal, |div| div.h_full().w(px(5.)).cursor_col_resize())
-        .when(!horizontal, |div| {
-            div.w_full().h(px(5.)).cursor_row_resize()
-        })
-        .hover(|style| style.bg(gpui::rgba(0x6688bb55)))
+        .when(horizontal, |div| div.h_full().w(px(5.)))
+        .when(!horizontal, |div| div.w_full().h(px(5.)))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_drag(drag, move |drag, _, window, cx| {
-            drag.start.set(Some(DragStart {
-                pointer: window.mouse_position(),
-                first: first.get(),
-                second: second.get(),
-            }));
-            cx.new(|_| gpui::Empty)
+        .when(!locked, |div| {
+            div.map(|div| {
+                if horizontal {
+                    div.cursor_col_resize()
+                } else {
+                    div.cursor_row_resize()
+                }
+            })
+            .hover(|style| style.bg(gpui::rgba(0x6688bb55)))
+            .on_drag(drag, move |drag, _, window, cx| {
+                drag.start.set(Some(DragStart {
+                    pointer: window.mouse_position(),
+                    first: first.get(),
+                    second: second.get(),
+                }));
+                cx.new(|_| gpui::Empty)
+            })
         })
 }
 
@@ -515,7 +660,8 @@ fn a_placeholder_view_can_only_claim_one_layout_surface(cx: &mut gpui::TestAppCo
             claim(
                 Resource {
                     view: first.clone(),
-                    exclusive: Some(enclosing.entity_id())
+                    exclusive: Some(enclosing.entity_id()),
+                    focus: None
                 },
                 &mut claimed
             )
@@ -525,7 +671,8 @@ fn a_placeholder_view_can_only_claim_one_layout_surface(cx: &mut gpui::TestAppCo
             claim(
                 Resource {
                     view: first,
-                    exclusive: None
+                    exclusive: None,
+                    focus: None
                 },
                 &mut claimed
             )
@@ -535,7 +682,8 @@ fn a_placeholder_view_can_only_claim_one_layout_surface(cx: &mut gpui::TestAppCo
             claim(
                 Resource {
                     view: enclosing,
-                    exclusive: None
+                    exclusive: None,
+                    focus: None
                 },
                 &mut claimed
             )
@@ -547,20 +695,8 @@ fn a_placeholder_view_can_only_claim_one_layout_surface(cx: &mut gpui::TestAppCo
 #[cfg(test)]
 #[test]
 fn resizing_a_fixed_sibling_preserves_the_editors_weight() {
-    let node = |id: &str| Node {
-        id: id.to_owned(),
-        kind: Kind::Block,
-        title: None,
-        size: Size::default(),
-        min: Some(50.),
-        max: None,
-        hidden: false,
-        optional: false,
-        dividers: false,
-        active: None,
-        header: None,
-        content: None,
-        children: Vec::new(),
+    let node = |id: &str| -> Node {
+        serde_json::from_value(serde_json::json!({"id": id, "type": "block", "min": 50})).unwrap()
     };
     let drag = ResizeDrag {
         layout: "test".into(),
@@ -580,4 +716,27 @@ fn resizing_a_fixed_sibling_preserves_the_editors_weight() {
         drag.sizes(600., 200., 500.),
         (Size::weighted(2.), Size::fixed(50.))
     );
+}
+
+#[cfg(test)]
+impl Plan {
+    /// The plan for a tree without a workspace. Only editors resolve.
+    pub(super) fn fixture(node: Node) -> Self {
+        let mut children = node.children.iter().cloned().map(Self::fixture);
+        let body = match (node.kind, &node.content) {
+            (Kind::Block, Some(Content::Editor { .. })) => Body::Editor,
+            (Kind::Block, _) => Body::Missing,
+            (Kind::Row | Kind::Column, _) => Body::Axis(children.collect()),
+            (Kind::Stack, _) => Body::Stack {
+                selected: children.next().map(Box::new),
+                header: None,
+            },
+        };
+        Self {
+            node,
+            body,
+            focus: None,
+            drag: None,
+        }
+    }
 }

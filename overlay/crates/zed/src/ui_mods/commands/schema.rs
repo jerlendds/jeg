@@ -20,6 +20,8 @@ pub(in crate::zed::ui_mods) struct Request {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct OpenArgs {
+    #[serde(default)]
+    pub options: super::super::overlays::Options,
     #[serde(rename = "mod")]
     pub mod_id: Option<String>,
     #[serde(rename = "paneId")]
@@ -38,6 +40,7 @@ struct SplitArgs {
     #[serde(default)]
     props: Value,
     direction: Option<SplitDirection>,
+    argv: Option<Vec<String>>,
 }
 
 pub(super) enum Command {
@@ -50,13 +53,29 @@ pub(super) enum Command {
     Maximize,
     Close,
     Restart,
+    CloseView,
+    CloseOverlay(String),
     SetTitle(String),
     SetVisible(bool),
-    FocusPane(Option<String>),
+    Pane(Option<String>, PaneCommand),
+    FocusTerminal(String),
+    Go(SplitDirection),
     OpenDiagnostics,
     Notify(String),
     OpenView(Surface, OpenArgs, SplitDirection),
     Layout(&'static str, Value),
+}
+
+/// What to do with one pane.
+pub(super) enum PaneCommand {
+    Focus,
+    Close,
+    Zoom,
+    Swap(SplitDirection),
+    SwapWith(String),
+    Rename(String),
+    Resize(SplitDirection, f32),
+    Split(SplitDirection, Vec<String>),
 }
 
 #[derive(Clone, Copy)]
@@ -66,14 +85,21 @@ enum Args {
     Title,
     Visibility,
     Pane,
+    Focus,
+    Go,
+    Swap,
+    Rename,
+    Resize,
     Message,
     View(Surface),
+    OverlayId,
     Layout(&'static str),
 }
 
 impl Args {
     fn schema(self) -> Value {
         let string = json!({ "type": "string" });
+        let direction = json!({ "enum": ["up", "down", "left", "right"] });
         let mut required = Vec::new();
         let properties = match self {
             Self::None => json!({}),
@@ -86,7 +112,25 @@ impl Args {
                 required.push("visible");
                 json!({ "visible": { "type": "boolean" } })
             }
-            Self::Pane => json!({ "paneId": string }),
+            Self::Pane => json!({ "pane": string, "paneId": string }),
+            Self::Focus => json!({ "pane": string, "paneId": string, "terminal": string }),
+            Self::Go => {
+                required.push("direction");
+                json!({ "direction": direction })
+            }
+            Self::Swap => json!({
+                "pane": string, "paneId": string, "direction": direction, "target": string
+            }),
+            Self::Rename => {
+                required.push("name");
+                json!({ "pane": string, "paneId": string,
+                    "name": { "type": "string", "maxLength": 80 } })
+            }
+            Self::Resize => {
+                required.push("direction");
+                json!({ "pane": string, "paneId": string, "direction": direction,
+                    "px": { "type": "number", "exclusiveMinimum": 0, "maximum": 10_000 } })
+            }
             Self::Message => {
                 required.push("message");
                 json!({ "message": { "type": "string", "minLength": 1, "maxLength": 512 } })
@@ -112,13 +156,26 @@ impl Args {
                 "layout.clone" => json!({"name": string, "as": string}),
                 _ => json!({"name": string}),
             },
+            Self::OverlayId => {
+                required.push("id");
+                json!({"id":string})
+            }
             Self::View(surface) => {
                 let mut properties = json!({ "mod": string, "props": {} });
+                if surface == Surface::Overlay {
+                    properties["options"] = json!({"type":"object","additionalProperties":false,"properties":{
+                        "kind":{"enum":["overlay","popup","dialog","window"]},"anchor":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2},
+                        "key":{"type":"string","maxLength":96},"frameless":{"type":"boolean"},"reopen":{"type":"boolean"}
+                    }});
+                }
                 if matches!(surface, Surface::Split | Surface::Tab) {
-                    properties["paneId"] = string;
+                    properties["pane"] = string.clone();
+                    properties["paneId"] = string.clone();
                 }
                 if surface == Surface::Split {
-                    properties["direction"] = json!({ "enum": ["up", "down", "left", "right"] });
+                    properties["direction"] = direction;
+                    properties["argv"] =
+                        json!({ "type": "array", "items": string, "maxItems": 256 });
                 }
                 properties
             }
@@ -152,6 +209,7 @@ impl Args {
                 Some("string") if !value.is_string() => return Err(CommandError::arguments()),
                 Some("boolean") if !value.is_boolean() => return Err(CommandError::arguments()),
                 Some("object") if !value.is_object() => return Err(CommandError::arguments()),
+                Some("array") if !value.is_array() => return Err(CommandError::arguments()),
                 Some("number") if !value.is_number() => return Err(CommandError::arguments()),
                 _ => {}
             }
@@ -241,7 +299,13 @@ const SPECS: &[Spec] = &[
         Some(P::WindowControl),
         A::Visibility,
     ),
-    spec("pane.focus", "", Some(P::FocusControl), A::Pane),
+    spec("pane.focus", "", Some(P::FocusControl), A::Focus),
+    spec("pane.go", "", Some(P::FocusControl), A::Go),
+    spec("pane.close", "Close Pane", Some(P::ControlPanes), A::Pane),
+    spec("pane.zoom", "Zoom Pane", Some(P::ControlPanes), A::Pane),
+    spec("pane.swap", "", Some(P::ControlPanes), A::Swap),
+    spec("pane.rename", "", Some(P::ControlPanes), A::Rename),
+    spec("pane.resize", "", Some(P::ControlPanes), A::Resize),
     spec(
         "diagnostics.open",
         "Open Diagnostics",
@@ -311,22 +375,28 @@ const SPECS: &[Spec] = &[
         Some(P::WriteLayout),
         A::Layout("layout.reset"),
     ),
+    mod_only(spec("view.close", "", None, A::None)),
     mod_only(spec("notification.show", "", Some(P::Notify), A::Message)),
     spec("pane.split", "", Some(P::OpenView), A::View(Surface::Split)),
     spec("tab.open", "", Some(P::OpenView), A::View(Surface::Tab)),
     spec("modal.open", "", Some(P::OpenView), A::View(Surface::Modal)),
-    spec(
-        "overlay.open",
-        "",
-        Some(P::OpenView),
-        A::View(Surface::Overlay),
-    ),
+    mod_only(spec("overlay.close", "", Some(P::OpenView), A::OverlayId)),
+    Spec {
+        result: "overlay",
+        ..spec(
+            "overlay.open",
+            "",
+            Some(P::OpenView),
+            A::View(Surface::Overlay),
+        )
+    },
 ];
 
 impl Spec {
     fn argument_schema(&self, caller: Caller<'_>) -> Value {
         let mut schema = self.args.schema();
-        if matches!(caller, Caller::User) && matches!(self.args, Args::View(_)) {
+        let needs_mod = matches!(self.args, Args::View(surface) if surface != Surface::Split);
+        if matches!(caller, Caller::User) && needs_mod {
             schema["required"] = json!(["mod"]);
         }
         schema
@@ -335,6 +405,10 @@ impl Spec {
     fn allowed(&self, caller: Caller<'_>) -> bool {
         match caller {
             Caller::User => !self.mod_only,
+            // A split opens a terminal or a mod, which `parse` tells apart.
+            Caller::Mod(definition) if self.id == "pane.split" => {
+                definition.allows(P::OpenView) || definition.allows(P::OpenTerminal)
+            }
             Caller::Mod(definition) => self.permission.is_none_or(|grant| definition.allows(grant)),
         }
     }
@@ -362,12 +436,31 @@ pub(super) fn parse(caller: Caller<'_>, request: &Request) -> Result<Command, Co
     if !spec.allowed(caller) {
         return Err(CommandError::denied());
     }
-    Args::validate(&spec.argument_schema(caller), &request.args)?;
-    let args = if request.args.is_null() {
-        json!({})
-    } else {
-        request.args.clone()
-    };
+    let schema = spec.argument_schema(caller);
+    let mut args = request.args.clone();
+    if let Some(fields) = args.as_object_mut() {
+        // For targets, null means omitted.
+        for target in ["pane", "paneId", "target", "terminal"] {
+            if schema["properties"].get(target).is_some()
+                && fields.get(target) == Some(&Value::Null)
+            {
+                fields.remove(target);
+            }
+        }
+    }
+    Args::validate(&schema, &args)?;
+    if args.is_null() {
+        args = json!({});
+    }
+    // `pane` is the shorter spelling of `paneId`.
+    if schema["properties"].get("pane").is_some()
+        && let Some(pane) = args.as_object_mut().and_then(|args| args.remove("pane"))
+    {
+        if args.get("paneId").is_some_and(|id| *id != pane) {
+            return Err(CommandError::arguments());
+        }
+        args["paneId"] = pane;
+    }
     let string = |name| args[name].as_str().map(str::to_owned);
     let bounded = |name, limit| {
         string(name)
@@ -376,6 +469,16 @@ pub(super) fn parse(caller: Caller<'_>, request: &Request) -> Result<Command, Co
             })
             .ok_or_else(CommandError::arguments)
     };
+    let direction = || {
+        args.get("direction")
+            .map(|value| {
+                serde_json::from_value::<SplitDirection>(value.clone())
+                    .map_err(|_| CommandError::arguments())
+            })
+            .transpose()
+    };
+    let required_direction = || direction()?.ok_or_else(CommandError::arguments);
+    let pane = |command| C::Pane(string("paneId"), command);
     Ok(match spec.id {
         "commands.list" => C::List,
         "host.snapshot" => C::Snapshot(string("topic")),
@@ -388,7 +491,35 @@ pub(super) fn parse(caller: Caller<'_>, request: &Request) -> Result<Command, Co
         "window.restart" => C::Restart,
         "window.set_title" => C::SetTitle(bounded("title", 256)?),
         "window.set_visible" => C::SetVisible(args["visible"].as_bool().unwrap()),
-        "pane.focus" => C::FocusPane(string("paneId")),
+        "pane.focus" => match (string("terminal"), string("paneId")) {
+            (Some(_), Some(_)) => return Err(CommandError::arguments()),
+            (Some(terminal), None) => C::FocusTerminal(terminal),
+            (None, _) => pane(PaneCommand::Focus),
+        },
+        "pane.go" => C::Go(required_direction()?),
+        "pane.close" => pane(PaneCommand::Close),
+        "pane.zoom" => pane(PaneCommand::Zoom),
+        "pane.swap" => match (direction()?, string("target")) {
+            (Some(direction), None) => pane(PaneCommand::Swap(direction)),
+            (None, Some(target)) => pane(PaneCommand::SwapWith(target)),
+            _ => return Err(CommandError::arguments()),
+        },
+        "pane.rename" => {
+            let name = string("name").unwrap_or_default();
+            if name.chars().count() > 80 || name.chars().any(char::is_control) {
+                return Err(CommandError::arguments());
+            }
+            pane(PaneCommand::Rename(name))
+        }
+        "pane.resize" => {
+            let amount = args.get("px").map_or(Some(40.), Value::as_f64);
+            let amount = amount
+                .filter(|amount| *amount > 0. && *amount <= 10_000.)
+                .ok_or_else(CommandError::arguments)?;
+            pane(PaneCommand::Resize(required_direction()?, amount as f32))
+        }
+        "view.close" => C::CloseView,
+        "overlay.close" => C::CloseOverlay(bounded("id", 64)?),
         "diagnostics.open" => C::OpenDiagnostics,
         "notification.show" => C::Notify(bounded("message", 512)?),
         _ => match spec.args {
@@ -396,14 +527,35 @@ pub(super) fn parse(caller: Caller<'_>, request: &Request) -> Result<Command, Co
             A::View(Surface::Split) => {
                 let split: SplitArgs =
                     serde_json::from_value(args).map_err(|_| CommandError::arguments())?;
+                let direction = split.direction.unwrap_or(SplitDirection::Right);
+                // Props alone are for another copy of the calling mod.
+                let is_mod = split.mod_id.is_some() || !split.props.is_null();
+                let grant = if is_mod { P::OpenView } else { P::OpenTerminal };
+                if !caller.allows(grant) {
+                    return Err(CommandError::denied());
+                }
+                if !is_mod {
+                    let argv = split.argv.unwrap_or_default();
+                    let is_valid = argv.len() <= 256
+                        && argv.first().is_none_or(|program| !program.is_empty())
+                        && !argv.iter().any(|argument| argument.contains('\0'));
+                    if !is_valid {
+                        return Err(CommandError::arguments());
+                    }
+                    return Ok(C::Pane(split.pane_id, PaneCommand::Split(direction, argv)));
+                }
+                if split.argv.is_some() {
+                    return Err(CommandError::arguments());
+                }
                 C::OpenView(
                     Surface::Split,
                     OpenArgs {
+                        options: Default::default(),
                         mod_id: split.mod_id,
                         pane_id: split.pane_id,
                         props: split.props,
                     },
-                    split.direction.unwrap_or(SplitDirection::Right),
+                    direction,
                 )
             }
             A::View(surface) => C::OpenView(
@@ -414,4 +566,22 @@ pub(super) fn parse(caller: Caller<'_>, request: &Request) -> Result<Command, Co
             _ => unreachable!("registry entry without a dispatcher"),
         },
     })
+}
+
+pub(super) fn literal(command: &str, text: &str) -> Result<Value, CommandError> {
+    let spec = SPECS
+        .iter()
+        .find(|s| s.id == command)
+        .ok_or_else(CommandError::arguments)?;
+    let schema = spec.argument_schema(Caller::User);
+    let properties = &schema["properties"];
+    let field = schema["required"][0]
+        .as_str()
+        .or_else(|| {
+            ["name", "pane", "mod", "topic"]
+                .into_iter()
+                .find(|name| properties.get(name).is_some())
+        })
+        .ok_or_else(CommandError::arguments)?;
+    Ok(json!({(field): text}))
 }
