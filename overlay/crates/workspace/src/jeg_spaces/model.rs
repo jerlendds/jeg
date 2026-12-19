@@ -42,6 +42,8 @@ pub enum Content {
     Mod {
         owner: String,
         view: String,
+        #[serde(default)]
+        props: serde_json::Value,
     },
     Terminal {
         address: String,
@@ -77,17 +79,18 @@ impl Layout {
             Self::Split { first, .. } => first.first_id(),
         }
     }
-    fn check<'a>(&'a self, ids: &mut HashSet<&'a str>, slots: &mut HashSet<usize>) -> bool {
+    fn check<'a>(&'a self, ids: &mut HashSet<&'a str>, slots: &mut usize) -> bool {
         match self {
             Self::Pane { id, slot, content } => {
-                !id.is_empty()
-                    && ids.insert(id)
-                    && slots.insert(*slot)
-                    && match content {
-                        Content::Editor => true,
-                        Content::Mod { owner, view } => !owner.is_empty() && !view.is_empty(),
-                        Content::Terminal { address, .. } => !address.is_empty(),
-                    }
+                if id.is_empty() || !ids.insert(id) || *slot != *slots {
+                    return false;
+                }
+                *slots += 1;
+                match content {
+                    Content::Editor => true,
+                    Content::Mod { owner, view, .. } => !owner.is_empty() && !view.is_empty(),
+                    Content::Terminal { address, .. } => !address.is_empty(),
+                }
             }
             Self::Split {
                 percent,
@@ -143,7 +146,7 @@ pub struct Cursor {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
     tree: Tree,
-    windows: BTreeMap<String, Cursor>,
+    pub(super) windows: BTreeMap<String, Cursor>,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -220,7 +223,7 @@ fn reorder<T>(items: &mut Vec<T>, from: usize, to: usize) -> Result<()> {
     Ok(())
 }
 impl Tree {
-    fn validate(&self) -> Result<()> {
+    pub(super) fn validate(&self) -> Result<()> {
         let mut ids = HashSet::new();
         let mut projects = HashSet::new();
         if self.machine.is_empty() {
@@ -239,7 +242,7 @@ impl Tree {
                 if t.id.is_empty()
                     || t.cwd.is_empty()
                     || !ids.insert(&t.id)
-                    || !t.layout.check(&mut ids, &mut HashSet::new())
+                    || !t.layout.check(&mut ids, &mut 0)
                 {
                     return Err(Error::Invalid);
                 }
@@ -302,7 +305,7 @@ impl Session {
         self.reconcile();
         Ok(())
     }
-    fn reconcile(&mut self) {
+    pub(super) fn reconcile(&mut self) {
         for c in self.windows.values_mut() {
             c.recent
                 .retain(|id| self.tree.spaces.iter().any(|s| s.id == *id));
@@ -342,7 +345,8 @@ impl Session {
                     .insert(c.tab.clone(), (c.pane.clone(), c.zoom, c.settled));
                 c.recent.retain(|id| id != &s.id);
                 c.recent.insert(0, s.id.clone());
-                c.recent_tabs.retain(|id| id != &t.id && self.tree.lookup(id).is_some());
+                c.recent_tabs
+                    .retain(|id| id != &t.id && self.tree.lookup(id).is_some());
                 c.recent_tabs.insert(0, t.id.clone());
                 c.recent_tabs.truncate(32);
             } else {

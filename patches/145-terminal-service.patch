@@ -1,5 +1,5 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index beda741fee0eba1584a9ce01287a1e35fcff5d35..2d8061b5b1f47196f15a9ec9ee243ec42dc5e945 100644
+index c70a30c1c0c4d2843b9d778de271e93342911eaa..aa4cf942cfffda65f6fc74f91e2d6b98b5a8e481 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -9160,6 +9160,16 @@ version = "1.0.18"
@@ -104,7 +104,7 @@ index a46453696aceb65149bbe463427626700f0802fb..e56a667feb4d695b217f4e85bd211e1e
  sysinfo.workspace = true
  task.workspace = true
 diff --git a/crates/terminal/src/terminal.rs b/crates/terminal/src/terminal.rs
-index 22803f4b707183077ec2db42a9103ff986949848..6bc753aca50a286d9f38ec384f327d327f803432 100644
+index 1718a3e59411095e33eb6514949622c2be1bbb8a..9847856faf1a25782dd5682a136af4ab9963066f 100644
 --- a/crates/terminal/src/terminal.rs
 +++ b/crates/terminal/src/terminal.rs
 @@ -1,3 +1,4 @@
@@ -112,7 +112,7 @@ index 22803f4b707183077ec2db42a9103ff986949848..6bc753aca50a286d9f38ec384f327d32
  mod mappings;
  
  mod alacritty;
-@@ -936,6 +937,7 @@ pub enum MouseInputMode {
+@@ -939,6 +940,7 @@ pub enum MouseInputMode {
  }
  
  enum TerminalModeKind {
@@ -120,7 +120,7 @@ index 22803f4b707183077ec2db42a9103ff986949848..6bc753aca50a286d9f38ec384f327d32
      Interactive,
      InteractiveWithCompletion(Sender<Option<ExitStatus>>),
      Task {
-@@ -945,6 +947,10 @@ enum TerminalModeKind {
+@@ -948,6 +950,10 @@ enum TerminalModeKind {
  }
  
  impl TerminalMode {
@@ -131,7 +131,7 @@ index 22803f4b707183077ec2db42a9103ff986949848..6bc753aca50a286d9f38ec384f327d32
      /// Creates a terminal for an interactive shell.
      pub fn interactive() -> Self {
          Self(TerminalModeKind::Interactive)
-@@ -1052,6 +1058,7 @@ impl TerminalBuilder {
+@@ -1055,6 +1061,7 @@ impl TerminalBuilder {
              mouse_down_hyperlink: None,
              #[cfg(windows)]
              shell_program: None,
@@ -139,7 +139,7 @@ index 22803f4b707183077ec2db42a9103ff986949848..6bc753aca50a286d9f38ec384f327d32
              activation_script: Vec::new(),
              template: CopyTemplate {
                  shell: Shell::System,
-@@ -1116,7 +1123,27 @@ impl TerminalBuilder {
+@@ -1119,7 +1126,25 @@ impl TerminalBuilder {
              Err(error) => return Task::ready(Err(error)),
          };
          let fut = async move {
@@ -147,27 +147,25 @@ index 22803f4b707183077ec2db42a9103ff986949848..6bc753aca50a286d9f38ec384f327d32
 +            let mut service_address = None;
 +            #[cfg(not(target_os = "linux"))]
 +            let service_address = None;
++            #[cfg(target_os = "linux")]
 +            let mut activation_script = activation_script;
              let (task, completion_tx) = match mode.0 {
 +                TerminalModeKind::LocalShell(address) => {
-+                    let enabled = cfg!(target_os = "linux")
-+                        && !no_pty
-+                        && !is_remote_terminal
-+                        && std::env::var("JEG_TERMINAL_SERVICE").as_deref() == Ok("1");
-+                    if address.is_some() {
-+                        anyhow::ensure!(enabled, "saved terminal requires jegd");
-+                        activation_script.clear();
-+                    }
 +                    #[cfg(target_os = "linux")]
-+                    if enabled {
++                    if !no_pty && !is_remote_terminal
++                        && std::env::var_os("JEG_TERMINAL_SERVICE").as_deref()
++                            != Some(std::ffi::OsStr::new("0"))
++                    {
 +                        service_address = Some(address);
 +                    }
++                    #[cfg(not(target_os = "linux"))]
++                    let _ = address;
 +                    (None, None)
 +                }
                  TerminalModeKind::Interactive => (None, None),
                  TerminalModeKind::InteractiveWithCompletion(completion_tx) => {
                      (None, Some(completion_tx))
-@@ -1183,6 +1210,33 @@ impl TerminalBuilder {
+@@ -1186,6 +1211,44 @@ impl TerminalBuilder {
                      title_override,
                  } => Some(ShellParams::new(program, Some(args), title_override)),
              };
@@ -181,27 +179,38 @@ index 22803f4b707183077ec2db42a9103ff986949848..6bc753aca50a286d9f38ec384f327d32
 +                            .collect()
 +                    })
 +                    .unwrap_or_else(|| vec![util::shell::get_system_shell()]);
-+                let (relay, id) = jeg_service::connect(
++                let restoring = restore.is_some();
++                match jeg_service::connect(
 +                    restore,
 +                    argv,
 +                    working_directory.clone(),
 +                    env.clone().into_iter().collect(),
-+                )?;
-+                (
-+                    Some(ShellParams::new(
-+                        relay,
-+                        Some(vec!["attach".into(), id.clone()]),
-+                        None,
-+                    )),
-+                    Some(id),
-+                )
++                ) {
++                    Ok((relay, id)) => {
++                        if restoring {
++                            activation_script.clear();
++                        }
++                        (
++                            Some(ShellParams::new(
++                                relay,
++                                Some(vec!["attach".into(), id.clone()]),
++                                None,
++                            )),
++                            Some(id),
++                        )
++                    }
++                    Err(error) => {
++                        log::warn!("Using native terminal because jegd failed: {error:#}");
++                        (shell_params, None)
++                    }
++                }
 +            } else {
 +                (shell_params, None)
 +            };
              let terminal_title_override =
                  shell_params.as_ref().and_then(|e| e.title_override.clone());
  
-@@ -1342,6 +1396,7 @@ impl TerminalBuilder {
+@@ -1345,6 +1408,7 @@ impl TerminalBuilder {
                  mouse_down_hyperlink: None,
                  #[cfg(windows)]
                  shell_program,
@@ -209,7 +218,7 @@ index 22803f4b707183077ec2db42a9103ff986949848..6bc753aca50a286d9f38ec384f327d32
                  activation_script: activation_script.clone(),
                  template: CopyTemplate {
                      shell,
-@@ -1514,6 +1569,7 @@ enum TerminalType {
+@@ -1517,6 +1581,7 @@ enum TerminalType {
  }
  
  pub struct Terminal {
@@ -280,10 +289,10 @@ index 63cf29dc78b5bbf255da1e30f2b1947f78d38483..5bb2d26d4a56cd9b94958737162625f4
          })
          .await
 diff --git a/crates/terminal_view/src/terminal_view.rs b/crates/terminal_view/src/terminal_view.rs
-index 6da97864713f35a250d5a2d491e74f15255ca25d..11a5f08d0402eafb07b0eae9bf83eacb05b49b6a 100644
+index 33c5b2e0fbcabcdd12e85a09d95efa6edb9d9ba9..ee034d2c165ba18320fd54a21f6817346d61ef36 100644
 --- a/crates/terminal_view/src/terminal_view.rs
 +++ b/crates/terminal_view/src/terminal_view.rs
-@@ -285,6 +285,7 @@ impl TerminalView {
+@@ -287,6 +287,7 @@ impl TerminalView {
              cx.observe_global::<SettingsStore>(Self::settings_changed),
          ];
  
@@ -291,7 +300,7 @@ index 6da97864713f35a250d5a2d491e74f15255ca25d..11a5f08d0402eafb07b0eae9bf83eacb
          Self {
              terminal,
              workspace: workspace_handle,
-@@ -307,7 +308,7 @@ impl TerminalView {
+@@ -310,7 +311,7 @@ impl TerminalView {
              block_below_cursor: None,
              scroll_top: Pixels::ZERO,
              scroll_handle,
@@ -300,7 +309,7 @@ index 6da97864713f35a250d5a2d491e74f15255ca25d..11a5f08d0402eafb07b0eae9bf83eacb
              custom_title: None,
              ime_state: None,
              self_handle: cx.entity().downgrade(),
-@@ -2108,6 +2109,7 @@ impl SerializableItem for TerminalView {
+@@ -2129,6 +2130,7 @@ impl SerializableItem for TerminalView {
          }
  
          let workspace_id = self.workspace_id?;
@@ -308,7 +317,7 @@ index 6da97864713f35a250d5a2d491e74f15255ca25d..11a5f08d0402eafb07b0eae9bf83eacb
          let cwd = terminal.working_directory();
          let custom_title = self.custom_title.clone();
          self.needs_serialize = false;
-@@ -2118,7 +2120,7 @@ impl SerializableItem for TerminalView {
+@@ -2139,7 +2141,7 @@ impl SerializableItem for TerminalView {
                  db.save_working_directory(item_id, workspace_id, cwd)
                      .await?;
              }
@@ -317,7 +326,7 @@ index 6da97864713f35a250d5a2d491e74f15255ca25d..11a5f08d0402eafb07b0eae9bf83eacb
                  .await?;
              Ok(())
          }))
-@@ -2137,7 +2139,7 @@ impl SerializableItem for TerminalView {
+@@ -2158,7 +2160,7 @@ impl SerializableItem for TerminalView {
          cx: &mut App,
      ) -> Task<anyhow::Result<Entity<Self>>> {
          window.spawn(cx, async move |cx| {
@@ -326,7 +335,7 @@ index 6da97864713f35a250d5a2d491e74f15255ca25d..11a5f08d0402eafb07b0eae9bf83eacb
                  .update(|_window, cx| {
                      let db = TerminalDb::global(cx);
                      let from_db = db
-@@ -2159,13 +2161,21 @@ impl SerializableItem for TerminalView {
+@@ -2180,13 +2182,21 @@ impl SerializableItem for TerminalView {
                          .log_err()
                          .flatten()
                          .filter(|title| !title.trim().is_empty());

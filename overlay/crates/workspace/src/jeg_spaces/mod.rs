@@ -8,31 +8,102 @@ use db::kvp::KeyValueStore;
 use gpui::{App, Axis, Context, Entity, Focusable, Window};
 use std::collections::BTreeMap;
 
-const NAMESPACE: &str = "jeg_spaces_v1";
+mod document;
+use document::Document;
 
-impl Session {
-    pub fn load(machine: &str, cx: &App) -> Result<Self, Error> {
-        match KeyValueStore::global(cx)
-            .scoped(NAMESPACE)
-            .read(machine)
-            .map_err(|_| Error::Unavailable)?
-        {
-            Some(json) => Self::restore(machine, &json),
-            None => Ok(Self::new(machine.to_owned())),
-        }
+pub struct TerminalReference(pub fn(&Pane, &App) -> Option<Content>);
+impl gpui::Global for TerminalReference {}
+
+#[derive(Default)]
+pub(crate) struct Binding {
+    tab: Option<Tab>,
+    panes: BTreeMap<String, gpui::EntityId>,
+    watching: bool,
+    revision: u64,
+}
+
+impl Binding {
+    fn remember(&mut self, tab: &Tab, ws: &Workspace) {
+        self.tab = Some(tab.clone());
+        self.panes = ws
+            .center_panes()
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, p)| Some((tab.layout.at_slot(slot)?.to_owned(), p.entity_id())))
+            .collect();
     }
 
-    /// Await each write before scheduling another for this machine.
-    pub fn save(&self, cx: &App) -> impl Future<Output = anyhow::Result<()>> + use<> {
+    fn capture(&self, ws: &Workspace, cx: &App) -> Option<Layout> {
+        let tab = self.tab.as_ref()?;
+        ws.jeg_session_layout(|slot, p| {
+            if let Some((id, _)) = self
+                .panes
+                .iter()
+                .find(|(_, entity)| **entity == p.entity_id())
+                && let Some((_, content)) = tab.layout.find(id)
+            {
+                let content = if matches!(content, Content::Editor) {
+                    terminal(p, cx).unwrap_or(Content::Editor)
+                } else {
+                    content.clone()
+                };
+                Layout::Pane {
+                    id: id.clone(),
+                    slot,
+                    content,
+                }
+            } else {
+                Layout::pane(slot, terminal(p, cx).unwrap_or(Content::Editor))
+            }
+        })
+    }
+}
+fn terminal(p: &Entity<Pane>, cx: &App) -> Option<Content> {
+    (cx.try_global::<TerminalReference>()?.0)(p.read(cx), cx)
+}
+
+impl Session {
+    fn load(machine: &str, cx: &App) -> Result<Self, Error> {
+        if machine != "local" {
+            return Err(Error::Unavailable);
+        }
         let store = KeyValueStore::global(cx);
-        let key = self.tree().machine.clone();
-        let json = serde_json::to_string(self);
-        async move { store.scoped(NAMESPACE).write(key, json?).await }
+        let legacy = store
+            .scoped("jeg_spaces_v1")
+            .read(machine)
+            .map_err(|_| Error::Unavailable)?;
+        Document::local(cx).open(legacy.as_deref())
+    }
+
+    fn restore_cursor(&mut self, key: &str, cx: &App) -> Result<(), Error> {
+        if let Some(json) = KeyValueStore::global(cx)
+            .scoped("jeg_cursors_v2")
+            .read(key)
+            .map_err(|_| Error::Unavailable)?
+        {
+            self.windows.insert(
+                key.into(),
+                serde_json::from_str(&json).map_err(|_| Error::Invalid)?,
+            );
+            self.reconcile();
+        }
+        Ok(())
+    }
+
+    fn save(&self, key: String, cx: &App) -> impl Future<Output = anyhow::Result<()>> + use<> {
+        let store = KeyValueStore::global(cx);
+        let json = self.cursor(&key).map(serde_json::to_string);
+        async move {
+            if let Some(json) = json {
+                store.scoped("jeg_cursors_v2").write(key, json?).await?;
+            }
+            Ok(())
+        }
     }
 }
 
 impl Layout {
-    // Restore split ratios only when every native pane can be reused exactly once.
+    // Slots are validated in traversal order before any native edits.
     fn bind(&self, panes: &[&Entity<Pane>], used: &mut usize) -> Option<Member> {
         match self {
             Layout::Pane { slot, .. } => {
@@ -170,8 +241,7 @@ impl MultiWorkspace {
         )
     }
 
-    /// Rebind only after native workspace restore. Missing slots are stale,
-    /// never a reason to create or discard an editor item.
+    /// Reuse surviving panes by identity and move surplus items before removing splits.
     pub fn focus_jeg_session(
         &mut self,
         session: &Session,
@@ -188,20 +258,6 @@ impl MultiWorkspace {
             .find(|w| w.read(cx).jeg_space_key().as_ref() == Some(&space.workspace))
             .cloned()
             .ok_or(Error::Unavailable)?;
-        let pane = workspace
-            .read(cx)
-            .center_panes()
-            .get(slot)
-            .copied()
-            .cloned()
-            .ok_or(Error::Unavailable)?;
-        let panes = workspace.read(cx).center_panes();
-        let mut used = 0;
-        let root = tab
-            .layout
-            .bind(&panes, &mut used)
-            .filter(|_| used == panes.len())
-            .ok_or(Error::Unavailable)?;
         if self.workspace() != &workspace {
             if !self.multi_workspace_enabled(cx) {
                 return Err(Error::Unavailable);
@@ -209,7 +265,52 @@ impl MultiWorkspace {
             self.activate(workspace.clone(), None, window, cx);
         }
         workspace.update(cx, |ws, cx| {
+            let mut unused: Vec<_> = ws.center_panes().into_iter().cloned().collect();
+            let ids: Vec<_> = (0..).map_while(|slot| tab.layout.at_slot(slot)).collect();
+            let mut panes: Vec<_> = ids
+                .iter()
+                .map(|id| {
+                    let entity = self.jeg_binding.panes.get(*id)?;
+                    let index = unused.iter().position(|p| p.entity_id() == *entity)?;
+                    Some(unused.remove(index))
+                })
+                .collect();
+            for pane in &mut panes {
+                if pane.is_none() {
+                    *pane = Some(if unused.is_empty() {
+                        ws.add_pane(window, cx)
+                    } else {
+                        unused.remove(0)
+                    });
+                }
+            }
+            let panes: Vec<_> = panes.iter().flatten().collect();
+            let pane = panes[slot].clone();
+            let root = tab.layout.bind(&panes, &mut 0).ok_or(Error::Invalid)?;
+            for extra in unused {
+                // Suppress the implicit empty-pane removal event. The adapter
+                // explicitly removes this split before replacing the root.
+                let items: Vec<_> = extra.read(cx).items().cloned().collect();
+                for item in items {
+                    extra.update(cx, |source, cx| {
+                        source.remove_item(item.item_id(), false, false, window, cx)
+                    });
+                    pane.update(cx, |destination, cx| {
+                        destination.add_item_inner(
+                            item,
+                            false,
+                            false,
+                            false,
+                            Some(destination.items_len()),
+                            window,
+                            cx,
+                        );
+                    });
+                }
+                ws.remove_pane(extra, None, window, cx);
+            }
             ws.center.root = root;
+            self.jeg_binding.remember(tab, ws);
             cx.notify();
             let zoomed = ws
                 .maximized_pane

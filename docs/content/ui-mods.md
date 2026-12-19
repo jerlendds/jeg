@@ -1292,9 +1292,16 @@ without switching to it, and cycle through the groups.
 ```
 
 Use `next_space` and `previous_space` for other retained projects in the
-window. Switching projects needs native multi-workspace support. Pane layout
-restore requires the saved number of center panes in their original order.
-A missing workspace or incompatible pane group reports an unavailable session.
+window. Switching projects needs native multi-workspace support. Open the same
+saved workspace in another window and select its session tab to follow split
+changes. Each window keeps its own focus and zoom. Restoring creates missing
+panes and moves items from surplus panes into the selected pane, including
+unsaved edits. A missing workspace reports an unavailable session.
+
+Local clients sharing a Jeg data directory use the revisioned document
+`db/sessions/ja`. On first use Jeg backs up the previous local record to
+`db/sessions/v1.backup` and leaves the original database entry intact.
+If a command conflicts with another client, wait for the new layout and retry.
 
 Other command values include `{"rename_space":"Work"}`,
 `{"rename_tab":"Build"}`, `{"move_space":0}`, `{"move_tab":0}`, and
@@ -1424,24 +1431,29 @@ the change. Read the snapshot for the confirmed value.
 ## Persistent local terminals on Linux
 
 Linux builds place `jegd` and `ja` beside the editor. Keep all three together
-when installing or updating Jeg. Run `jegd serve` under your account outside
-the editor, for example as a user service. Start a fresh editor process with
-`JEG_TERMINAL_SERVICE=1` to use it for local interactive shells. Leave that
-variable unset for native terminals. Tasks, remote shells and headless runs
-continue to use their existing backends.
+when installing or updating Jeg. Local interactive shells start or reuse
+the per-user daemon automatically. Concurrent clients serialize startup and
+check the protocol version before creating or attaching a shell. Run
+`ja ready` to start or check the service and print its PID. Set
+`JEG_TERMINAL_SERVICE=0` before launching the editor to opt out. Tasks,
+remote shells and headless runs keep their existing backends.
 
-```sh
-export PATH="$PWD/zed/target/debug:$PATH"
-jegd serve &
-JEG_TERMINAL_SERVICE=1 zed
-```
+If startup or attachment fails, the editor logs the reason and opens a
+native shell without a service address. The native shell cannot reconnect.
+`ja shell [ID]` uses the same startup and session checks from a tty and
+reports fallback on stderr.
 
 With workspace restoration enabled, reopening a saved service terminal
 reattaches to its live process. Closing the relay leaves the process running.
 Use `ja ls --json` to find it even after closing its tab. The service address
 is separate from the workspace terminal ID used by UI mod commands.
-If the service is unavailable, service requests report an error. Restart
-`jegd` and attach again. A kept session lost to a crash or reboot gets a
+Editor shells start kept. `ja park ID` leaves the live shell running and
+available via `ja attach ID`, but disables editor reattachment and marks it
+for loss on daemon restart. `ja keep ID` restores both while it is live.
+`ja kill ID` terminates the session. After daemon loss, `ja ls` distinguishes
+a replacement shell (`Recovered`) from an unkept session (`Lost`).
+A recovered session has a new process and no replay of the old command,
+environment or output. A kept session lost to a crash or reboot gets a
 fresh shell in its last recorded directory at the same address. Recovery
 requires an accessible directory and a working default shell. Exited and
 killed sessions stay closed.

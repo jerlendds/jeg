@@ -44,6 +44,7 @@ pub enum Command {
 }
 
 struct Local {
+    document: Document,
     cwd: Option<String>,
 }
 impl Host for Local {
@@ -59,12 +60,14 @@ impl Host for Local {
     fn dirty(&self, _: &str, _: &Tab) -> bool {
         false
     }
-    fn commit(&mut self, _: u64, _: &Tree, removed: &BTreeMap<String, bool>) -> Result<(), Error> {
-        if removed.is_empty() {
-            Ok(())
-        } else {
-            Err(Error::Unavailable)
-        }
+    fn commit(
+        &mut self,
+        expected: u64,
+        next: &Tree,
+        _removed: &BTreeMap<String, bool>,
+    ) -> Result<(), Error> {
+        // Native items stay open, including terminals whose reference was removed.
+        self.document.commit(expected, next)
     }
 }
 
@@ -83,16 +86,17 @@ impl MultiWorkspace {
         cx: &mut Context<Self>,
     ) {
         self.jeg_window = Some(key.clone());
-        let session = match cx.default_global::<LocalStore>().session.clone() {
+        let mut session = match cx.default_global::<LocalStore>().session.clone() {
             Some(s) => s,
             None => match Session::load("local", cx) {
                 Ok(s) => s,
                 Err(_) => return,
             },
         };
-        cx.default_global::<LocalStore>()
-            .session
-            .get_or_insert_with(|| session.clone());
+        if session.restore_cursor(&key, cx).is_err() {
+            return;
+        }
+        cx.default_global::<LocalStore>().session = Some(session.clone());
         let Some((space, _)) = session
             .cursor(&key)
             .and_then(|c| session.tree().lookup(&c.tab))
@@ -102,7 +106,7 @@ impl MultiWorkspace {
         let ws = self.workspace().read(cx);
         if ws.project().read(cx).is_local() && ws.jeg_space_key().as_ref() == Some(&space.workspace)
         {
-            // Native restore wins if the saved panes no longer exist.
+            self.watch_session(window, cx);
             let _ = self.focus_jeg_session(&session, &key, window, cx);
         }
     }
@@ -159,6 +163,17 @@ impl MultiWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), Error> {
+        if self.jeg_binding.tab.is_some() {
+            let revision = cx
+                .default_global::<LocalStore>()
+                .session
+                .as_ref()
+                .map(|s| s.tree().revision);
+            if revision != Some(Document::local(cx).read()?.revision) {
+                return Err(Error::Conflict);
+            }
+            self.sync_session(window, cx)?;
+        }
         let mut session = match cx.default_global::<LocalStore>().session.clone() {
             Some(s) => s,
             None => Session::load("local", cx)?,
@@ -176,6 +191,7 @@ impl MultiWorkspace {
             .try_global::<TerminalInfo>()
             .and_then(|info| (info.0)(ws, cx));
         let mut host = Local {
+            document: Document::local(cx),
             cwd: terminal
                 .as_ref()
                 .map(|(cwd, _)| cwd.to_string_lossy().into_owned()),
@@ -219,8 +235,10 @@ impl MultiWorkspace {
         let space = || current.map(|(s, _)| s.id.clone()).ok_or(Error::Missing);
         let tab = || current.map(|(_, t)| t.id.clone()).ok_or(Error::Missing);
         let layout = || {
-            ws.jeg_session_layout(|slot, _| Layout::pane(slot, Content::Editor))
-                .ok_or(Error::Unavailable)
+            ws.jeg_session_layout(|slot, p| {
+                Layout::pane(slot, super::terminal(p, cx).unwrap_or(Content::Editor))
+            })
+            .ok_or(Error::Unavailable)
         };
         let mut navigate = false;
         use Command::*;
@@ -330,14 +348,155 @@ impl MultiWorkspace {
         if request.focus && matches!(request.command, NewSpace | NewTab) {
             remember(&mut session, &mut host)?;
         }
-        if navigate {
+        if navigate
+            || matches!(request.command, CloseSpace | CloseTab)
+                && session.cursor(&win).is_some_and(|c| {
+                    session
+                        .tree()
+                        .lookup(&c.tab)
+                        .is_some_and(|(s, _)| s.workspace == key)
+                })
+        {
             self.focus_jeg_session(&session, &win, window, cx)?;
         }
         if self.jeg_window.is_none() {
-            self.jeg_window = Some(win);
+            self.jeg_window = Some(win.clone());
             self.serialize(cx);
         }
-        let save = session.save(cx);
+        if let Some((space, tab)) = session
+            .cursor(&win)
+            .and_then(|c| session.tree().lookup(&c.tab))
+            && space.workspace == key
+            && (request.focus && matches!(request.command, NewSpace | NewTab)
+                || self.jeg_binding.tab.is_none())
+        {
+            self.jeg_binding.remember(tab, self.workspace().read(cx));
+        }
+        self.watch_session(window, cx);
+        Self::store_session(session, win, cx);
+        Ok(())
+    }
+
+    fn watch_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.jeg_binding.watching, true) {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(300))
+                    .await;
+                if this
+                    .update_in(cx, |this, window, cx| {
+                        if let Err(error) = this.sync_session(window, cx) {
+                            log::debug!("Session sync: {error:?}");
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn sync_session(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<(), Error> {
+        let win = self.jeg_window.clone().ok_or(Error::Missing)?;
+        let mut session = cx
+            .default_global::<LocalStore>()
+            .session
+            .clone()
+            .ok_or(Error::Missing)?;
+        let previous_revision = session.tree().revision;
+        let previous_cursor = session.cursor(&win).cloned();
+        let mut host = Local {
+            document: Document::local(cx),
+            cwd: None,
+        };
+        let ws = self.workspace().read(cx);
+        if !ws.project().read(cx).is_local() {
+            return Ok(());
+        }
+        let key = ws.jeg_space_key().ok_or(Error::Unavailable)?;
+        let active = ws.active_pane().entity_id();
+        let zoom = ws.is_pane_maximized() || ws.active_pane().read(cx).is_zoomed();
+        let snapshot = host.document.read()?;
+        if &snapshot != session.tree() {
+            session.refresh(Some(snapshot))?;
+        }
+        if let Some((space, tab)) = session
+            .cursor(&win)
+            .and_then(|c| session.tree().lookup(&c.tab))
+            && space.workspace == key
+        {
+            let tab = tab.clone();
+            let changed = self
+                .jeg_binding
+                .tab
+                .as_ref()
+                .is_none_or(|old| old.id != tab.id || old.layout != tab.layout);
+            if !changed {
+                let layout = self.jeg_binding.capture(ws, cx).ok_or(Error::Unavailable)?;
+                if layout != tab.layout {
+                    session.apply(
+                        &win,
+                        Action::Update {
+                            tab: tab.id.clone(),
+                            cwd: tab.cwd.clone(),
+                            layout,
+                        },
+                        &mut host,
+                    )?;
+                    self.jeg_binding
+                        .remember(session.tree().lookup(&tab.id).unwrap().1, ws);
+                }
+            }
+            if let Some((id, _)) = self
+                .jeg_binding
+                .panes
+                .iter()
+                .find(|(_, entity)| **entity == active)
+                && session
+                    .cursor(&win)
+                    .is_some_and(|c| c.pane != *id || c.zoom != zoom)
+                && session
+                    .tree()
+                    .lookup(&tab.id)
+                    .unwrap()
+                    .1
+                    .layout
+                    .find(id)
+                    .is_some()
+            {
+                session.apply(
+                    &win,
+                    Action::Focus {
+                        pane: id.clone(),
+                        zoom,
+                    },
+                    &mut host,
+                )?;
+            }
+            if changed {
+                self.focus_jeg_session(&session, &win, window, cx)?;
+                cx.notify();
+            }
+        }
+        if self.jeg_binding.revision != session.tree().revision {
+            self.jeg_binding.revision = session.tree().revision;
+            cx.notify();
+        }
+        if previous_revision != session.tree().revision
+            || previous_cursor.as_ref() != session.cursor(&win)
+        {
+            Self::store_session(session, win, cx);
+        }
+        Ok(())
+    }
+
+    fn store_session(session: Session, win: String, cx: &mut Context<Self>) {
+        let save = session.save(win, cx);
         let previous = cx.default_global::<LocalStore>().writer.take();
         let writer = cx.spawn(async move |_, _| {
             if let Some(previous) = previous {
@@ -350,7 +509,6 @@ impl MultiWorkspace {
             writer: Some(writer),
         };
         cx.notify();
-        Ok(())
     }
 }
 
@@ -429,6 +587,7 @@ mod tests {
     #[gpui::test]
     async fn session_navigation_preserves_dirty_native_items(cx: &mut TestAppContext) {
         crate::tests::init_test(cx);
+        cx.update(|cx| cx.set_global(document::Directory(tempfile::tempdir().unwrap())));
         let project = Project::test(fs::FakeFs::new(cx.executor()), [], cx).await;
         let (multi, cx) =
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
@@ -474,11 +633,144 @@ mod tests {
                 other.entity_id()
             );
             assert_eq!(workspace.read(cx).center_panes(), vec![&left, &right]);
+
+            // Another client removes the dirty pane while a rename is pending.
+            let doc = Document::local(cx);
+            let mut tree = doc.read().unwrap();
+            let old = tree.revision;
+            tree.revision += 1;
+            let layout = &mut tree.spaces[0].tabs[0].layout;
+            let Layout::Split { second, .. } = layout else {
+                panic!()
+            };
+            let mut remaining = *second.clone();
+            let Layout::Pane { slot, .. } = &mut remaining else {
+                panic!()
+            };
+            *slot = 0;
+            *layout = remaining;
+            doc.commit(old, &tree).unwrap();
+            assert_eq!(
+                run(multi, Command::RenameTab("stale".into()), window, cx),
+                Err(Error::Conflict)
+            );
+            assert_eq!(workspace.read(cx).center_panes(), vec![&left, &right]);
+            multi.sync_session(window, cx).unwrap();
+            assert_eq!(workspace.read(cx).center_panes(), vec![&right]);
+            assert!(
+                right
+                    .read(cx)
+                    .items()
+                    .any(|i| i.item_id() == item.entity_id() && i.is_dirty(cx))
+            );
+            assert_eq!(doc.read().unwrap(), tree);
         });
         cx.run_until_parked();
         cx.update(|_, cx| {
             let session = Session::load("local", cx).unwrap();
             assert_eq!(session.tree().spaces[0].tabs.len(), 2);
+        });
+    }
+
+    #[gpui::test]
+    async fn windows_follow_splits_and_moves_with_independent_focus(cx: &mut TestAppContext) {
+        crate::tests::init_test(cx);
+        cx.update(|cx| cx.set_global(document::Directory(tempfile::tempdir().unwrap())));
+        let project = Project::test(fs::FakeFs::new(cx.executor()), [], cx).await;
+        let peer = Project::test(fs::FakeFs::new(cx.executor()), [], cx).await;
+        let mut second = cx.clone();
+        let mut reopened = cx.clone();
+        let fresh = Project::test(fs::FakeFs::new(cx.executor()), [], cx).await;
+        let (a, ca) = cx.add_window_view(|window, cx| MultiWorkspace::test_new(peer, window, cx));
+        let (b, cb) = second
+            .add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let wa = a.read_with(ca, |m, _| m.workspace().clone());
+        let wb = b.read_with(cb, |m, _| m.workspace().clone());
+        let id = wa.update(ca, |ws, _| {
+            ws.set_random_database_id();
+            ws.database_id().unwrap()
+        });
+        wb.update(cb, |ws, _| ws.set_database_id(id));
+        let (tab, win_a) = a.update_in(ca, |m, w, cx| {
+            m.jeg_chrome_command(Command::NewSpace, w, cx).unwrap();
+            let win = m.jeg_window.clone().unwrap();
+            (
+                cx.global::<LocalStore>()
+                    .session
+                    .as_ref()
+                    .unwrap()
+                    .cursor(&win)
+                    .unwrap()
+                    .tab
+                    .clone(),
+                win,
+            )
+        });
+        let win_b = b.update_in(cb, |m, w, cx| {
+            m.jeg_chrome_command(Command::Select(tab.clone()), w, cx)
+                .unwrap();
+            m.jeg_window.clone().unwrap()
+        });
+        wa.update_in(ca, |ws, w, cx| {
+            let left = ws.active_pane().clone();
+            let right = ws.split_pane(left.clone(), SplitDirection::Right, w, cx);
+            ws.set_active_pane(&right, w, cx);
+            ws.center.swap(&left, &right);
+        });
+        a.update_in(ca, |m, w, cx| {
+            m.sync_session(w, cx).unwrap();
+            m.jeg_chrome_command(Command::RenameTab("Build".into()), w, cx)
+                .unwrap();
+            m.try_jeg_command(
+                &SessionCommand {
+                    command: Command::NewTab,
+                    focus: false,
+                },
+                None,
+                w,
+                cx,
+            )
+            .unwrap();
+            m.jeg_chrome_command(Command::MoveTab(1), w, cx).unwrap();
+        });
+        cb.run_until_parked();
+        cb.executor()
+            .advance_clock(std::time::Duration::from_millis(350));
+        cb.run_until_parked();
+        b.update_in(cb, |m, _, cx| {
+            let saved = Session::load("local", cx).unwrap();
+            let tabs = &saved.tree().spaces[0].tabs;
+            assert_eq!(tabs[1].id, tab);
+            assert_eq!(tabs[1].title(), "Build");
+            assert_eq!(tabs[1].cwd, tabs[0].cwd);
+            assert_eq!(wb.read(cx).center_panes().len(), 2);
+            assert_eq!(
+                m.jeg_binding.capture(wb.read(cx), cx).unwrap(),
+                tabs[1].layout
+            );
+            let session = cx.global::<LocalStore>().session.as_ref().unwrap();
+            assert_ne!(
+                session.cursor(&win_a).unwrap().pane,
+                session.cursor(&win_b).unwrap().pane
+            );
+        });
+
+        cb.run_until_parked();
+        let (restored, cr) =
+            reopened.add_window_view(|window, cx| MultiWorkspace::test_new(fresh, window, cx));
+        restored.update_in(cr, |m, w, cx| {
+            m.workspace().update(cx, |ws, _| ws.set_database_id(id));
+            assert_eq!(m.workspace().read(cx).center_panes().len(), 1);
+            cx.default_global::<LocalStore>().session = None;
+            m.restore_jeg_window(win_b.clone(), w, cx);
+            let session = cx.global::<LocalStore>().session.as_ref().unwrap();
+            assert_eq!(session.cursor(&win_b).unwrap().tab, tab);
+            let saved = &session.tree().spaces[0].tabs[1];
+            assert_eq!(saved.id, tab);
+            assert_eq!(
+                m.jeg_binding.capture(m.workspace().read(cx), cx).unwrap(),
+                saved.layout
+            );
         });
     }
 }

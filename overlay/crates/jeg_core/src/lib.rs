@@ -51,6 +51,7 @@ pub struct Info {
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Request {
+    Ready,
     List,
     Run(Run),
     Attach(String),
@@ -71,6 +72,7 @@ pub struct Frame {
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Reply {
+    Ready(u32),
     List(Vec<Info>),
     Frame(Frame),
 }
@@ -185,6 +187,7 @@ impl Backend for Memory {
         use Request::*;
         let mut cursor = u64::MAX;
         let id = match req {
+            Ready => return Ok(Reply::Ready(std::process::id())),
             List => return Ok(Reply::List(self.entries.values().cloned().collect())),
             Run(run) => {
                 if let Some(p) = &run.parent {

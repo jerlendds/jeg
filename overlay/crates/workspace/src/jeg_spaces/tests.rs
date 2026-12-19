@@ -56,6 +56,7 @@ fn linked() -> Layout {
             Content::Mod {
                 owner: "tools".into(),
                 view: "log".into(),
+                props: serde_json::json!({"path":"a:b","nested":[1,true]}),
             },
         )),
         second: Box::new(Layout::pane(
@@ -97,7 +98,10 @@ fn round_trip() {
         assert_eq!(s.cursor("a").unwrap().tab, first);
         assert_eq!(s.tree.lookup(&tab).unwrap().1.title(), "directory");
         s.apply("a", Next(Level::Tab), &mut h).unwrap();
-        assert_eq!(s.cursor("a").unwrap().recent_tabs, [tab.clone(), first.clone()]);
+        assert_eq!(
+            s.cursor("a").unwrap().recent_tabs,
+            [tab.clone(), first.clone()]
+        );
         s.apply("a", Focus { pane, zoom: true }, &mut h).unwrap();
         s.apply("a", Settle(true), &mut h).unwrap();
         s.apply("a", AdoptLabel(tab.clone()), &mut h).unwrap();

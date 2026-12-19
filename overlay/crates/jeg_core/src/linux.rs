@@ -68,6 +68,89 @@ fn receive<T: serde::de::DeserializeOwned>(s: &mut UnixStream) -> Result<T> {
     s.read_exact(&mut bytes)?;
     Ok(serde_json::from_slice(&bytes)?)
 }
+
+fn probe() -> Result<Option<u32>> {
+    match Client.call(Request::Ready) {
+        Ok(Reply::Ready(pid)) => Ok(Some(pid)),
+        Ok(_) => bail!("unexpected jegd readiness response"),
+        Err(e)
+            if e.downcast_ref::<io::Error>().is_some_and(|e| {
+                matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                )
+            }) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Serialize spawn through readiness, independently of the daemon's lifetime lock.
+pub fn ready() -> Result<u32> {
+    use anyhow::Context;
+    use std::process::Stdio;
+    let dir = home()?;
+    let lock = File::create(dir.join("startup.lock"))?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    if let Some(pid) = probe()? {
+        return Ok(pid);
+    }
+    let mut child = Command::new(env::current_exe()?.with_file_name("jegd"))
+        .arg("serve")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .context("starting sibling jegd")?;
+    let result = loop {
+        match probe() {
+            Ok(Some(pid)) => break Ok(pid),
+            Err(e) => break Err(e),
+            Ok(None) => {}
+        }
+        if let Some(status) = child.try_wait()? {
+            bail!("jegd exited before readiness: {status}");
+        }
+        if Instant::now() >= deadline {
+            break Err(anyhow::anyhow!("jegd readiness timed out"));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    // Long-running editors must also reap a daemon that exits later.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    result
+}
+
+pub fn shell(restore: Option<String>, mut run: Run) -> Result<Frame> {
+    ready()?;
+    run.keep = true;
+    let req = match restore {
+        Some(id) => Request::Attach(id),
+        None => Request::Run(run),
+    };
+    let frame = Client.call(req)?.frame()?;
+    ensure!(
+        frame.info.status.live() && frame.info.keep,
+        "terminal {} is closed or parked",
+        frame.info.address
+    );
+    Ok(frame)
+}
+
 pub struct Client;
 impl Backend for Client {
     fn call(&mut self, req: Request) -> Result<Reply> {
@@ -337,7 +420,7 @@ impl Server {
                 );
                 self.state.call(Read(id, u64::MAX))
             }
-            List | Attach(_) | Read(..) => self.state.call(req),
+            Ready | List | Attach(_) | Read(..) => self.state.call(req),
             _ => {
                 let reply = self.state.call(req)?;
                 self.commit()?;

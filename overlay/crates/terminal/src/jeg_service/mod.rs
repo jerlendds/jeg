@@ -12,23 +12,19 @@ pub(crate) fn connect(
 ) -> anyhow::Result<(String, String)> {
     let relay = std::env::current_exe()?.with_file_name("ja");
     anyhow::ensure!(relay.is_file(), "ja must be installed beside Jeg");
-    let mut client = Client;
-    let info = match restore {
-        Some(id) => client.call(Request::Attach(id))?,
-        None => client.call(Request::Run(Run {
+    use std::os::unix::fs::PermissionsExt;
+    anyhow::ensure!(
+        relay.metadata()?.permissions().mode() & 0o111 != 0,
+        "ja is not executable"
+    );
+    let frame = linux::shell(
+        restore,
+        Run {
             argv,
             cwd: cwd.unwrap_or(std::env::current_dir()?),
             env,
-            keep: true,
             ..Default::default()
-        }))?,
-    }
-    .frame()?
-    .info;
-    anyhow::ensure!(
-        info.status.live() && info.keep,
-        "terminal {} is closed or parked",
-        info.address
-    );
-    Ok((relay.to_string_lossy().into_owned(), info.address))
+        },
+    )?;
+    Ok((relay.to_string_lossy().into_owned(), frame.info.address))
 }

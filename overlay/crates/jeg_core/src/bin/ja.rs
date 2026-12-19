@@ -14,7 +14,7 @@ mod cli {
     use jeg_core::{linux::Client, *};
     use std::{
         env,
-        io::{self, Read, Write},
+        io::{self, IsTerminal, Read, Write},
         time::Duration,
     };
 
@@ -95,11 +95,38 @@ mod cli {
             "--help" | "" => {
                 println!(
                     "ja ls [--json]
+ja ready | shell [ID]
 ja run [--json] [--cwd DIR] [--keep] [--outlive-parent] [--label KEY=VALUE]... [-- PROGRAM ARG...]
 ja attach ID | read ID [--lines N] | send ID TEXT | wait ID
 ja label ID KEY=VALUE | keep ID | park ID | kill ID"
                 );
                 return Ok(());
+            }
+            "ready" => {
+                ensure!(args.next().is_none(), "unexpected arguments");
+                println!("{}", linux::ready()?);
+                return Ok(());
+            }
+            "shell" => {
+                use std::os::unix::process::CommandExt;
+                let restore = args.next();
+                ensure!(args.next().is_none(), "unexpected arguments");
+                ensure!(io::stdin().is_terminal(), "shell requires a tty");
+                let run = Run {
+                    cwd: env::current_dir()?,
+                    ..Default::default()
+                };
+                match linux::shell(restore, run) {
+                    Ok(frame) => return attach(frame.info.address.clone(), frame),
+                    Err(error) => {
+                        eprintln!("Using native terminal because jegd failed: {error:#}");
+                        return Err(std::process::Command::new(
+                            env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into()),
+                        )
+                        .exec()
+                        .into());
+                    }
+                }
             }
             "ls" | "list" => {
                 if let Some(arg) = args.next() {
@@ -185,6 +212,7 @@ ja label ID KEY=VALUE | keep ID | park ID | kill ID"
         };
         ensure!(args.next().is_none(), "unexpected arguments");
         match Client.call(req)? {
+            Reply::Ready(_) => bail!("unexpected readiness response"),
             Reply::List(entries) => println!("{}", serde_json::to_string(&entries)?),
             Reply::Frame(frame) if op == "run" && !json => println!("{}", frame.info.address),
             Reply::Frame(frame) => println!("{}", serde_json::to_string(&frame.info)?),
