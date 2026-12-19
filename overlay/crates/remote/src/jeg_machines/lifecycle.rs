@@ -72,6 +72,9 @@ pub enum Failure {
     Authentication,
     HostKey,
     Unsupported,
+    VersionMismatch,
+    Provisioning,
+    Document,
     UnknownMachine,
     InvalidAction,
 }

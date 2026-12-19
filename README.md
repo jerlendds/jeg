@@ -32,6 +32,19 @@ Serve the feed and download directly over HTTPS without redirects. For **View Re
 
 In settings, `auto_update: false` disables background checks. With `auto_update: true`, `jeg_notify_only: true` requests approval before download. Manual checks in either manual-only or notify mode offer a download in the title bar. The default automatic mode uses the native installer for installed Linux Jeg bundles and Windows installations with the update helper. macOS bundles use the release page for replacement to preserve signatures. Source builds open Jeg Releases. Package maintainers should set `ZED_UPDATE_EXPLANATION` at build time or launch to display their update instructions and disable self-installation.
 
+## Remote cores over SSH
+
+Open a Linux SSH project and run **jeg: connect core** from the command palette. The action uses the project's SSH connection and remembers the machine ID and user ID for this workspace. If the core is missing, a Linux editor on the same CPU architecture can copy its sibling `ja` and `jegd` into `~/.local/share/jeg/core/` using `tar`. Both binaries must support protocol 1. An incompatible pair requires manual replacement. This action leaves editor updates and Zed remote server downloads alone.
+
+The workspace reads the remote machine’s default `ja` session document and exposes a read-only snapshot to chrome. A disconnect hides its spaces. Reconnecting refreshes the snapshot. To retry a failed read, run **jeg: connect core** again.
+
+After a Linux debug build, run the following checks from `zed/`. The SSH fixture requires OpenSSH client and server tools and creates temporary keys and a private profile on loopback.
+
+```sh
+cargo test --locked -p workspace --lib remote_snapshot_recovery
+JEG_TEST_BIN="$PWD/target/debug" cargo test --locked -p remote --lib jeg_machines -- --include-ignored
+```
+
 ## Native UI mods
 
 Use **UI Mods: Toggle** in the command palette to open the native mods panel and

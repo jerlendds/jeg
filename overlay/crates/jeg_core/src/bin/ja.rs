@@ -102,6 +102,14 @@ ja label ID KEY=VALUE | keep ID | park ID | kill ID"
                 );
                 return Ok(());
             }
+            "core-probe" => {
+                Client.call(Request::Ready)?;
+                return Ok(());
+            }
+            "core-version" => {
+                println!("{VERSION}");
+                return Ok(());
+            }
             "ready" => {
                 ensure!(args.next().is_none(), "unexpected arguments");
                 println!("{}", linux::ready()?);

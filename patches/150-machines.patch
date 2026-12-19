@@ -91,3 +91,17 @@
                              .inset(true)
                              .spacing(ui::ListItemSpacing::Sparse)
                              .start_slot(Icon::new(IconName::Trash).color(Color::Error))
+--- a/crates/workspace/src/workspace.rs
++++ b/crates/workspace/src/workspace.rs
+@@ -1706,2 +1706,3 @@
+ pub struct Workspace {
++    jeg_remote: jeg_spaces::RemoteSession,
+     weak_self: WeakEntity<Self>,
+@@ -2284,2 +2285,3 @@
+             pane_history_timestamp,
++            jeg_remote: Default::default(),
+             workspace_actions: Default::default(),
+@@ -8594,2 +8596,3 @@
++            .on_action(cx.listener(Self::connect_jeg_core))
+             .on_action(cx.listener(Self::close_inactive_items_and_panes))
+             .on_action(cx.listener(Self::close_all_items_and_panes))

@@ -550,7 +550,7 @@ impl Workspace {
     pub fn jeg_chrome_sessions(&self, cx: &App) -> serde_json::Value {
         use serde_json::json;
         if !self.project().read(cx).is_local() {
-            return json!(null);
+            return self.jeg_remote.chrome();
         }
         let Some(session) = cx
             .try_global::<LocalStore>()

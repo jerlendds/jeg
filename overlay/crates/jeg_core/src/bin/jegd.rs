@@ -2,6 +2,10 @@
 fn main() -> anyhow::Result<()> {
     match std::env::args().nth(1).as_deref() {
         None | Some("serve") => jeg_core::linux::serve(),
+        Some("core-version") => {
+            println!("{}", jeg_core::VERSION);
+            Ok(())
+        }
         Some("--help") => {
             println!(
                 "jegd [serve]  Run Jeg's local terminal service in the foreground (protocol v1)."

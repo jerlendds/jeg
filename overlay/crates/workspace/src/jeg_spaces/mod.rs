@@ -339,3 +339,5 @@ impl MultiWorkspace {
 
 mod local;
 pub use local::{Command as SessionAction, SessionCommand, TerminalInfo};
+mod machine;
+pub(crate) use machine::RemoteSession;
