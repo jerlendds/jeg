@@ -21,7 +21,6 @@ import { GlobalConfiguration, SidebarModes } from "../cfg"
 import { i18n } from "../i18n"
 import { styleText } from "util"
 import { resolveFrame } from "./frames"
-import { ditherFade, pixelField } from "./frames/home/field"
 import type { PageTreeTransforms, TreeTransform } from "../plugins/types"
 import { blockOf, createIdScopes, scopeTranscludedIds, sliceWithFootnotes } from "./transcludeScope"
 import type { BuildCtx } from "../util/ctx"
@@ -463,12 +462,7 @@ export function renderPage(
       <Head {...componentData} />
       <body data-slug={slug} data-basepath={basePath}>
         {frame.css && <style dangerouslySetInnerHTML={{ __html: frame.css }} />}
-        <div
-          id="quartz-root"
-          class="page"
-          data-frame={frame.name}
-          style={{ "--field": `url(${pixelField()})`, "--fade": `url(${ditherFade()})` }}
-        >
+        <div id="quartz-root" class="page" data-frame={frame.name}>
           <Body {...componentData}>
             {[
               frame.render({

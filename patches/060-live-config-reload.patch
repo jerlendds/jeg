@@ -146,15 +146,15 @@ index 104c7446f6cc6d076039ffb6779b845726b3468b..b7a6b86dc1014b5f5c198728972eb9cc
          self.result().unwrap()
      }
 diff --git a/crates/zed/src/zed.rs b/crates/zed/src/zed.rs
-index afe82b498095088da0f1c1752b433988f47d6006..af2649279ebfd255d8012dc2ca8f6c62a011daa0 100644
+index 45dc42bedeacd7b41ce4fe6c11e01b11cf24f036..92b72ceb803f257ce1341a5614cf585441fa9225 100644
 --- a/crates/zed/src/zed.rs
 +++ b/crates/zed/src/zed.rs
 @@ -438,7 +438,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
      init_app_appearance(cx);
      init_reduce_motion(cx);
      init_global_config_error_notifications(cx);
--    ui_mods::init(cx);
-+    ui_mods::init(app_state.fs.clone(), cx);
+-    mods::init(cx);
++    mods::init(app_state.fs.clone(), cx);
  
      cx.observe_new(|_multi_workspace: &mut MultiWorkspace, window, cx| {
          let Some(window) = window else {
@@ -163,7 +163,7 @@ index afe82b498095088da0f1c1752b433988f47d6006..af2649279ebfd255d8012dc2ca8f6c62
  
  pub fn watch_settings_files(fs: Arc<dyn fs::Fs>, cx: &mut App) {
 +    if !fs.is_fake() {
-+        ui_mods::enable_config_status(cx);
++        mods::enable_config_status(cx);
 +    }
      MigrationNotification::set_global(cx.new(|_| MigrationNotification), cx);
  
@@ -178,7 +178,7 @@ index afe82b498095088da0f1c1752b433988f47d6006..af2649279ebfd255d8012dc2ca8f6c62
 +                } else {
 +                    "global_settings.json"
 +                };
-+                ui_mods::config_error(
++                mods::config_error(
 +                    Path::new(path),
 +                    result.clone().result().err().map(|error| format!("{error:#}")),
 +                    cx,
@@ -224,7 +224,7 @@ index afe82b498095088da0f1c1752b433988f47d6006..af2649279ebfd255d8012dc2ca8f6c62
                      KeymapFileLoadResult::Success { key_bindings } => {
 +                        last_good_content.clone_from(&user_keymap_content);
                          reload_keymaps(cx, key_bindings);
-+                        ui_mods::config_error(path, None, cx);
++                        mods::config_error(path, None, cx);
                          dismiss_app_notification(&notification_id, cx);
 +                        return;
                      }
@@ -236,12 +236,12 @@ index afe82b498095088da0f1c1752b433988f47d6006..af2649279ebfd255d8012dc2ca8f6c62
 -                            reload_keymaps(cx, key_bindings);
 -                        }
 +                    KeymapFileLoadResult::SomeFailedToLoad { error_message, .. } => {
-+                        ui_mods::config_error(path, Some(error_message.to_string()), cx);
++                        mods::config_error(path, Some(error_message.to_string()), cx);
                          show_keymap_file_load_error(notification_id.clone(), error_message, cx);
                      }
                      KeymapFileLoadResult::JsonParseFailure { error } => {
 -                        show_keymap_file_json_error(notification_id.clone(), &error, cx)
-+                        ui_mods::config_error(path, Some(error.to_string()), cx);
++                        mods::config_error(path, Some(error.to_string()), cx);
 +                        show_keymap_file_json_error(notification_id.clone(), &error, cx);
                      }
                  }

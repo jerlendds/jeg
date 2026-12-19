@@ -72,7 +72,7 @@ index 5b1954b..c525474 100644
          &self.active_pane
      }
 diff --git a/crates/zed/src/zed/open_listener.rs b/crates/zed/src/zed/open_listener.rs
-index 5bd23af..48a8c23 100644
+index 5bd23af02d86af3ed1fb1d20eb3074383117b6a5..c766e180889b1ac9d62f1d1eef9da204cc513462 100644
 --- a/crates/zed/src/zed/open_listener.rs
 +++ b/crates/zed/src/zed/open_listener.rs
 @@ -694,6 +694,20 @@ pub async fn handle_cli_request(
@@ -85,7 +85,7 @@ index 5bd23af..48a8c23 100644
 +            window_id,
 +        } => {
 +            let (message, ok) =
-+                cx.update(|cx| super::ui_mods::cli_command(command, args_json, window_id, cx));
++                cx.update(|cx| super::mods::cli_command(command, args_json, window_id, cx));
 +            responses.send(CliResponse::Stdout { message }).log_err();
 +            responses
 +                .send(CliResponse::Exit {

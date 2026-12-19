@@ -1,0 +1,19 @@
+diff --git a/crates/zed/build.rs b/crates/zed/build.rs
+index db7f1b53d73de46f27c70af27933d2b2e637a8d1..0eefda8b916a3c7cdd3275a10cc3ef48e5e159f4 100644
+--- a/crates/zed/build.rs
++++ b/crates/zed/build.rs
+@@ -71,14 +71,6 @@ fn main() {
+         if let Some(build_identifier) = option_env!("GITHUB_RUN_NUMBER") {
+             println!("cargo:rustc-env=ZED_BUILD_ID={build_identifier}");
+         }
+-
+-        if let Ok(build_profile) = std::env::var("PROFILE")
+-            && build_profile == "release"
+-        {
+-            // This is currently the best way to make `cargo build ...`'s build script
+-            // to print something to stdout without extra verbosity.
+-            println!("cargo::warning=Info: using '{git_sha}' hash for ZED_COMMIT_SHA env var");
+-        }
+     }
+ 
+     if cfg!(windows) {

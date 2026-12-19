@@ -14,11 +14,19 @@ Use Bash, Git, `curl`, `jq`, and [Zed's platform build prerequisites](https://ze
 ./dev/build.sh --strict --release
 ```
 
+Linux builds also produce `ja` and `jegd` in `zed/target/release/`. Install them beside the editor for [optional persistent terminals](docs/content/ui-mods.md#persistent-local-terminals-on-linux). Native terminals remain the default.
+
+To check the service after a Linux release build, run `cargo test --locked --manifest-path zed/Cargo.toml -p jeg_core` and `python3 overlay/crates/jeg_core/tests/live.py zed/target/release`. The live test uses a temporary profile and real PTYs.
+
 `get-repo.sh` resolves the tag in `upstream/stable.json` through the public GitHub API, verifies that it points to the pinned commit, and fetches only that commit at depth 1. The detached checkout lives in the ignored `zed/` directory. Jeg never merges or vendors Zed's history.
 
 To prepare without compiling, run `./get-repo.sh` followed by `./prepare-zed.sh`. Preparation copies `overlay/` into the checkout, then applies `patches/*.patch` followed by `patches/<platform>/*.patch`, each in filename order. Each change is checkpointed only in the disposable checkout. A patch that does not apply stops the build; strict builds do not leave `.rej` files or continue with a partial patch. `JEG_PLATFORM=linux|macos|windows` selects a different patch stack for inspection, not a Cargo cross-compilation target.
 
 Jeg disables client-side diagnostic uploads and usage metrics. This does not change how upstream cloud services handle requests when you use those services. Without a feed, **Check for Updates** and release notes open [Jeg Releases](https://github.com/jerlendds/jeg/releases). Release builders can set `JEG_UPDATE_FEED` at compile time to an HTTPS base URL that serves Jeg packages via `GET /releases/<channel>/latest/asset?os=<os>&arch=<arch>&asset=jeg`, returning `{"version":"<semver>","url":"<https download URL>"}`. Remote server downloads retain their upstream endpoint.
+
+Serve the feed and download directly over HTTPS without redirects. For **View Release Notes Locally**, serve optional JSON at `GET /releases/<channel>/<version>/notes` (up to 256 KiB), for example `{"new":["Search tabs"],"fixed":["Restore focus"],"media":"https://example.org/search.png"}`. Items are plain text. Jeg caches valid notes by feed and version and uses Markdown Preview’s image cache for the optional illustration. If no valid notes are available, the error offers Jeg Releases.
+
+In settings, `auto_update: false` disables background checks. With `auto_update: true`, `jeg_notify_only: true` requests approval before download. Manual checks in either manual-only or notify mode offer a download in the title bar. The default automatic mode uses the native installer for installed Linux Jeg bundles and Windows installations with the update helper. macOS bundles use the release page for replacement to preserve signatures. Source builds open Jeg Releases. Package maintainers should set `ZED_UPDATE_EXPLANATION` at build time or launch to display their update instructions and disable self-installation.
 
 ## Native UI mods
 

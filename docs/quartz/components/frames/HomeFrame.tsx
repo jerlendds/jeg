@@ -1,28 +1,24 @@
 import { PageFrame, PageFrameProps } from "./types"
-import { FullSlug, joinSegments, pathToRoot } from "../../util/path"
-import { FeatureVisual, PixelGlyph } from "./home/visuals"
+import { FullSlug } from "../../util/path"
+import { repoFacts } from "./home/repo"
+import { FeatureVisual, HeroWall } from "./home/visuals"
+import { Link, Mark, resolveHref, SiteFooter, SiteNav, TwoTone } from "./site"
 
 /**
  * Home frame: a landing page instead of a document. A page opts in with
  * `view: home` in its frontmatter (see renderPage.tsx); the copy comes from the
- * page's `home:` frontmatter. The Markdown body is not rendered here; it still
- * feeds search, the RSS feed and the page description.
+ * page's `home:` frontmatter. A line break in a title starts its second, muted tone.
+ * The Markdown body is not rendered here; it still feeds search, the RSS feed and
+ * the page description.
  */
-
-interface Link {
-  label: string
-  href: string
-}
 
 interface HomeData {
   announcement?: { text: string; link?: Link }
-  nav?: Link[]
   hero?: {
     title: string
     lede: string
     primary?: Link
     secondary?: Link
-    proof?: string
     definition?: string
   }
   compare?: {
@@ -34,10 +30,11 @@ interface HomeData {
   features?: {
     title: string
     lede?: string
-    items: { title: string; body: string; visual: string }[]
+    items: { title: string; body: string; visual?: string; status?: string; link?: Link }[]
   }
   plans?: {
     title: string
+    lede?: string
     items: {
       name: string
       price: string
@@ -47,60 +44,46 @@ interface HomeData {
       cta?: Link
     }[]
   }
-  close?: { title: string; command?: string; primary?: Link; secondary?: Link }
+  questions?: { title: string; items: { q: string; a: string }[] }
+  close?: { title: string; command?: string; note?: string; primary?: Link; secondary?: Link }
 }
 
-function resolveHref(href: string, slug: FullSlug): string {
-  if (/^(https?:|mailto:|#)/.test(href)) return href
-  return joinSegments(pathToRoot(slug), href)
-}
-
-function Action({
-  link,
-  slug,
-  kind,
-}: {
-  link?: Link
-  slug: FullSlug
-  kind: "primary" | "secondary"
-}) {
+function Action({ link, slug, kind }: { link?: Link; slug: FullSlug; kind: string }) {
   if (!link) return null
-  const external = /^https?:/.test(link.href)
   return (
-    <a
-      class={`home-btn is-${kind}`}
-      href={resolveHref(link.href, slug)}
-      {...(external ? { rel: "noopener" } : {})}
-    >
+    <a class={kind} href={resolveHref(link.href, slug)}>
       {link.label}
     </a>
   )
 }
 
-/**
- * Doto draws "." as a five-dot cross, which reads as "+". Display titles get a single
- * square full stop instead; screen readers still hear the period.
- */
-function DisplayText({ text }: { text: string }) {
-  const parts = text.split(".")
+function SectionHead({ id, title, lede }: { id: string; title: string; lede?: string }) {
   return (
-    <>
-      {parts.map((part, i) => {
-        if (i === parts.length - 1) return part
-        // keep the stop on the same line as the word it ends
-        const cut = part.lastIndexOf(" ") + 1
-        return (
-          <>
-            {part.slice(0, cut)}
-            <span class="home-nobr">
-              {part.slice(cut)}
-              <span class="home-stop" aria-hidden="true" />
-              <span class="home-sr">.</span>
-            </span>
-          </>
-        )
-      })}
-    </>
+    <div class="home-head">
+      <h2 id={id} class="display">
+        <TwoTone text={title} />
+      </h2>
+      {lede && <p>{lede}</p>}
+    </div>
+  )
+}
+
+function anchor(title: string): string {
+  return title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+}
+
+/** "zed v1.33.0 + 25 patches", counted from the repository when it is there. */
+function Proof() {
+  const { tag, patches } = repoFacts()
+  if (!tag || patches.length === 0) return null
+  const sum = (key: "added" | "removed") => patches.reduce((n, p) => n + p[key], 0)
+  return (
+    <span>
+      zed {tag} + {patches.length} patches · +{sum("added")} −{sum("removed")} lines
+    </span>
   )
 }
 
@@ -110,151 +93,151 @@ export const HomeFrame: PageFrame = {
     const slug = componentData.fileData.slug!
     const fm = (componentData.fileData.frontmatter ?? {}) as Record<string, unknown>
     const data = (fm.home ?? {}) as HomeData
-    const { announcement, nav = [], hero, compare, features, plans, close } = data
+    const { announcement, hero, compare, features, plans, questions, close } = data
 
     return (
       <div class="home">
-        {announcement && (
-          <p class="home-announce">
-            {announcement.text}
-            {announcement.link && (
-              <a href={resolveHref(announcement.link.href, slug)}>{announcement.link.label}</a>
-            )}
-          </p>
-        )}
+        <SiteNav {...componentData} />
 
-        <section class="home-hero" aria-labelledby="home-title">
-          <div class="home-field" aria-hidden="true" />
-          <nav class="home-nav" aria-label="Main">
-            <a class="home-mark" href={resolveHref(".", slug)} aria-label="Jeg home">
-              <PixelGlyph n={4} />
-              jeg
-            </a>
-            <ul>
-              {nav.map((link) => (
-                <li>
-                  <a href={resolveHref(link.href, slug)}>{link.label}</a>
-                </li>
-              ))}
-            </ul>
-          </nav>
-
+        <main>
           {hero && (
-            <div class="home-card">
-              <h1 id="home-title" class="home-display">
-                <DisplayText text={hero.title} />
-              </h1>
-              <p class="home-lede">{hero.lede}</p>
-              <div class="home-actions">
-                <Action link={hero.primary} slug={slug} kind="primary" />
-                <Action link={hero.secondary} slug={slug} kind="secondary" />
+            <section class="home-hero" aria-labelledby="home-title">
+              <HeroWall />
+              <div class="home-hero-text">
+                <h1 id="home-title" class="display">
+                  <TwoTone text={hero.title} />
+                </h1>
+                <p class="home-lede">{hero.lede}</p>
+                <div class="home-actions">
+                  <Action link={hero.primary} slug={slug} kind="btn is-primary" />
+                  <Action link={hero.secondary} slug={slug} kind="more-link" />
+                </div>
+                <p class="home-facts">
+                  <Proof />
+                  {hero.definition && <span>{hero.definition}</span>}
+                </p>
               </div>
-              <div class="home-card-foot">
-                {hero.proof && <span class="home-proof">{hero.proof}</span>}
-                {hero.definition && <span class="home-definition">{hero.definition}</span>}
-              </div>
-            </div>
+              <small class="home-wall-note">Drawn from real files, not screenshots</small>
+            </section>
           )}
-        </section>
 
-        {compare && (
-          <section class="home-compare" aria-labelledby="home-compare-title">
-            <div class="home-section-head">
-              <h2 id="home-compare-title" class="home-display">
-                <DisplayText text={compare.title} />
-              </h2>
-              {compare.lede && <p>{compare.lede}</p>}
-            </div>
-            <div class="home-compare-grid">
-              {[compare.with, compare.without].map((col, i) => (
-                <div class={`home-compare-card${i === 0 ? " is-jeg" : ""}`}>
-                  <h3>{col.title}</h3>
+          {announcement && (
+            <p class="home-announce">
+              {announcement.text} <Action link={announcement.link} slug={slug} kind="more-link" />
+            </p>
+          )}
+
+          {compare && (
+            <section aria-labelledby="home-compare">
+              <SectionHead id="home-compare" title={compare.title} lede={compare.lede} />
+              <table class="home-compare">
+                <thead>
+                  <tr>
+                    <th scope="col">{compare.with.title}</th>
+                    <th scope="col">{compare.without.title}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {compare.with.items.map((item, i) => (
+                    <tr>
+                      <td>{item}</td>
+                      <td>{compare.without.items[i]}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+          )}
+
+          {features && (
+            <section aria-labelledby="home-features">
+              <SectionHead id="home-features" title={features.title} lede={features.lede} />
+              <div class="home-features">
+                <nav aria-label="Features">
                   <ul>
-                    {col.items.map((item, n) => (
+                    {features.items.map((item) => (
                       <li>
-                        <PixelGlyph n={n + 1} />
-                        {item}
+                        <a href={`#${anchor(item.title)}`}>{item.title}</a>
                       </li>
                     ))}
                   </ul>
+                </nav>
+                <div>
+                  {features.items.map((item) => (
+                    <article class="home-feature">
+                      <h3 id={anchor(item.title)}>
+                        {item.title}
+                        {item.status && <span class="badge">{item.status}</span>}
+                      </h3>
+                      <p>{item.body}</p>
+                      {item.visual && <FeatureVisual name={item.visual} />}
+                      <Action link={item.link} slug={slug} kind="more-link" />
+                    </article>
+                  ))}
                 </div>
-              ))}
-            </div>
-          </section>
-        )}
+              </div>
+            </section>
+          )}
 
-        {features && (
-          <section class="home-features" aria-labelledby="home-features-title">
-            <div class="home-section-head">
-              <h2 id="home-features-title" class="home-display">
-                <DisplayText text={features.title} />
-              </h2>
-              {features.lede && <p>{features.lede}</p>}
-            </div>
-            <div class="home-feature-grid">
-              {features.items.map((item) => (
-                <article class="home-feature">
-                  <FeatureVisual name={item.visual} />
-                  <h3>{item.title}</h3>
-                  <p>{item.body}</p>
-                </article>
-              ))}
-            </div>
-          </section>
-        )}
-
-        {plans && (
-          <section class="home-plans" aria-labelledby="home-plans-title">
-            <div class="home-section-head">
-              <h2 id="home-plans-title" class="home-display">
-                <DisplayText text={plans.title} />
-              </h2>
-            </div>
-            <div class="home-plan-grid">
-              {plans.items.map((plan) => (
-                <div class="home-plan">
-                  <div class="home-plan-head">
-                    <h3>{plan.name}</h3>
-                    {plan.status && <span class="home-plan-status">{plan.status}</span>}
+          {plans && (
+            <section aria-labelledby="home-plans">
+              <SectionHead id="home-plans" title={plans.title} lede={plans.lede} />
+              <div class="home-plans">
+                {plans.items.map((plan) => (
+                  <div class="home-plan">
+                    <h3>
+                      {plan.name}
+                      {plan.status && <span class="badge">{plan.status}</span>}
+                    </h3>
+                    <p class="home-price">
+                      {plan.price}
+                      {plan.unit && <span> {plan.unit}</span>}
+                    </p>
+                    <p>{plan.body}</p>
+                    <Action link={plan.cta} slug={slug} kind="more-link" />
                   </div>
-                  <p class="home-plan-price">
-                    <span class="home-display">{plan.price}</span>
-                    {plan.unit && <span class="home-plan-unit">{plan.unit}</span>}
-                  </p>
-                  <p>{plan.body}</p>
-                  <Action link={plan.cta} slug={slug} kind="secondary" />
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
+                ))}
+              </div>
+            </section>
+          )}
 
-        {close && (
-          <section class="home-close" aria-labelledby="home-close-title">
-            <div class="home-field" aria-hidden="true" />
-            <div class="home-close-card">
-              <h2 id="home-close-title" class="home-display">
-                <DisplayText text={close.title} />
+          {questions && (
+            <section class="home-questions" aria-labelledby="home-questions">
+              <h2 id="home-questions" class="display">
+                <TwoTone text={questions.title} />
+              </h2>
+              <div>
+                {questions.items.map(({ q, a }) => (
+                  <details>
+                    <summary>{q}</summary>
+                    <p>{a}</p>
+                  </details>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {close && (
+            <section class="home-close" aria-labelledby="home-close">
+              <Mark class="ghost-mark" />
+              <h2 id="home-close" class="display">
+                <TwoTone text={close.title} />
               </h2>
               {close.command && (
-                <code class="home-command">
-                  <span aria-hidden="true">$ </span>
-                  {close.command}
-                </code>
+                <pre class="home-command">
+                  <code>{close.command}</code>
+                </pre>
               )}
+              {close.note && <p>{close.note}</p>}
               <div class="home-actions">
-                <Action link={close.primary} slug={slug} kind="primary" />
-                <Action link={close.secondary} slug={slug} kind="secondary" />
+                <Action link={close.primary} slug={slug} kind="btn is-primary" />
+                <Action link={close.secondary} slug={slug} kind="more-link" />
               </div>
-            </div>
-          </section>
-        )}
+            </section>
+          )}
+        </main>
 
-        <div class="home-footer">
-          {footer.map((FooterComponent) => (
-            <FooterComponent {...componentData} />
-          ))}
-        </div>
+        <SiteFooter props={componentData} footer={footer} />
       </div>
     )
   },

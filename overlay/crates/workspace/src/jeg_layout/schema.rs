@@ -47,6 +47,8 @@ pub enum Kind {
 pub struct Node {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub floating: Option<super::overlays::Float>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_mode: Option<PanelMode>,
     pub id: String,
     #[serde(rename = "type")]
     pub kind: Kind,
@@ -235,7 +237,7 @@ pub(super) fn valid_id(id: &str) -> bool {
 }
 
 impl Layout {
-    pub(super) fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         ensure!(
             !self.title.trim().is_empty() && self.title.len() <= 100,
             "invalid layout title"
@@ -313,6 +315,12 @@ impl Node {
         );
         if let Some(Header::Mod(slot)) = &self.header {
             slot.validate()?;
+        }
+        if self.panel_mode.is_some() {
+            ensure!(
+                self.content.as_ref().is_some_and(Content::is_project_panel),
+                "panel_mode requires Files or Changes"
+            );
         }
         if self.kind == Kind::Block {
             ensure!(
@@ -458,5 +466,43 @@ impl ModSlot {
             "mod props are too large"
         );
         Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PanelMode {
+    #[default]
+    Normal,
+    Compact,
+    Bare,
+}
+
+impl PanelMode {
+    pub fn slim(self) -> bool {
+        self != Self::Normal
+    }
+    pub fn bare(self) -> bool {
+        self == Self::Bare
+    }
+    pub fn indent(self, configured: f32) -> f32 {
+        match self {
+            Self::Normal => configured,
+            Self::Compact => configured.min(12.),
+            Self::Bare => configured.min(8.),
+        }
+    }
+}
+
+impl Content {
+    pub(super) fn is_project_panel(&self) -> bool {
+        match self {
+            Content::Panel { panel } => matches!(
+                panel.as_str(),
+                "ProjectPanel" | "Project Panel" | "GitPanel"
+            ),
+            Content::Slot { slot } => matches!(slot.as_str(), "space-files" | "space-changes"),
+            _ => false,
+        }
     }
 }

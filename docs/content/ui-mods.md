@@ -1,5 +1,6 @@
 ---
 title: Native UI mods
+tagline: JavaScript in. GPUI out.
 description: Write JavaScript mods that render native GPUI elements in Jeg.
 ---
 
@@ -105,13 +106,59 @@ under `generated/` instead. It never writes `AGENTS.local.md`.
 Jeg also watches the native `settings.json` and `keymap.json`; invalid edits
 leave the last good configuration active. The reload layer monitors and
 validates `layouts/*.json`, `keys.json`, and `programs.json`. Named
-layouts are opt-in. The programs provider reserves `programs.json`.
+layouts are opt-in.
 
 Press **Ctrl+Alt+Shift+Escape** to restore the editor's default bindings
 without parsing your custom key files. Jeg moves `keymap.json` and
 `keys.json` aside as `*.reset-<time>` backups. The recovery hook also
 backs up the active layout and returns to the native workspace.
 It leaves personal notes and other layouts alone.
+
+## Program identity and launchers
+
+Save `programs.json` in the Jeg config directory to change terminal labels,
+icons and launchers live. Deleting the file restores the defaults. A JSON or
+validation error leaves the last valid catalog active and writes
+`programs.json.error`.
+
+```json
+{
+  "programs": {
+    "lazygit": { "name": "Git", "tile": "#f05032" },
+    "review": {
+      "name": "Review 工具", "icon": "🪶", "tint": false,
+      "color": "#ffffff", "tile": "#334155",
+      "match": ["review-dev"], "run": ["review", "--interactive"]
+    }
+  },
+  "shells": ["xonsh"],
+  "interpreters": ["pipx"]
+}
+```
+
+With `panes.read`, use `pane.program` for a terminal or `pane.agent.program`
+for its reported agent. Agent lists and alert views can use the same program
+object. Render `programIcon(program)` from `gpui-kit` beside `program.name`.
+Use a Zed icon name such as `terminal` or a Unicode glyph. An agent report
+wins over a local foreground process, then the stored task command. Remote
+terminals use reports and task metadata. Explicit keys beat aliases except
+for the generic `agent` match used by Cursor.
+
+With `features.read`, read `features.programs.knownAgents` for the current
+project. Each entry has an ID, program, run arguments and nullable `installed`.
+Keep secrets out of `run` because readers can see those arguments. With
+`terminal.open`, invoke `programs.check` to check availability and subscribe
+to `features` for the result. A successful check lasts up to one minute.
+A failed check leaves availability unknown and can be retried immediately.
+Catalog changes invalidate checks.
+
+Use `pane.split` with `{ "launcher": "review" }` to launch by ID with
+`terminal.open`. Each entry with a nonempty `run` array is a separate
+launcher. Use an executable or a supported shell function, without aliases.
+Checks and launches use the project’s Unix shell, interactive on Linux and
+interactive login on macOS and remote hosts. Unknown shells fall back to
+`/bin/sh`. After the program exits, the terminal opens an interactive shell.
+Codex uses `--no-daemon` to keep sessions separate.
 
 ## Contextual shortcuts
 
@@ -167,6 +214,42 @@ maps. Use `{}` to disable Jeg shortcuts and keep the native bindings.
 Use **Layout:** in the command palette to see layout titles and preview
 descriptions, then choose a layout. **Layout: Native Workspace** turns file-defined
 composition off. A fresh profile starts with the native workspace unchanged.
+
+### Shipped workspace controls
+
+Choose **Layout: Jeg Main** or **Layout: Jeg Terminal**. The second layout
+puts an available terminal first and the sidebar on the right. Both keep the
+editor and use the platform window controls. Choose **Layout: Native Workspace**
+to return to the standard editor.
+
+In Spaces, register a saved local workspace. Use **New** to capture a session
+tab or start a terminal beside a specific pane. The ellipsis beside a tab
+renames it. The arrow returns to a recent tab. Use the pane header menu for
+terminal actions, zoom, rename and close. The status bar toggles the sidebar
+and remembers Files and Changes separately for each space until exit.
+Tab and Enter operate buttons. With the tab strip focused, press **N** for
+New. In Spaces, press **S** for the picker. Escape dismisses a dialog.
+
+Use **Duplicate Current** before customizing. Move blocks with their
+`content` intact or give a duplicate a unique layout node ID. The
+`jeg-chrome` mod takes `props.region` set to `spaces`, `agents`, `tabs`,
+`header` or `status`. Place `header` in the editor's pane header to receive
+its pane ID. If you rename the sidebar container, pass its ID as
+`props.sidebar` to Spaces and Status. For custom code, copy the generated
+template from `generated/jeg-chrome/` to `mods/my-chrome/`, review and grant
+its requested permissions, then replace the mod ID in the desired blocks.
+Jeg creates missing layout and template files and preserves existing files.
+
+With `features.read`, `snapshot("features").sessions` reports local spaces
+grouped by `machine`, their tabs, active IDs and recent IDs. Remote sessions
+are unavailable. With `sessions.control`, call `run("session.change", args)`.
+Use `{action:"newSpace"}` or `{action:"newTab"}` for the active workspace,
+`{action:"select",id}`, `{action:"rename",id,name}` or
+`{action:"move",id,index}` for a space or tab. The index starts at zero.
+Use `{action:"files",id}` or `{action:"changes",id}` with the active space
+ID to toggle the native `space-files` or `space-changes` slot.
+
+### Create a layout
 
 Create a layout in Jeg's config directory as `layouts/workbench.json`:
 
@@ -378,6 +461,60 @@ On Windows and Linux, show the system's window buttons with a block:
 
 The block is empty where the system draws the buttons itself.
 
+### Files, Changes and worktrees
+
+This layout places native panels beside the editor and reserves space for a
+read-only preview. It reuses the workspace’s project, selection and Git store.
+
+```json
+{
+  "title": "Repository review",
+  "root": {
+    "id": "review",
+    "type": "row",
+    "dividers": true,
+    "children": [
+      { "id": "files", "type": "block", "panel_mode": "compact",
+        "content": { "panel": "ProjectPanel" }, "size": { "px": 240 } },
+      { "id": "editor", "type": "block", "content": { "tab": "active" } },
+      { "id": "git", "type": "column", "size": { "px": 360 }, "children": [
+        { "id": "changes", "type": "block", "panel_mode": "bare",
+          "content": { "panel": "GitPanel" } },
+        { "id": "review-tools", "type": "block", "content": { "slot": "worktrees" } }
+      ] }
+    ]
+  }
+}
+```
+
+Use `panel_mode` on Files or Changes blocks. `normal` keeps the stock controls.
+`compact` reduces tree indentation and hides the Git tabs and commit footer.
+`bare` also omits sticky folder headers, indent guides and the Changes header.
+For panel visibility controlled by the current space, replace the two panel
+selectors with `{"slot":"space-files"}` and `{"slot":"space-changes"}` and
+set `optional: true` on each block. A panel can occupy one visible block at a time.
+
+Expand folders in Files as usual. After ten seconds without a native scan,
+visible blocks check expanded local directories for added or removed names
+and ask the local Git store to refresh status. Remote roots use the native
+project transport. Hidden blocks stop scheduling checks.
+
+**Preview** snapshots the selected file, including unsaved buffer text.
+**Diff** shows the active repository’s tracked changes against HEAD. Both
+snapshots are read-only and limited to 4 MiB. Click again to refresh.
+The header shows the current branch, tracking counts when available and
+whether the repository has changes.
+
+**Worktrees** opens the native picker. Choose an existing checkout or type
+a name such as `feature/search`. The default `git.worktree_directory` is
+`../worktrees`. A repository named `app` places that checkout under
+`../worktrees/app/feature/search/app` on the repository’s machine.
+**New worktree + terminal** creates a generated-name checkout from the current
+branch and starts a shell there after creation succeeds. **Terminal** opens a
+session in the current workspace. Removing a checkout requires confirmation.
+If Git refuses a dirty removal, cancel to keep the changes. Force deletion
+requires explicit confirmation, including when using the modifier shortcut.
+
 ### Layout options
 
 Add an `options` object at the root of a layout. While that layout is active,
@@ -435,7 +572,7 @@ person's choice even during a fallback. `layout()` still returns the tree as wri
 
 The modules `gpui-kit` and `gpui-base` describe native elements.
 `jeg` exposes permission-checked app data and commands. See the
-[TypeScript declarations](../../overlay/crates/zed/src/ui_mods/api/jeg-ui-mods.d.ts)
+[TypeScript declarations](../../overlay/crates/zed/src/mods/api/jeg-ui-mods.d.ts)
 for the API surface. Import helpers with static relative specifiers such as
 `./lib/counter.js`. Specifiers must stay inside the mod directory and cannot
 pass through symlinks. The import graph is capped at 32 local modules,
@@ -562,7 +699,7 @@ canvas(100, 100).w("100%").h(120)
 
 Define `onKey({ key }, cx)` on the view class to handle unmodified keys while
 the view has focus. Tab, Enter and Space always operate buttons. `cx.now` is
-the current time in milliseconds. A tab or split can close itself with
+the current time in milliseconds. A modal, tab or split can close itself with
 `run("view.close")`, which needs no grant.
 
 One render can describe up to 2,048 elements and 256 KiB of output.
@@ -598,9 +735,15 @@ export default class Rows extends View {
 }
 ```
 
-Only intersecting rows run. `virtual_list` is an alias for `uniform_list`.
+Only intersecting rows run. `virtual_list` accepts the same arguments as
+`uniform_list` or a variable-height index. Import `RowHeights` from
+`gpui-kit` and store `new RowHeights([24, 48, 32])` on the view as
+`this.heights`. Call `virtual_list(this.rows, this.heights, 60, i => String(i))`.
+Rebuild the index when heights change. Each height must be 1–10,000 logical
+pixels. A variable-height viewport may intersect at most 256 rows.
 Each list accepts up to 100,000 rows, 8 million logical pixels of content
-and a positive viewport spanning at most 255 row heights. Use up to 64
+and a positive viewport up to 10,000 logical pixels tall. Fixed-height
+viewports may span at most 255 row heights. Use up to 64
 distinct scroll IDs per view. `handle.metrics()` gives the last render's
 positive offsets x and y, maxX, maxY, width and height, initially zero.
 Call `handle.scrollTo(x, y)` or `handle.scrollToItem(index)` and then
@@ -701,7 +844,8 @@ Project Health does. The host moves the pane and keeps it in the window; return
 | `diagnostics.open` | `run("diagnostics.open")` opens the built-in diagnostics view. |
 | `workspace.open_view` | `run("pane.split", { direction, mod, props })`, `run("tab.open", { mod, props })`, `run("modal.open", { mod, props })`, and `run("overlay.open", { mod, props })` open another instance of the **same mod**. The `mod` field is optional, but `pane.split` needs `mod` or `props`; with neither, it opens a terminal. |
 | `terminal.open` | `run("pane.split", { direction, argv })` opens a terminal beside a pane. `argv` is a program and its exact arguments, without a shell; leave it out to start your usual shell. This lets a mod run programs as you. |
-| `notifications.show` | `run("notification.show", { message })` shows a short, mod-attributed toast. |
+| `notifications.show` | Show attributed [alerts](#alerts-and-feedback) and acknowledge events. |
+| `feedback.open` | Open an empty local feedback draft. |
 | `state.shared` | `shared(key)`, `setShared(key, value)`, and `removeShared(key)` access profile-wide JSON state. |
 | `app.control` | `app.help`, `app.palette`, and `app.settings` open the editor's native surfaces. |
 | `window.control` | `window.minimize`, `window.maximize`, `window.close`, `window.restart`, `window.set_title`, `window.set_visible`. |
@@ -714,6 +858,67 @@ Project Health does. The host moves the pane and keeps it in the window; return
 | `settings.read` | `settings` and `theme` expose configured font sizes, theme name and appearance, not raw settings. |
 | `layouts.read`, `keys.read` | `layouts` lists native center-pane IDs and the active layout name when available; `keys` reports binding count and revision, not keybinding arguments. |
 | `features.read` | `features` contains the public read models registered by optional feature providers. |
+
+### Alerts and feedback
+
+With `notifications.show`, call `run("notification.show", { message: "Saved" })`
+from a click or job. For a structured toast, provide a title, body or both.
+The only registered button is **Open diagnostics**. It also requires
+`diagnostics.open`, which Jeg checks again on click.
+
+```js
+run("notification.show", {
+  title: "Build blocked",
+  body: "Fix the errors to continue.",
+  icon: "warning",
+  level: "error",
+  timeoutMs: 8000,
+  event: "blocked",
+  eventId: "build-42-blocked",
+  action: "diagnostics.open"
+});
+```
+
+Titles allow 120 UTF-8 bytes and bodies 512. Levels are `info`, `warning`
+and `error`. Icons are `check`, `bell` and `warning`. The timeout is
+1–30 seconds in milliseconds and defaults to 5000. Each mod has one
+toast per workspace. Give each `done` or `blocked` event a distinct ID
+(up to 96 bytes). Jeg remembers the last 128 IDs per mod and workspace.
+Call `run("notification.show", { eventId: "build-42-blocked", acknowledged: true })`
+to clear that event. Replaying an acknowledged ID stays quiet.
+
+To opt in, save `alerts.json` beside `ui-mod-permissions.json`. For example,
+this plays both sounds and uses the single-line renderer in the `review`
+layout. Other layouts use a title above the body.
+
+```json
+{
+  "done": true,
+  "blocked": true,
+  "system": false,
+  "attention": false,
+  "badge": false,
+  "compactLayouts": ["review"]
+}
+```
+
+All switches default to off. Missing or invalid preferences use the native
+toast alone. Only background events can play a sound, request window
+attention, show a status bar count and macOS Dock badge, or copy the toast
+text to an OS notification. OS delivery is best effort. The in-app toast
+remains available even when the OS suppresses notifications. Focusing
+the window clears its badges and requests OS notification removal.
+
+With `feedback.open`, `run("feedback.open")` opens a blank local editor.
+Choose, paste or drop up to three PNG screenshots (5 MiB each, at most
+8192 pixels per side and 12 megapixels). Review previews and remove any
+sensitive images. Copy the draft text or individual screenshots manually
+to share them. The mod receives no draft or image data. Jeg collects no
+terminal output and sends nothing from this composer.
+
+`await commands.call("privacy.status")` needs no additional grant. Its
+success value always has `usageMetrics: false` and `diagnosticUploads: false`.
+These settings cannot be enabled through mods.
 
 ### Typed host commands
 
@@ -776,9 +981,63 @@ it uses the active editor window. Choose the profile with the existing
 `--user-data-dir` option. User-initiated view opens require a `mod` ID; that
 mod must already be approved. There is no arbitrary Zed action bridge.
 
+### CLI control and offline checks
+
+```sh
+jeg commands
+jeg commands host.snapshot
+jeg mod check ./mods/my-panel
+jeg app list --profile /absolute/path/to/data
+jeg app status --profile /absolute/path/to/data --window 1
+jeg app do host.snapshot '{"topic":"focus"}' --window 1
+jeg screenshot ./panel.png --window 1
+```
+
+Use `commands` for the user command registry, including argument schemas
+and result types. Pass an ID to see one entry. Both schema lookup and
+`mod check` run the matching editor executable before profile startup.
+Checking a directory explicitly evaluates its modules in QuickJS. Use
+trusted code. The checker reads the manifest, probes any required
+`handleLink` export without calling it, and validates the initial render
+with null props, empty state and no live workspace. It discards staged
+writes and skips jobs and host actions. See `value.deferred` for untested
+behavior. This command grants no permissions and ignores profile selectors.
+
+For a running editor, pass the same data directory used with
+`--user-data-dir` as `--profile`. Use the window IDs from `app list` within
+that profile. Omitting `--window` targets the active window. Status includes
+focus, layout, overlays and configuration errors. `app do` uses the same
+user command permissions as `--host-command`. Use `jeg -- app status` to
+open files whose names would otherwise form a command.
+
+Screenshots require a new output file and a visible window. The response
+contains an absolute PNG path and pixel dimensions. Linux uses XComposite to read the selected
+window's backing pixmap after a fresh frame. Native Wayland readback
+is unavailable. macOS and Windows use GPUI window rendering. A failed
+readback returns an error without falling back to a desktop capture.
+
+```sh
+jeg terminal list --machine local
+jeg terminal run --cwd . -- /bin/cat
+jeg terminal send local:t1 'hello'
+jeg terminal read local:t1 --cursor 0
+jeg terminal label local:t1 task=example
+jeg terminal kill local:t1
+jeg terminal wait local:t1 --timeout 10
+```
+
+Terminal commands use the separate Linux `jegd` service selected by
+`JEG_CORE_HOME`. Replace `t1` with the returned address. A bare address
+uses `local`. Unconnected machines fail without local fallback. Send writes
+literal bytes without adding a newline. Read returns a byte array and a
+next cursor. Wait reports the final status, with a timeout in seconds.
+JSON results use `ok` and either `value` or `error`. Exit codes are 0 for
+success, 1 for rejected commands or validation failures, 2 for CLI usage
+errors and 3 for unavailable endpoints or transport I/O errors.
+
 Jeg bounds VM memory, stack, execution time, output size, and live instances.
 Script callbacks are scoped to their instance and render generation. There are
-no filesystem, network, subprocess, or worker APIs and no JavaScript global
+no unrestricted filesystem, network, subprocess, or worker APIs and no JavaScript global
 timers. These checks limit the host API; the in-process VM is not an OS sandbox for a marketplace. Only
 approve local code you trust.
 
@@ -826,7 +1085,8 @@ export default class Notes extends View {
 - Use `input` for one line and `textarea` for several. Read `handle.value`
   or supply `onChange(value, cx)`. Call `blur(cx)` to return focus to the
   containing mod surface. Remove a handle from the tree when calling
-  `release(cx)`. Further calls throw. Unmounting drops native state.
+  `release(cx)`. Further calls throw. Unmounting clears selection and pending focus requests. Remounting restores
+  the text without reclaiming focus.
 - `code(text, options)` is read-only. Choose `editor` explicitly for editing.
   Both accept a language name or extension, default to line numbers, and
   support `lineNumbers`, `folded`, `wrap` and `autoIndent`. These are local
@@ -840,3 +1100,469 @@ export default class Notes extends View {
   units, so they differ for text such as `é`.
 - Mount each handle at most once, with up to 32 per view. Text counts toward
   the existing 256 KiB serialized tree limit.
+
+## Scoped files
+
+Import `files` from `"jeg"`. Declare each permission in the mod manifest and
+approve it in `ui-mod-permissions.json`. Call the promise methods from a click or
+job. Each returns a command result. Check `ok` before using `value`.
+
+| Permission | API and scope |
+| --- | --- |
+| `files.read` | `files.read(path)` reads local UTF-8 text. `files.asset(path)` reads text relative to this mod's directory. |
+| `files.write` | `files.write(path, expected, text)` replaces an existing local file if its current text exactly matches `expected`. A mismatch returns `stale_version`. |
+| `files.remote_read` | `files.remoteRead(path)` opens indexed text through the active remote project. Dirty buffers, private files, ignored entries and external paths are unavailable. |
+| `files.pick` | `files.pick()` selects a file and `files.pick(true)` selects a folder. Cancellation returns null. Native drop events include `paths` with this permission. |
+| `files.watch` | `files.watch(cx, path, callback)` returns a cancellation function. Pass true as the fourth argument for a remote folder, which also requires `files.remote_read`. |
+
+Use slash-separated paths relative to the first visible worktree on the
+requested machine. Use an empty string to watch its root. Absolute paths,
+parent traversal and symlinks are rejected. Picker and drop paths retain
+native spelling, including Windows and WSL prefixes. Selection gives no
+additional access. Text is limited to 4 KiB and the command queue's JSON
+limit also applies. Writes compare against disk, so save editor changes first.
+
+A watch uses one of the view's eight job slots. It polls once a second,
+delivers the initial folder snapshot and coalesces changes between polls.
+The callback receives a command result mapping immediate child names to
+size, modification time and directory flag. An error stops that watch.
+Closing the view stops all watches. Check mode starts none. Folders with
+more than 128 entries exceed the scan limit. Watches skip `.git`,
+`node_modules` and `target`. Remote polling uses the project's current
+index, so unexpanded or ignored folders can be incomplete.
+
+Dropping paths onto a local terminal quotes them without pressing Enter.
+For a remote terminal, confirm the copy of one local regular file up to
+1 MiB into the first visible remote worktree. Jeg gives the copy a fresh
+name and pastes the remote path only after the transfer succeeds.
+Directories, symlinks and paths containing control characters are refused
+for remote transfers.
+
+## Named process and HTTP operations
+
+A mod must request `effects.run` in its manifest and receive that grant in
+`ui-mod-permissions.json`. Separately, define each allowed operation in
+`ui-mod-effects.json` in Jeg's config directory (64 KiB maximum). The outer
+key is the mod ID. For example, this Linux configuration lets a panel display
+the current UTC time.
+
+```json
+{
+  "clock-panel": {
+    "utc": { "kind": "process", "executable": "/bin/date", "args": ["-u"] }
+  }
+}
+```
+
+```js
+init(_, cx) {
+  if (cx.checking) return;
+  this.job = cx.effect("utc", (fresh, result) => {
+    this.label = result.error ?? result.stdout.trim();
+    fresh.notify();
+  });
+}
+```
+
+Use `cx.effect(name, callback)` during init, events or jobs. Check mode throws
+`effect-disabled`. Cancel with `cx.cancel(jobId)`. Reload and unload discard
+pending callbacks. Each invocation checks the current grant and profile again.
+Cancellation is best effort and cannot undo external changes.
+
+- Process profiles use literal arguments, an empty environment, closed stdin
+  and discarded stderr. Optional absolute local `cwd` defaults to the executable's
+  directory. Windows requires a drive path and an EXE. Only approve trusted
+  binaries, arguments and directories. A program can itself access files and
+  the network or start descendants that survive cancellation. Avoid shells
+  and interpreters. Results contain `kind: "process"`, `stdout` and `exitCode`
+  (null for termination without an exit code).
+- For a GET profile, use `{"kind":"get","url":"https://example.org/status","address":"93.184.216.34"}`
+  with your own HTTPS hostname and its verified public IPv4 address. Update
+  the pin if the service moves. The client uses no proxy, credentials from
+  the editor, or redirects. Results contain `kind: "get"`, `status` and
+  `body`, including for HTTP error statuses. Remote machine routes are unavailable.
+- Four operations may run across the editor at once. Each has a five-second
+  deadline and a 16 KiB stdout or response limit. Text uses UTF-8 with replacement.
+  Failures return `{error}` with `denied` for missing or invalid approval,
+  `busy` at capacity, `start` for setup or process I/O failure, `unreachable`
+  for HTTP transport failure, `timeout` at the deadline or `limit` for excess output.
+
+## Terminal links
+
+Add `terminal.links` to the mod's requested permissions and its local grant.
+A layout visits visible mod blocks in tree order, once per mod. Each mod can
+declare up to 16 rules in `mod.json`. For example, these fields route Rust
+diagnostics to a handler and suppress a particular URL.
+
+```json
+{
+  "name": "Build links",
+  "permissions": ["terminal.links"],
+  "links": [
+    { "kind": "file", "pattern": "\\.rs(:|#|$)" },
+    { "kind": "url", "pattern": "^https://example\\.invalid/", "action": "handled" }
+  ]
+}
+```
+
+Patterns use Rust regex syntax against the original destination, including
+OSC 8 destinations and file URIs. Rules run in declaration order. A static
+`action` can return `"pass"` or `"handled"`. For rules without an action,
+put a standalone `link.js` beside the view's `main.js`.
+
+```js
+/** @type {import("gpui-kit").HandleLink} */
+export function handleLink({ target }) {
+  if (target.kind === "file" && !target.verified) return "handled";
+  return "pass";
+}
+```
+
+The handler gets the original destination, zero-based rule index, target
+and source terminal, machine, cwd, pane, tab and workspace. File targets
+include the path, a canonical local path in `verified` when available, and
+a nullable one-based anchor. A verified literal filename wins over a suffix
+such as `:12:4`. Remote and UNC paths stay unverified.
+
+Checking loads the module and checks its export without calling it. Each
+click uses a fresh synchronous QuickJS context with a 20 ms deadline and
+no imports or host commands. A failure appears in `link.js.error` and skips
+the remaining rules of that mod. Passing continues to the next rule. If no
+handler consumes the click, Zed handles the allowed destination normally.
+
+An OSC 8 destination of `jeg-terminal://local/12` previews live terminal 12
+by selecting its existing workspace tab without requesting keyboard focus.
+Use the source machine ID in place of `local` for remote projects. IDs are
+session-local. Unknown addresses are ignored and plain terminal numbers
+stay text.
+
+## Spaces and session tabs
+
+A space links a saved workspace to a machine. A session tab remembers a
+group of center panes in that workspace. File tabs and their unsaved buffers
+remain under editor control. Closing a session tab removes its saved grouping
+and leaves the editor items open.
+
+Use the native `jeg::SessionCommand` action in your editor keymap. These
+example bindings register the current local workspace, save another group
+without switching to it, and cycle through the groups.
+
+```json
+[
+  {
+    "context": "Workspace",
+    "bindings": {
+      "ctrl-alt-s": ["jeg::SessionCommand", {"command": "new_space"}],
+      "ctrl-alt-t": ["jeg::SessionCommand", {"command": "new_tab", "focus": false}],
+      "ctrl-alt-right": ["jeg::SessionCommand", {"command": "next_tab"}],
+      "ctrl-alt-left": ["jeg::SessionCommand", {"command": "previous_tab"}]
+    }
+  }
+]
+```
+
+Use `next_space` and `previous_space` for other retained projects in the
+window. Switching projects needs native multi-workspace support. Pane layout
+restore requires the saved number of center panes in their original order.
+A missing workspace or incompatible pane group reports an unavailable session.
+
+Other command values include `{"rename_space":"Work"}`,
+`{"rename_tab":"Build"}`, `{"move_space":0}`, `{"move_tab":0}`, and
+`{"select":"<space or tab ID>"}`. Positions start at zero. An empty name
+restores automatic naming. `adopt_label` copies the active terminal's custom
+title. `settle` and `unsettle` mark the current window's selection.
+`close_tab` and `close_space` guard dirty workspaces and ask before removing
+a space or its last tab.
+
+The native action handles local workspaces. Remote revisions, linked mod
+views and kept terminal addresses are available to Rust session providers.
+Live remote and terminal service connections require separate backends.
+
+### Remote machines
+
+Use Remote Projects to connect through a named OpenSSH host or edit a saved
+server. **Copy SSH Login Command** copies the host alias and optional user and
+port. Review it before running it. Custom arguments, port forwards and passwords
+are omitted. The command is unavailable for names requiring shell quoting.
+Resolve host-key warnings with the host administrator before reconnecting.
+
+The native Rust API in `remote::jeg_machines` keeps machine discovery separate
+from opening a project. Pass approved settings and parsed aliases to
+`Machines::discover` and use `list(true)` for persistent views. Callers own
+storage of verified service identities. A changed service identity requires
+explicit acceptance and a fresh verification. This does not override SSH trust.
+
+Service status, onboarding, login, and Jeg service updates require a host
+implementation of `Transport`. Unknown capabilities do not enable updates or
+linger advice. The editor remote-server updater is independent. WSL paths are
+translated only for the selected distro's UNC share. Removing a record does
+not stop the guest. These native operations are unavailable to mod JavaScript.
+
+## Terminal views
+
+Use the session-local `terminal` ID from `panes()` (requires `panes.read`).
+Commands resolve that ID in the addressed workspace and window. A closed
+terminal fails the call. Changes require a focused, writable terminal.
+Use `pane.focus` with `focus.control` to focus it first.
+
+```js
+const pane = panes().find(p => p.focused && p.terminal);
+if (pane) {
+  const result = await commands.call("terminal.snapshot", { terminal: pane.terminal });
+  if (result.ok) {
+    const lines = result.value.rows.map(row => row.cells.map(cell => cell[2]).join(""));
+  }
+}
+```
+
+Every call below takes `{ terminal, ... }`. Request each permission in the
+manifest and approve it locally. Terminal output can include secrets.
+Grant `terminal.input` only to trusted code, since it can execute commands.
+
+| Grant | Commands and additional arguments |
+| --- | --- |
+| `terminal.read` | `terminal.snapshot` reads the last rendered viewport, including unfocused views. |
+| `terminal.control` | `terminal.scroll` takes signed integer `lines` (negative moves up, maximum magnitude 1,000,000). History scrolling is unavailable on the alternate screen. |
+| `terminal.control` | `terminal.select` takes inclusive `anchor` and `head` pairs in zero-based viewport [row, column] order. Either can come first. Optional `unit` is `cell`, `word` or `line`. |
+| `terminal.control` | `terminal.search` takes a native regex `query` up to 256 UTF-8 bytes. Omit it to repeat on that view. Use `reverse: true` to go back. The call acknowledges scheduling. |
+| `terminal.control` | `terminal.motion` takes a vi motion `key` such as `w` or `left` while vi mode is active. `terminal.menu` opens the native context menu at the pointer. |
+| `terminal.control` | `terminal.style` replaces the view's `style`. An empty object resets overrides. |
+| `terminal.copy` | `terminal.copy` copies the selection to the system clipboard. |
+| `terminal.input` | `terminal.key` takes a native `key` such as `ctrl-c` or `enter` outside vi mode. `terminal.paste` sends supplied `text` through native paste handling. It rejects NUL, ESC and more than 64 KiB. Newlines can execute shell commands. |
+
+Each snapshot row has a grid `line`, a `wrap` flag for soft continuation onto
+the next row and `cells` of [column, width, text]. A double-width glyph
+occupies one tuple. Combining characters stay with their base. Selection
+endpoints use grid lines, so subtract `offset` from a viewport row to compare
+it with a selection. `history` counts scrollback lines. Snapshots are limited
+to 65,536 grid cells and 256 KiB of glyph text.
+
+`cellWidth` and `rowHeight` are logical pixels after layout. Style supports
+`font`, `scale` (0.5–3), `padding` (0–64 logical pixels), background `opacity`
+(0–1), `contrast` (1–21), `scroll` multiplier (0.1–20), `ligatures` and
+`scrollbar` (false hides it, true follows native visibility settings).
+On the alternate screen, `bands` lists [viewport row, HSLA] pairs with at
+least 55% explicit background coverage. A dominant `background` enters at
+55% of the grid and persists down to 45% between samples.
+
+Terminal programs cannot read the clipboard through OSC 52. To allow writes,
+set `terminal.osc52_write` to true in user settings. The decoded limit is
+64 KiB. Native image paste delegates to the local application via Ctrl-V
+when the platform supplies an image, including TIFF or BMP where recognized.
+Remote file paste uses the same single-file confirmation as drop.
+Mods cannot fetch clipboard bytes through these commands.
+
+Keyboard input supports negotiated CSI-u disambiguation and basic all-key
+press reporting. Key release reporting, Kitty graphics and image placeholder
+rendering are unverified. The default `rtl: true` keeps native
+bidirectional shaping within text runs. Set `rtl: false` to draw strong RTL
+characters in grid order for programs that already reorder their output.
+Selection and mouse positions always use terminal cells.
+
+### Agent status and navigation
+
+With `features.read`, import `agents()` from `jeg` to read `features.agents`.
+Each row has an opaque `address`, a `kind` of `terminal` or `native`, an
+`app`, program metadata, a status, a Unix millisecond timestamp (`since`),
+`focused`, `pinned` and a nullable `paneId`. The native row represents the
+active Agent panel session. A terminal can report its own status with
+`ESC ] 7501 ; app ; status BEL`. The shorter `7501;status` uses the name
+`agent`. A string terminator (ESC followed by a backslash) also works.
+App names allow up to 64 ASCII letters, digits, dots, underscores or hyphens.
+Output cannot choose the terminal address or trigger commands.
+
+For example, a terminal program can print `printf '\033]7501;example;done\007'`.
+`features.agentStatus` reports the workspace `status` and a `panes` map keyed by pane ID.
+The highest priority is `blocked`, followed by `done`, `working` and `idle`.
+Viewing a done terminal changes it to idle while preserving its timestamp.
+
+With `focus.control`, publish up to 4096 addresses with
+`setAgentOrder(addresses)` from a click or job. The workspace keeps the
+order across mod reloads, skips missing and duplicate addresses and appends
+unlisted agents in model order. Use `run("agent.next")`, `run("agent.prev")`,
+`run("agent.select", { index: 1 })` or `run("agent.focus", { address })`.
+
+On Linux with the terminal service enabled, a child without a pane inherits
+its ancestor's pane. Focusing the child or running `agent.peek` with
+`{ address }` opens a read-only snapshot of its retained output.
+`agent.keep` with `{ address }` requires `terminal.open` and attaches the
+child in a split. With `terminal.control`, use `agent.pin` with
+`{ address, pinned }` or `agent.label` with `{ address, label }` for a
+service terminal. Labels are limited to 128 UTF-8 bytes. A command queues
+the change. Read the snapshot for the confirmed value.
+
+## Persistent local terminals on Linux
+
+Linux builds place `jegd` and `ja` beside the editor. Keep all three together
+when installing or updating Jeg. Run `jegd serve` under your account outside
+the editor, for example as a user service. Start a fresh editor process with
+`JEG_TERMINAL_SERVICE=1` to use it for local interactive shells. Leave that
+variable unset for native terminals. Tasks, remote shells and headless runs
+continue to use their existing backends.
+
+```sh
+export PATH="$PWD/zed/target/debug:$PATH"
+jegd serve &
+JEG_TERMINAL_SERVICE=1 zed
+```
+
+With workspace restoration enabled, reopening a saved service terminal
+reattaches to its live process. Closing the relay leaves the process running.
+Use `ja ls --json` to find it even after closing its tab. The service address
+is separate from the workspace terminal ID used by UI mod commands.
+If the service is unavailable, service requests report an error. Restart
+`jegd` and attach again. A kept session lost to a crash or reboot gets a
+fresh shell in its last recorded directory at the same address. Recovery
+requires an accessible directory and a working default shell. Exited and
+killed sessions stay closed.
+
+```sh
+id=$(ja run --keep --label jeg.space=dev --label jeg.tab=logs -- sh)
+ja send "$id" $'pwd\r'
+ja read "$id" --lines 20
+ja label "$id" purpose=example
+ja attach "$id"
+```
+
+Use `ja keep ID` to enable recovery or `ja park ID` to disable recovery while
+leaving the process running. `ja kill ID` stops it. `ja wait ID` reports its
+final status. A nested `ja run` inherits its parent from `JEG_TERMINAL`.
+Parent exit or kill closes dependent children, including kept ones.
+Pass `--outlive-parent` to start an independent child. Labels are metadata.
+Space and tab placement require a workspace consumer.
+
+The private directory defaults to `~/.local/state/jeg/core-v1`. Set
+`JEG_CORE_HOME` to the same absolute, owner-only directory for all clients
+and the daemon to isolate a profile. The directory contains a Unix socket
+and a metadata journal. Labels and paths are stored in plain text. Keep
+secrets out of labels. Terminal output, launch arguments and environment
+values are excluded from recovery data. Local programs running under your
+user ID can access the service. UI mods retain their existing grants.
+
+Rust consumers use `terminal::jeg_service::Backend` with the Linux `Client`
+or the in-memory `Memory` fake. Attach returns metadata and the first chunk.
+Pass `Frame.next` to Read for subsequent chunks. Each terminal retains the
+last 256 KiB of raw PTY output in memory. Reads return up to 16 KiB and
+flag a stale cursor with `truncated`. Replay can start mid-sequence and
+does not reconstruct a full alternate screen. Input queues hold 64 KiB.
+Both peers check the local UID. Protocol v1 uses a big-endian 32-bit length
+and a JSON pair containing the version and request or result. The maximum
+frame size is 4 MiB. The reference guide describes CLI behavior without a
+wire schema. Compatibility with other binaries named `jegd` is unverified.
+Use the matching pair built with Jeg.
+
+### Jeg updates
+
+With `features.read`, read `features.updates` for the installed editor version
+(`current`), preferred `mode`, installation type, whether the editor can query a
+Jeg feed (`feed`), and native updater `status`. The target `version` and fractional
+download `progress` may be null. `waiting` is true when the title bar offers an
+available release or a restart. The snapshot is null if the updater is absent.
+Mods cannot approve an install, restart the editor, or change the feed.
+`service` is null because the local terminal protocol has no managed upgrade
+that preserves running terminals.
+
+Set `auto_update` to false for manual checks only. With background checks
+enabled, set `jeg_notify_only` to true to wait for a download click. The
+default is automatic installation on eligible bundles. Use **Check for Updates**
+to check manually and **View Release Notes Locally** for the current version.
+
+## Sharing layouts and mods locally
+
+Assemble a clean distribution folder. Include only files you intend to
+share. Export includes every file under the listed mods, including assets.
+Keep credentials, personal state, grant files and machine profiles out of it.
+
+```text
+review-kit/
+  package.json
+  RECIPE.md
+  preview.png
+  keys.json
+  layouts/review.json
+  mods/notes/mod.json
+  mods/notes/main.js
+  mods/notes/icon.txt
+```
+
+Use this format for `package.json`. The two ID lists declare the complete
+set of bundled dependencies. Include at least one layout or mod. Each ID
+uses 1–64 lowercase ASCII letters, digits or hyphens. List any files,
+network destinations, processes and other host changes under `effects`.
+Use an empty array when none apply.
+
+```json
+{
+  "version": 1, "id": "review-kit",
+  "mods": ["notes"], "layouts": ["review"],
+  "effects": ["Read the bundled icon using files.asset"]
+}
+```
+
+Use the normal layout and mod formats. Include a plain-text `RECIPE.md`
+with the following sections.
+
+- **Look** describes colors, typography, spacing and theme.
+- **Interactions** describes clicks, focus, shortcuts and overlays.
+- **Node tree** lists the root, child IDs, sizing and mod slots.
+- **APIs** names requested permissions and why each is needed.
+- **External programs** lists commands, arguments, working directories,
+  network endpoints and file access.
+- **Assumptions** lists supported hosts and required local configuration.
+- **Acceptance checks** gives reproducible steps and expected results.
+
+Both `preview.png` and `keys.json` are optional. Capture a preview using
+`jeg screenshot ./review-kit/preview.png` where supported. Inspect it
+for sensitive content before sharing. Suggested keys are a flat map of
+single global keystrokes to commands delivered to bundled mods.
+
+```json
+{"f8":{"mod":"notes","command":"jump","args":{"line":12}}}
+```
+
+```sh
+jeg mod export ./review-kit ./review-kit.jeg
+jeg mod review ./review-kit.jeg
+jeg mod preview ./review-kit.jeg ./inspect.png
+jeg mod install ./review-kit.jeg
+jeg mod uninstall review-kit
+```
+
+Review, preview and install also accept the folder directly. Pass
+`--profile DATA_DIR` to use an existing profile's config directory.
+Export and preview require new output files. The local archive is a JSON
+array of pairs containing a relative path and an array of byte values.
+The limit is 16 MiB for the serialized archive or total folder contents,
+512 entries and ten directory levels. Use portable ASCII filenames with
+letters, digits, dots, underscores or hyphens. Hidden files, links,
+absolute paths and parent traversal are rejected. Preview checks the PNG
+signature and copies the bytes without displaying or executing them.
+
+Review reads metadata without running scripts. Check the ID mapping,
+manifest requests, key suggestions and author-declared effects. Treat the
+recipe and effects as unverified claims. Inspect the scripts before trusting
+them. Installation prompts before running the offline mod checks in QuickJS,
+which provides no OS sandbox. The installer validates layouts, stages and
+checks all mods, and asks separately about keys and each conflicting global
+binding. Global keys can shadow native shortcuts. Type `yes` to approve.
+
+Collisions receive a numeric suffix, including IDs with leftover grants.
+Use structured references in layout props and key arguments, for example
+`{"mod":"notes","layout":"review","selfOverlay":"notes","asset":"mods/notes/icon.txt"}`.
+These fields follow the renamed IDs. JavaScript stays unchanged. Use
+relative imports, mod-relative asset paths and same-mod overlay calls in
+code. The installer never supplies grants or effect profiles. Approve each
+installed mod under its final ID and select the layout yourself.
+
+Keep the private originals in `.packages/<package-id>` for uninstall.
+Uninstall removes unchanged package files, keeps modified mod directories
+and layouts, and restores prior keys only if the merged file still matches.
+It leaves grants, saved state and stock layouts alone. A second install
+with the same package ID requires uninstalling the first copy.
+
+A single-layout distribution folder can omit `package.json` when it has
+`layout.json` at the top level, a recipe and optional `mods/<id>/`
+directories. The folder name supplies the package and layout ID. Export
+writes an explicit manifest and flags the undeclared effects for review.
+Layouts may also reference the bundled `jeg-chrome` and `project-health`
+mods without shipping copies.

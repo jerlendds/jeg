@@ -101,6 +101,15 @@ impl Files {
 
     pub fn stock(&self, saved: &mut Saved, choices: &mut Choices) -> Result<()> {
         self.dir()?;
+        for (name, body) in [
+            ("jeg-main", include_str!("jeg-main.json")),
+            ("jeg-terminal", include_str!("jeg-terminal.json")),
+        ] {
+            let path = self.layout(name)?;
+            if !self.exists(&path)? {
+                atomic(&path, body.as_bytes(), false)?;
+            }
+        }
         let source = STOCK_SOURCE.as_bytes();
         let stock = self.layout(STOCK)?;
         let baseline = self.root.join(".state/stock-baseline.json");

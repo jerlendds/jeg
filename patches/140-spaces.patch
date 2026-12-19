@@ -1,0 +1,116 @@
+diff --git a/crates/terminal_view/src/terminal_view.rs b/crates/terminal_view/src/terminal_view.rs
+index 5110245fd4ced4653c596f29796008aef0b36aab..6da97864713f35a250d5a2d491e74f15255ca25d 100644
+--- a/crates/terminal_view/src/terminal_view.rs
++++ b/crates/terminal_view/src/terminal_view.rs
+@@ -106,6 +106,14 @@ actions!(
+ pub struct RenameTerminal;
+ 
+ pub fn init(cx: &mut App) {
++    cx.set_global(workspace::jeg_spaces::TerminalInfo(|workspace, cx| {
++        let view = workspace.active_item_as::<TerminalView>(cx)?;
++        let view = view.read(cx);
++        Some((
++            view.terminal().read(cx).working_directory()?,
++            view.custom_title().map(str::to_owned),
++        ))
++    }));
+     terminal_panel::init(cx);
+ 
+     register_serializable_item::<TerminalView>(cx);
+diff --git a/crates/workspace/src/multi_workspace.rs b/crates/workspace/src/multi_workspace.rs
+index 6eb0ffcc9d17250f64b0e509ecf2cef3b62764bd..04facfa1dccf65203afd70777adb510e456c7134 100644
+--- a/crates/workspace/src/multi_workspace.rs
++++ b/crates/workspace/src/multi_workspace.rs
+@@ -341,6 +341,7 @@ struct HeldWorkspace {
+ }
+ 
+ pub struct MultiWorkspace {
++    pub(crate) jeg_window: Option<String>,
+     window_id: WindowId,
+     held: Vec<HeldWorkspace>,
+     project_groups: Vec<ProjectGroupState>,
+@@ -405,6 +406,7 @@ impl MultiWorkspace {
+             workspace.set_multi_workspace(weak_self, active_workspace_id.clone(), cx);
+         });
+         Self {
++            jeg_window: None,
+             window_id: window.window_handle().window_id(),
+             held: vec![HeldWorkspace {
+                 workspace,
+@@ -1583,6 +1585,7 @@ impl MultiWorkspace {
+ 
+     fn serialize_now(&mut self, cx: &mut Context<Self>) -> impl Future<Output = ()> + use<> {
+         let state = MultiWorkspaceState {
++            jeg_window: self.jeg_window.clone(),
+             active_workspace_id: self.workspace().read(cx).database_id(),
+             project_groups: self
+                 .project_groups
+@@ -2281,6 +2284,7 @@ impl Render for MultiWorkspace {
+                 .font(ui_font)
+                 .text_color(text_color)
+                 .on_action(cx.listener(Self::close_window))
++                .on_action(cx.listener(Self::jeg_command))
+                 .when(self.multi_workspace_enabled(cx), |this| {
+                     this.on_action(cx.listener(
+                         |this: &mut Self, _: &ToggleWorkspaceSidebar, window, cx| {
+diff --git a/crates/workspace/src/persistence.rs b/crates/workspace/src/persistence.rs
+index 46b576e441efdc2c4f671887b76a634dc60d2db5..a4338b439ac1bb5725f79c2f1f05edb9b394e770 100644
+--- a/crates/workspace/src/persistence.rs
++++ b/crates/workspace/src/persistence.rs
+@@ -5571,6 +5571,7 @@ mod tests {
+             &kvp,
+             window_10,
+             MultiWorkspaceState {
++                jeg_window: None,
+                 active_workspace_id: Some(WorkspaceId(2)),
+                 project_groups: vec![],
+                 sidebar_open: true,
+@@ -5583,6 +5584,7 @@ mod tests {
+             &kvp,
+             window_20,
+             MultiWorkspaceState {
++                jeg_window: None,
+                 active_workspace_id: Some(WorkspaceId(3)),
+                 project_groups: vec![],
+                 sidebar_open: false,
+diff --git a/crates/workspace/src/persistence/model.rs b/crates/workspace/src/persistence/model.rs
+index 7f74c9124704b1fd736205e090b021985ee4518e..e2c0e89474a383c34974bd57ac7b0afb7dd8f4a0 100644
+--- a/crates/workspace/src/persistence/model.rs
++++ b/crates/workspace/src/persistence/model.rs
+@@ -101,6 +101,8 @@ impl From<SerializedProjectGroup> for ProjectGroupKey {
+ /// Per-window state for a MultiWorkspace, persisted to KVP.
+ #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+ pub struct MultiWorkspaceState {
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub jeg_window: Option<String>,
+     pub active_workspace_id: Option<WorkspaceId>,
+     pub sidebar_open: bool,
+     #[serde(alias = "project_group_keys")]
+diff --git a/crates/workspace/src/workspace.rs b/crates/workspace/src/workspace.rs
+index b1b70ef8c495be1c92582d3e0b57bb04ce8fe0b4..b8a6129a442afbe9885760dbff39c567e4e87569 100644
+--- a/crates/workspace/src/workspace.rs
++++ b/crates/workspace/src/workspace.rs
+@@ -7,6 +7,8 @@ pub mod item;
+ pub mod jeg_layout;
+ #[path = "jeg_panes/mod.rs"]
+ pub mod jeg_panes;
++#[path = "jeg_spaces/mod.rs"]
++pub mod jeg_spaces;
+ mod modal_layer;
+ mod multi_workspace;
+ #[cfg(test)]
+@@ -11255,6 +11257,14 @@ pub async fn apply_restored_multiworkspace_state(
+             .ok();
+     }
+ 
++    if let Some(key) = &state.jeg_window {
++        window_handle
++            .update(cx, |multi_workspace, window, cx| {
++                multi_workspace.restore_jeg_window(key.clone(), window, cx);
++            })
++            .ok();
++    }
++
+     if let Some(sidebar_state) = sidebar_state {
+         window_handle
+             .update(cx, |multi_workspace, window, cx| {

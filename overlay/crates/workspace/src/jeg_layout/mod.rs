@@ -1,16 +1,16 @@
 //! Opt-in composition of existing workspace views. This module never moves
 //! editor items between panes or creates terminal sessions.
 pub mod appearance;
-#[path = "../jeg_overlays/mod.rs"]
-pub mod overlays;
 mod files;
 pub mod options;
+#[path = "../jeg_overlays/mod.rs"]
+pub mod overlays;
 mod render;
 mod schema;
 mod state;
 
 pub(crate) use render::prepare;
-pub use schema::{Content, Header, Layout, ModSlot, Node, Size};
+pub use schema::{Content, Header, Layout, ModSlot, Node, PanelMode, Size};
 pub use state::observe;
 
 use crate::{Toast, Workspace, jeg_panes::BlockFocus, notifications::NotificationId};
@@ -37,6 +37,7 @@ pub struct Resource {
 }
 
 pub struct Providers {
+    pub visible_panel: fn(&Workspace, EntityId, &mut Window, &mut App),
     pub reconcile: fn(&Workspace, Option<(&str, &Layout)>, &mut App),
     pub resolve: fn(&Workspace, &str, &Content, &mut Window, &mut App) -> Option<Resource>,
 }
@@ -140,7 +141,10 @@ pub fn authored(cx: &App) -> Value {
 pub(crate) fn active_key_context(cx: &App) -> Option<String> {
     let layouts = cx.try_global::<Layouts>()?;
     let name = layouts.saved.active.as_ref()?;
-    layouts.entries.contains_key(name).then(|| key_context_id(name))
+    layouts
+        .entries
+        .contains_key(name)
+        .then(|| key_context_id(name))
 }
 
 /// Encode arbitrary layout names as a single GPUI context identifier.
@@ -379,4 +383,10 @@ pub fn execute(command: &str, args: Value, cx: &mut App) -> Result<Value> {
         }
     })?;
     Ok(serde_json::json!({ "accepted": true }))
+}
+
+impl Workspace {
+    pub fn jeg_panel_mode(&self, panel: EntityId) -> Option<PanelMode> {
+        self.jeg_panel_modes.get(&panel).copied()
+    }
 }

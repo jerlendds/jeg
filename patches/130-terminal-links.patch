@@ -1,0 +1,158 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 0d87675..beda741 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -23228,6 +23228,7 @@ dependencies = [
+  "proto",
+  "rayon",
+  "recent_projects",
++ "regex",
+  "release_channel",
+  "remote",
+  "remote_server",
+diff --git a/crates/terminal/src/alacritty/hyperlinks.rs b/crates/terminal/src/alacritty/hyperlinks.rs
+index a790f2a..5088f59 100644
+--- a/crates/terminal/src/alacritty/hyperlinks.rs
++++ b/crates/terminal/src/alacritty/hyperlinks.rs
+@@ -32,6 +32,7 @@ pub(crate) struct RegexSearches {
+ 
+ #[derive(Clone, Debug, Eq, PartialEq)]
+ pub(crate) struct HyperlinkMatch {
++    pub(crate) original_uri: Option<String>,
+     pub(crate) text: String,
+     pub(crate) is_url: bool,
+     pub(crate) range: Range,
+@@ -40,6 +41,7 @@ pub(crate) struct HyperlinkMatch {
+ impl From<(String, bool, Match)> for HyperlinkMatch {
+     fn from((text, is_url, range): (String, bool, Match)) -> Self {
+         Self {
++            original_uri: None,
+             text,
+             is_url,
+             range: Range::from_alacritty(range),
+@@ -179,6 +181,7 @@ fn normalize_hyperlink_match(
+             if let Ok(url) = Url::parse(&maybe_url_or_path) {
+                 if let Ok(path) = url.to_file_path_ext(path_style) {
+                     return HyperlinkMatch {
++                        original_uri: Some(maybe_url_or_path.clone()),
+                         text: path.to_string_lossy().into_owned(),
+                         is_url: false,
+                         range,
+@@ -187,6 +190,7 @@ fn normalize_hyperlink_match(
+                     && path_style.is_posix()
+                 {
+                     return HyperlinkMatch {
++                        original_uri: Some(maybe_url_or_path.clone()),
+                         text: path,
+                         is_url: false,
+                         range,
+@@ -196,12 +200,14 @@ fn normalize_hyperlink_match(
+             // Fallback: strip file:// prefix if URL parsing fails
+             let path = maybe_url_or_path.trim_prefix("file://");
+             HyperlinkMatch {
++                original_uri: Some(maybe_url_or_path.clone()),
+                 text: path.to_string(),
+                 is_url: false,
+                 range,
+             }
+         } else {
+             HyperlinkMatch {
++                original_uri: None,
+                 text: maybe_url_or_path,
+                 is_url: true,
+                 range,
+@@ -209,6 +215,7 @@ fn normalize_hyperlink_match(
+         }
+     } else {
+         HyperlinkMatch {
++            original_uri: None,
+             text: maybe_url_or_path,
+             is_url: false,
+             range,
+diff --git a/crates/terminal/src/terminal.rs b/crates/terminal/src/terminal.rs
+index 9d62f87..22803f4 100644
+--- a/crates/terminal/src/terminal.rs
++++ b/crates/terminal/src/terminal.rs
+@@ -670,7 +670,7 @@ pub enum Event {
+     BlinkChanged(bool),
+     SelectionsChanged,
+     NewNavigationTarget(Option<MaybeNavigationTarget>),
+-    Open(MaybeNavigationTarget),
++    Open((MaybeNavigationTarget, String)),
+ }
+ 
+ #[derive(Clone, Debug, PartialEq, Eq)]
+@@ -1888,6 +1888,7 @@ impl Terminal {
+         cx: &mut Context<Self>,
+     ) {
+         let HyperlinkMatch {
++            original_uri,
+             text: maybe_url_or_path,
+             is_url,
+             range,
+@@ -1917,7 +1918,7 @@ impl Terminal {
+         };
+ 
+         if open {
+-            cx.emit(Event::Open(target));
++            cx.emit(Event::Open((target, original_uri.unwrap_or(maybe_url_or_path))));
+         } else {
+             self.update_selected_word(prev_hovered_word, range, maybe_url_or_path, target, cx);
+         }
+@@ -2986,6 +2987,10 @@ impl Terminal {
+         })
+     }
+ 
++    pub fn is_remote_terminal(&self) -> bool {
++        self.is_remote_terminal
++    }
++
+     pub fn working_directory(&self) -> Option<PathBuf> {
+         if self.is_remote_terminal {
+             // We can't yet reliably detect the working directory of a shell on the
+diff --git a/crates/terminal_view/src/terminal_view.rs b/crates/terminal_view/src/terminal_view.rs
+index bf9d404..5110245 100644
+--- a/crates/terminal_view/src/terminal_view.rs
++++ b/crates/terminal_view/src/terminal_view.rs
+@@ -1272,6 +1272,17 @@ fn terminal_rerun_override(task: &TaskId) -> zed_actions::Rerun {
+     }
+ }
+ 
++pub struct TerminalLinkHandler(pub fn(
++    &MaybeNavigationTarget,
++    &str,
++    &Entity<Terminal>,
++    &WeakEntity<Workspace>,
++    &mut Window,
++    &mut Context<TerminalView>,
++) -> bool);
++
++impl gpui::Global for TerminalLinkHandler {}
++
+ fn subscribe_for_terminal_events(
+     terminal: &Entity<Terminal>,
+     workspace: WeakEntity<Workspace>,
+@@ -1389,7 +1400,10 @@ fn subscribe_for_terminal_events(
+                     }
+                 }
+ 
+-                Event::Open(maybe_navigation_target) => match maybe_navigation_target {
++                Event::Open((target, original))
++                    if cx.try_global::<TerminalLinkHandler>().map(|hook| hook.0)
++                        .is_some_and(|hook| hook(target, original, &terminal, &workspace, window, cx)) => {}
++                Event::Open((maybe_navigation_target, _)) => match maybe_navigation_target {
+                     MaybeNavigationTarget::Url(url) => cx.open_url(url),
+                     MaybeNavigationTarget::PathLike(path_like_target) => open_path_like_target(
+                         &workspace,
+diff --git a/crates/zed/Cargo.toml b/crates/zed/Cargo.toml
+index bf99c9e..2aef4e0 100644
+--- a/crates/zed/Cargo.toml
++++ b/crates/zed/Cargo.toml
+@@ -183,6 +183,7 @@ project_bookmarks.workspace = true
+ prompt_store.workspace = true
+ proto.workspace = true
+ recent_projects.workspace = true
++regex.workspace = true
+ release_channel.workspace = true
+ remote.workspace = true
+ repl.workspace = true

@@ -1,0 +1,435 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index beda741fee0eba1584a9ce01287a1e35fcff5d35..c70a30c1c0c4d2843b9d778de271e93342911eaa 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -18666,6 +18666,7 @@ dependencies = [
+  "theme",
+  "theme_settings",
+  "ui",
++ "unicode-bidi",
+  "util",
+  "workspace",
+  "zed_actions",
+diff --git a/crates/settings/src/vscode_import.rs b/crates/settings/src/vscode_import.rs
+index fd84a97541d592038d7c1f0a1ddf56d0a231e151..32ee908baaba68dca05e2d9328e7b564bb143ca4 100644
+--- a/crates/settings/src/vscode_import.rs
++++ b/crates/settings/src/vscode_import.rs
+@@ -938,6 +938,7 @@ impl VsCodeSettings {
+                     }
+                 }),
+             button: None,
++            osc52_write: None,
+             copy_on_select: self.read_bool("terminal.integrated.copyOnSelection"),
+             cursor_shape: self.read_enum("terminal.integrated.cursorStyle", |s| match s {
+                 "block" => Some(CursorShapeContent::Block),
+diff --git a/crates/settings_content/src/terminal.rs b/crates/settings_content/src/terminal.rs
+index 1418b23dcc110f59b495f04946e487e96a163dc5..ec51f0bd81b4a5ac44ec7d446cf359cd04ab94b1 100644
+--- a/crates/settings_content/src/terminal.rs
++++ b/crates/settings_content/src/terminal.rs
+@@ -163,6 +163,9 @@ pub struct TerminalSettingsContent {
+     ///
+     /// Default: false
+     pub copy_on_select: Option<bool>,
++    /// Allow terminal programs to write up to 64 KiB to the clipboard via OSC 52.
++    /// Reads are always disabled. Defaults to false.
++    pub osc52_write: Option<bool>,
+     /// Whether to keep the text selection after copying it to the clipboard.
+     ///
+     /// Default: true
+@@ -242,7 +245,7 @@ crate::fallible_options::flattened_deserialize!(TerminalSettingsContent {
+     sections: { project },
+     options: {
+         font_size, font_family, font_fallbacks, line_height, font_features, font_weight,
+-        cursor_shape, blinking, alternate_scroll, option_as_meta, copy_on_select,
++        cursor_shape, blinking, alternate_scroll, option_as_meta, copy_on_select, osc52_write,
+         keep_selection_on_copy, open_links_in_mouse_mode, button, dock, starts_open, flexible,
+         default_width, default_height, max_scroll_history_lines, scroll_multiplier, toolbar,
+         scrollbar, minimum_contrast, show_count_badge, bell,
+diff --git a/crates/terminal/src/alacritty.rs b/crates/terminal/src/alacritty.rs
+index 56803d65ca62a6de58675b6c4853e873242a14e3..91b4ee63c80055715e1d78b26ba172051215c930 100644
+--- a/crates/terminal/src/alacritty.rs
++++ b/crates/terminal/src/alacritty.rs
+@@ -141,6 +141,8 @@ pub(super) fn pty_term_config(
+         scrolling_history,
+         default_cursor_style: alacritty_cursor_style(cursor_shape),
+         semantic_escape_chars: format!("{SEMANTIC_ESCAPE_CHARS}─"),
++        osc52: Osc52::OnlyCopy,
++        kitty_keyboard: true,
+         ..Config::default()
+     }
+ }
+@@ -360,7 +362,7 @@ impl From<AlacTermEvent> for TerminalBackendEvent {
+             AlacTermEvent::Title(title) => Self::Title(title),
+             AlacTermEvent::ResetTitle => Self::ResetTitle,
+             AlacTermEvent::ClipboardStore(_, data) => Self::ClipboardStore(data),
+-            AlacTermEvent::ClipboardLoad(_, format) => Self::ClipboardLoad(format),
++            AlacTermEvent::ClipboardLoad(..) => Self::ClipboardLoad,
+             AlacTermEvent::ColorRequest(index, format) => Self::ColorRequest(index, format),
+             AlacTermEvent::PtyWrite(output) => Self::PtyWrite(output),
+             AlacTermEvent::TextAreaSizeRequest(format) => {
+@@ -557,6 +559,20 @@ impl Cell {
+     }
+ 
+     #[inline]
++    pub fn wraps_line(&self) -> bool {
++        self.cell.flags.contains(Flags::WRAPLINE)
++    }
++
++    pub fn grid_width(&self) -> usize {
++        if self.cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
++            0
++        } else if self.cell.flags.contains(Flags::WIDE_CHAR) {
++            2
++        } else {
++            1
++        }
++    }
++
+     pub fn is_wide_char_spacer(&self) -> bool {
+         self.cell.flags.contains(Flags::WIDE_CHAR_SPACER)
+     }
+@@ -660,6 +676,8 @@ impl Modes {
+         );
+         add_alacritty_mode(&mut mode, self, Self::MOUSE_DRAG, TermMode::MOUSE_DRAG);
+         add_alacritty_mode(&mut mode, self, Self::MOUSE_MOTION, TermMode::MOUSE_MOTION);
++        add_alacritty_mode(&mut mode, self, Self::DISAMBIGUATE, TermMode::DISAMBIGUATE_ESC_CODES);
++        add_alacritty_mode(&mut mode, self, Self::REPORT_ALL_KEYS, TermMode::REPORT_ALL_KEYS_AS_ESC);
+         add_alacritty_mode(&mut mode, self, Self::VI, TermMode::VI);
+         mode
+     }
+@@ -753,6 +771,8 @@ fn terminal_modes_from_alacritty(mode: TermMode) -> Modes {
+         TermMode::MOUSE_MOTION,
+         Modes::MOUSE_MOTION,
+     );
++    add_terminal_mode(&mut terminal_modes, mode, TermMode::DISAMBIGUATE_ESC_CODES, Modes::DISAMBIGUATE);
++    add_terminal_mode(&mut terminal_modes, mode, TermMode::REPORT_ALL_KEYS_AS_ESC, Modes::REPORT_ALL_KEYS);
+     add_terminal_mode(&mut terminal_modes, mode, TermMode::VI, Modes::VI);
+     terminal_modes
+ }
+diff --git a/crates/terminal/src/mappings/keys.rs b/crates/terminal/src/mappings/keys.rs
+index b67d0ad7ec7160ad293723d8f52d65a430a82a2a..37286ec539f246ebada29a4c7de3569780130b74 100644
+--- a/crates/terminal/src/mappings/keys.rs
++++ b/crates/terminal/src/mappings/keys.rs
+@@ -1,3 +1,5 @@
++mod jeg_keys;
++
+ use std::borrow::Cow;
+ 
+ /// The mappings defined in this file where created from reading the alacritty source
+@@ -49,6 +51,11 @@ pub(crate) fn to_esc_str(
+     mode: Modes,
+     option_as_meta: bool,
+ ) -> Option<Cow<'static, str>> {
++    if mode.intersects(Modes::DISAMBIGUATE | Modes::REPORT_ALL_KEYS)
++        && let Some(sequence) = jeg_keys::encode(keystroke, mode, modifier_code(keystroke))
++    {
++        return Some(Cow::Owned(sequence));
++    }
+     let modifiers = TerminalModifiers::new(keystroke);
+ 
+     // Manual Bindings including modifiers
+diff --git a/crates/terminal/src/terminal.rs b/crates/terminal/src/terminal.rs
+index 22803f4b707183077ec2db42a9103ff986949848..1718a3e59411095e33eb6514949622c2be1bbb8a 100644
+--- a/crates/terminal/src/terminal.rs
++++ b/crates/terminal/src/terminal.rs
+@@ -372,6 +372,8 @@ impl Modes {
+     pub const MOUSE_REPORT_CLICK: Self = Self(1 << 13);
+     pub const MOUSE_DRAG: Self = Self(1 << 14);
+     pub const MOUSE_MOTION: Self = Self(1 << 15);
++    pub const DISAMBIGUATE: Self = Self(1 << 18);
++    pub const REPORT_ALL_KEYS: Self = Self(1 << 21);
+     pub const VI: Self = Self(1 << 16);
+     pub const MOUSE_MODE: Self =
+         Self(Self::MOUSE_REPORT_CLICK.0 | Self::MOUSE_DRAG.0 | Self::MOUSE_MOTION.0);
+@@ -711,7 +713,8 @@ enum InternalEvent {
+     MoveViCursorToPoint(Point),
+ }
+ 
+-type ClipboardFormatter = Arc<dyn Fn(&str) -> String + Sync + Send + 'static>;
++mod jeg_clipboard;
++
+ type ColorFormatter = Arc<dyn Fn(Rgb) -> String + Sync + Send + 'static>;
+ type TextAreaSizeFormatter = Arc<dyn Fn(TerminalBounds) -> String + Sync + Send + 'static>;
+ 
+@@ -721,7 +724,7 @@ pub(crate) enum TerminalBackendEvent {
+     Title(String),
+     ResetTitle,
+     ClipboardStore(String),
+-    ClipboardLoad(ClipboardFormatter),
++    ClipboardLoad,
+     ColorRequest(usize, ColorFormatter),
+     PtyWrite(String),
+     TextAreaSizeRequest(TextAreaSizeFormatter),
+@@ -738,8 +741,8 @@ impl fmt::Debug for TerminalBackendEvent {
+             Self::MouseCursorDirty => f.write_str("MouseCursorDirty"),
+             Self::Title(title) => write!(f, "Title({title})"),
+             Self::ResetTitle => f.write_str("ResetTitle"),
+-            Self::ClipboardStore(data) => write!(f, "ClipboardStore({data})"),
+-            Self::ClipboardLoad(_) => f.write_str("ClipboardLoad"),
++            Self::ClipboardStore(_) => f.write_str("ClipboardStore"),
++            Self::ClipboardLoad => f.write_str("ClipboardLoad"),
+             Self::ColorRequest(index, _) => write!(f, "ColorRequest({index})"),
+             Self::PtyWrite(output) => write!(f, "PtyWrite({output})"),
+             Self::TextAreaSizeRequest(_) => f.write_str("TextAreaSizeRequest"),
+@@ -1664,18 +1667,11 @@ impl Terminal {
+                 cx.emit(Event::BreadcrumbsChanged);
+             }
+             TerminalBackendEvent::ClipboardStore(data) => {
+-                cx.write_to_clipboard(ClipboardItem::new_string(data))
+-            }
+-            TerminalBackendEvent::ClipboardLoad(format) => {
+-                self.write_to_pty(
+-                    match &cx.read_from_clipboard().and_then(|item| item.text()) {
+-                        // The terminal only supports pasting strings, not images.
+-                        Some(text) => format(text),
+-                        _ => format(""),
+-                    }
+-                    .into_bytes(),
+-                )
++                if jeg_clipboard::can_write(TerminalSettings::get_global(cx).osc52_write, &data) {
++                    cx.write_to_clipboard(ClipboardItem::new_string(data))
++                }
+             }
++            TerminalBackendEvent::ClipboardLoad => {}
+             TerminalBackendEvent::PtyWrite(out) => self.write_to_pty(out.into_bytes()),
+             TerminalBackendEvent::TextAreaSizeRequest(format) => {
+                 self.write_to_pty(format(self.last_content.terminal_bounds).into_bytes())
+@@ -2098,6 +2094,20 @@ impl Terminal {
+         }
+     }
+ 
++    pub fn select_cells(&mut self, anchor: Point, head: Point, unit: &str) -> bool {
++        let ty = match unit {
++            "cell" => SelectionType::Simple,
++            "word" => SelectionType::Semantic,
++            "line" => SelectionType::Lines,
++            _ => return false,
++        };
++        let (left, right) = (SelectionSide::Left, SelectionSide::Right);
++        let mut selection = Selection::new(ty, anchor, if anchor <= head { left } else { right });
++        selection.update(head, if anchor <= head { right } else { left });
++        self.set_selection(Some(selection));
++        true
++    }
++
+     pub fn select_all(&mut self) {
+         let term = self.term.lock();
+         let range = full_content_range(&term);
+diff --git a/crates/terminal/src/terminal_settings.rs b/crates/terminal/src/terminal_settings.rs
+index 6464d49e692db2958682bd60541f343dcabddefe..5a19aabf61552df64b6e2175e6faca930b1576a4 100644
+--- a/crates/terminal/src/terminal_settings.rs
++++ b/crates/terminal/src/terminal_settings.rs
+@@ -34,6 +34,7 @@ pub struct TerminalSettings {
+     pub alternate_scroll: AlternateScroll,
+     pub option_as_meta: bool,
+     pub copy_on_select: bool,
++    pub osc52_write: bool,
+     pub keep_selection_on_copy: bool,
+     pub open_links_in_mouse_mode: bool,
+     pub button: bool,
+@@ -105,6 +106,7 @@ impl settings::Settings for TerminalSettings {
+             blinking: user_content.blinking.unwrap(),
+             alternate_scroll: user_content.alternate_scroll.unwrap(),
+             option_as_meta: user_content.option_as_meta.unwrap(),
++            osc52_write: user_content.osc52_write.unwrap_or(false),
+             copy_on_select: user_content.copy_on_select.unwrap(),
+             keep_selection_on_copy: user_content.keep_selection_on_copy.unwrap(),
+             open_links_in_mouse_mode: user_content.open_links_in_mouse_mode.unwrap(),
+diff --git a/crates/terminal_view/Cargo.toml b/crates/terminal_view/Cargo.toml
+index de0b777ee3093fc39eeb7a7b386ce4f52dd7eadf..badb0d38b7d80fb210c3e53063c97c999aca7c94 100644
+--- a/crates/terminal_view/Cargo.toml
++++ b/crates/terminal_view/Cargo.toml
+@@ -43,6 +43,7 @@ terminal.workspace = true
+ theme.workspace = true
+ theme_settings.workspace = true
+ ui.workspace = true
++unicode-bidi = "0.3"
+ util.workspace = true
+ workspace.workspace = true
+ zed_actions.workspace = true
+diff --git a/crates/terminal_view/src/terminal_element.rs b/crates/terminal_view/src/terminal_element.rs
+index 72a704d5aef730d59cab990f3f5474b4b8e03396..7c75395190189411e1e875d1988f813159c74012 100644
+--- a/crates/terminal_view/src/terminal_element.rs
++++ b/crates/terminal_view/src/terminal_element.rs
+@@ -447,6 +447,22 @@ impl TerminalElement {
+         Vec<LayoutRect>,
+         Vec<BatchedTextRun>,
+         Vec<BlockElementLayoutRect>,
++    ) {
++        Self::layout_grid_with_direction(grid, start_line_offset, text_style, hyperlink, minimum_contrast, true, cx)
++    }
++
++    fn layout_grid_with_direction<T: TerminalLayoutCell>(
++        grid: impl Iterator<Item = T>,
++        start_line_offset: i32,
++        text_style: &TextStyle,
++        hyperlink: Option<(HighlightStyle, &Range)>,
++        minimum_contrast: f32,
++        rtl: bool,
++        cx: &App,
++    ) -> (
++        Vec<LayoutRect>,
++        Vec<BatchedTextRun>,
++        Vec<BlockElementLayoutRect>,
+     ) {
+         let start_time = Instant::now();
+         let theme = cx.theme();
+@@ -560,7 +576,8 @@ impl TerminalElement {
+ 
+                         // Try to batch with existing run
+                         if let Some(ref mut batch) = current_batch {
+-                            if batch.can_append(&cell_style)
++                            if (rtl || !super::jeg_terminal::is_rtl(character))
++                                && batch.can_append(&cell_style)
+                                 && batch.start_point.line == cell_point.line
+                                 && batch.start_point.column + batch.cell_count as i32
+                                     == cell_point.column
+@@ -1202,13 +1219,16 @@ impl Element for TerminalElement {
+                 let buffer_font_size = settings.buffer_font_size(cx);
+ 
+                 let terminal_settings = TerminalSettings::get_global(cx);
+-                let minimum_contrast = terminal_settings.minimum_contrast;
++                let surface = &self.terminal_view.read(cx).surface.style;
++                let rtl = surface.rtl;
++                let minimum_contrast = surface.contrast.unwrap_or(terminal_settings.minimum_contrast);
+ 
+                 let font_family = terminal_settings.font_family.as_ref().map_or_else(
+                     || settings.buffer_font.family.clone(),
+                     |font_family| font_family.0.clone().into(),
+                 );
+ 
++                let font_family = surface.font.clone().map(Into::into).unwrap_or(font_family);
+                 let font_fallbacks = terminal_settings
+                     .font_fallbacks
+                     .as_ref()
+@@ -1221,6 +1241,11 @@ impl Element for TerminalElement {
+                     .unwrap_or(&FontFeatures::disable_ligatures())
+                     .clone();
+ 
++                let font_features = match surface.ligatures {
++                    Some(true) => FontFeatures::default(),
++                    Some(false) => FontFeatures::disable_ligatures(),
++                    None => font_features,
++                };
+                 let font_weight = terminal_settings.font_weight.unwrap_or_default();
+ 
+                 let line_height = terminal_settings.line_height.value();
+@@ -1236,6 +1261,7 @@ impl Element for TerminalElement {
+                         }),
+                 };
+ 
++                let font_size = font_size * surface.scale;
+                 let theme = cx.theme().clone();
+ 
+                 let link_style = HighlightStyle {
+@@ -1437,7 +1463,7 @@ impl Element for TerminalElement {
+                 } else if intersection == content_bounds {
+                     // Fast path: terminal fully visible, no clipping needed.
+                     // Avoid grouping/allocation overhead by streaming cells directly.
+-                    TerminalElement::layout_grid(
++                    TerminalElement::layout_grid_with_direction(
+                         cells.iter(),
+                         0,
+                         &text_style,
+@@ -1445,6 +1471,7 @@ impl Element for TerminalElement {
+                             .as_ref()
+                             .map(|hover_match| (link_style, hover_match)),
+                         minimum_contrast,
++                        rtl,
+                         cx,
+                     )
+                 } else {
+@@ -1459,7 +1486,7 @@ impl Element for TerminalElement {
+                     let visible_row_count =
+                         f32::from((intersection.size.height / line_height_px).ceil()) as usize + 1;
+ 
+-                    TerminalElement::layout_grid(
++                    TerminalElement::layout_grid_with_direction(
+                         // Group cells by line and filter to only the visible screen rows.
+                         // skip() and take() work on enumerated line groups (screen position),
+                         // making this work regardless of the actual cell.point.line values.
+@@ -1476,6 +1503,7 @@ impl Element for TerminalElement {
+                             .as_ref()
+                             .map(|hover_match| (link_style, hover_match)),
+                         minimum_contrast,
++                        rtl,
+                         cx,
+                     )
+                 };
+diff --git a/crates/terminal_view/src/terminal_view.rs b/crates/terminal_view/src/terminal_view.rs
+index 5110245fd4ced4653c596f29796008aef0b36aab..b3d56c94b96af81c278dff3e92c194e0e3e9ef8a 100644
+--- a/crates/terminal_view/src/terminal_view.rs
++++ b/crates/terminal_view/src/terminal_view.rs
+@@ -1,4 +1,5 @@
+ mod jeg_drop;
++mod jeg_terminal;
+ mod persistence;
+ pub mod terminal_element;
+ pub mod terminal_panel;
+@@ -146,6 +147,7 @@ pub struct TerminalView {
+     /// background paints over the container's corners. Only the background is
+     /// rounded, terminal content isn't clipped.
+     background_corner_radii: Option<Corners<Rems>>,
++    pub(crate) surface: jeg_terminal::Surface,
+     content_top_padding: Rems,
+     read_only: bool,
+     // Explicit override for whether workspace-specific context menu actions are shown.
+@@ -291,6 +293,7 @@ impl TerminalView {
+             hover_tooltip_update: Task::ready(()),
+             mode: TerminalMode::Standalone,
+             background_corner_radii: None,
++            surface: Default::default(),
+             content_top_padding: Rems::ZERO,
+             read_only: false,
+             show_workspace_actions: None,
+@@ -788,7 +791,7 @@ impl TerminalView {
+         self.terminal.update(cx, |term, cx| {
+             term.scroll_wheel(
+                 event,
+-                TerminalSettings::get_global(cx).scroll_multiplier.max(0.01),
++                self.surface.style.scroll.unwrap_or(TerminalSettings::get_global(cx).scroll_multiplier).max(0.01),
+                 self.mouse_input_mode(),
+             )
+         });
+@@ -1058,10 +1061,18 @@ impl TerminalView {
+ 
+         match clipboard.entries().first() {
+             Some(ClipboardEntry::Image(image)) if !image.bytes.is_empty() => {
+-                self.forward_ctrl_v(cx);
++                if !self.terminal.read(cx).is_remote_terminal() {
++                    self.forward_ctrl_v(cx);
++                }
+             }
+             Some(ClipboardEntry::ExternalPaths(paths)) => {
+-                self.add_paths_to_terminal(paths.paths(), window, cx);
++                if let Some(project) = self.project.upgrade() {
++                    if project.read(cx).is_local() && !self.terminal.read(cx).is_remote_terminal() {
++                        self.add_paths_to_terminal(paths.paths(), window, cx);
++                    } else {
++                        self.offer_remote_copy(project, paths.paths(), window, cx);
++                    }
++                }
+             }
+             _ => {
+                 if let Some(text) = clipboard.text() {
+@@ -1615,8 +1626,9 @@ impl Render for TerminalView {
+                     .child(
+                         div()
+                             .size_full()
+-                            .pt(self.content_top_padding)
+-                            .bg(cx.theme().colors().terminal_background)
++                            .p(gpui::px(self.surface.style.padding))
++                            .pt(self.content_top_padding.to_pixels(window.rem_size()) + gpui::px(self.surface.style.padding))
++                            .bg(cx.theme().colors().terminal_background.opacity(self.surface.style.opacity))
+                             .rounded_tl(content_corner_radii.top_left)
+                             .rounded_tr(content_corner_radii.top_right)
+                             .rounded_bl(content_corner_radii.bottom_left)
+@@ -1632,7 +1644,7 @@ impl Render for TerminalView {
+                                 self.mode.clone(),
+                             )),
+                     )
+-                    .when(content_mode.is_scrollable(), |div| {
++                    .when(self.surface.style.scrollbar && content_mode.is_scrollable(), |div| {
+                         let colors = cx.theme().colors();
+                         div.custom_scrollbars(
+                             Scrollbars::for_settings::<TerminalScrollbarSettingsWrapper>()

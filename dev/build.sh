@@ -40,4 +40,8 @@ else
 fi
 
 cd -- "$ZED_DIR"
-cargo build --locked --package zed --bin zed "$@"
+targets=(--package zed --bin zed)
+if [[ $(uname -s) == Linux && -f crates/jeg_core/Cargo.toml ]]; then
+  targets+=(--package jeg_core --bin jegd --bin ja)
+fi
+cargo build --locked "${targets[@]}" "$@"

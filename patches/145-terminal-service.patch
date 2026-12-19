@@ -1,0 +1,353 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index beda741fee0eba1584a9ce01287a1e35fcff5d35..2d8061b5b1f47196f15a9ec9ee243ec42dc5e945 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -9160,6 +9160,16 @@ version = "1.0.18"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
+ 
++[[package]]
++name = "jeg_core"
++version = "0.1.0"
++dependencies = [
++ "anyhow",
++ "libc",
++ "serde",
++ "serde_json",
++]
++
+ [[package]]
+ name = "jiff"
+ version = "0.2.15"
+@@ -18598,6 +18608,7 @@ dependencies = [
+  "futures-lite 2.6.1",
+  "gpui",
+  "itertools 0.14.0",
++ "jeg_core",
+  "libc",
+  "log",
+  "parking_lot",
+diff --git a/Cargo.toml b/Cargo.toml
+index 93ac3200ca454dca30d1020cc93ca996aff4889a..c595ed0b3adaa402d2b4699a7004ab0b35ca7267 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -201,6 +201,7 @@ members = [
+     "crates/tasks_ui",
+     "crates/telemetry",
+     "crates/telemetry_events",
++    "crates/jeg_core",
+     "crates/terminal",
+     "crates/terminal_view",
+     "crates/text",
+diff --git a/crates/project/src/terminals.rs b/crates/project/src/terminals.rs
+index e8b3e144a9d497ce6129ba849b979a4add7c379b..10aafebbb2f0fbe2c7ea957f9cd373e5cf8a9b9b 100644
+--- a/crates/project/src/terminals.rs
++++ b/crates/project/src/terminals.rs
+@@ -287,7 +287,16 @@ impl Project {
+         cwd: Option<PathBuf>,
+         cx: &mut Context<Self>,
+     ) -> Task<Result<Entity<Terminal>>> {
+-        self.create_terminal_shell_internal(cwd, false, cx)
++        self.create_terminal_shell_internal(cwd, false, None, cx)
++    }
++
++    pub fn restore_terminal_shell(
++        &mut self,
++        cwd: Option<PathBuf>,
++        address: Option<String>,
++        cx: &mut Context<Self>,
++    ) -> Task<Result<Entity<Terminal>>> {
++        self.create_terminal_shell_internal(cwd, false, address, cx)
+     }
+ 
+     /// Creates a local terminal even if the project is remote.
+@@ -304,7 +313,7 @@ impl Project {
+             // Local project: use project directory like normal terminals
+             self.active_project_directory(cx).map(|p| p.to_path_buf())
+         };
+-        self.create_terminal_shell_internal(working_directory, true, cx)
++        self.create_terminal_shell_internal(working_directory, true, None, cx)
+     }
+ 
+     /// Internal method for creating terminal shells.
+@@ -314,6 +323,7 @@ impl Project {
+         &mut self,
+         cwd: Option<PathBuf>,
+         force_local: bool,
++        address: Option<String>,
+         cx: &mut Context<Self>,
+     ) -> Task<Result<Entity<Terminal>>> {
+         let path = cwd.map(|p| Arc::from(&*p));
+@@ -444,7 +454,11 @@ impl Project {
+                     };
+                     anyhow::Ok(TerminalBuilder::new(
+                         local_path.map(|path| path.to_path_buf()),
+-                        TerminalMode::interactive(),
++                        if is_via_remote {
++                            TerminalMode::interactive()
++                        } else {
++                            TerminalMode::local_shell(address)
++                        },
+                         shell,
+                         env,
+                         settings.cursor_shape,
+diff --git a/crates/terminal/Cargo.toml b/crates/terminal/Cargo.toml
+index a46453696aceb65149bbe463427626700f0802fb..e56a667feb4d695b217f4e85bd211e1ed8d05bea 100644
+--- a/crates/terminal/Cargo.toml
++++ b/crates/terminal/Cargo.toml
+@@ -34,6 +34,7 @@ regex.workspace = true
+ release_channel.workspace = true
+ schemars.workspace = true
+ serde.workspace = true
++jeg_core = { path = "../jeg_core" }
+ settings.workspace = true
+ sysinfo.workspace = true
+ task.workspace = true
+diff --git a/crates/terminal/src/terminal.rs b/crates/terminal/src/terminal.rs
+index 22803f4b707183077ec2db42a9103ff986949848..6bc753aca50a286d9f38ec384f327d327f803432 100644
+--- a/crates/terminal/src/terminal.rs
++++ b/crates/terminal/src/terminal.rs
+@@ -1,3 +1,4 @@
++pub mod jeg_service;
+ mod mappings;
+ 
+ mod alacritty;
+@@ -936,6 +937,7 @@ pub enum MouseInputMode {
+ }
+ 
+ enum TerminalModeKind {
++    LocalShell(Option<String>),
+     Interactive,
+     InteractiveWithCompletion(Sender<Option<ExitStatus>>),
+     Task {
+@@ -945,6 +947,10 @@ enum TerminalModeKind {
+ }
+ 
+ impl TerminalMode {
++    pub fn local_shell(address: Option<String>) -> Self {
++        Self(TerminalModeKind::LocalShell(address))
++    }
++
+     /// Creates a terminal for an interactive shell.
+     pub fn interactive() -> Self {
+         Self(TerminalModeKind::Interactive)
+@@ -1052,6 +1058,7 @@ impl TerminalBuilder {
+             mouse_down_hyperlink: None,
+             #[cfg(windows)]
+             shell_program: None,
++            service_address: None,
+             activation_script: Vec::new(),
+             template: CopyTemplate {
+                 shell: Shell::System,
+@@ -1116,7 +1123,27 @@ impl TerminalBuilder {
+             Err(error) => return Task::ready(Err(error)),
+         };
+         let fut = async move {
++            #[cfg(target_os = "linux")]
++            let mut service_address = None;
++            #[cfg(not(target_os = "linux"))]
++            let service_address = None;
++            let mut activation_script = activation_script;
+             let (task, completion_tx) = match mode.0 {
++                TerminalModeKind::LocalShell(address) => {
++                    let enabled = cfg!(target_os = "linux")
++                        && !no_pty
++                        && !is_remote_terminal
++                        && std::env::var("JEG_TERMINAL_SERVICE").as_deref() == Ok("1");
++                    if address.is_some() {
++                        anyhow::ensure!(enabled, "saved terminal requires jegd");
++                        activation_script.clear();
++                    }
++                    #[cfg(target_os = "linux")]
++                    if enabled {
++                        service_address = Some(address);
++                    }
++                    (None, None)
++                }
+                 TerminalModeKind::Interactive => (None, None),
+                 TerminalModeKind::InteractiveWithCompletion(completion_tx) => {
+                     (None, Some(completion_tx))
+@@ -1183,6 +1210,33 @@ impl TerminalBuilder {
+                     title_override,
+                 } => Some(ShellParams::new(program, Some(args), title_override)),
+             };
++            #[cfg(target_os = "linux")]
++            let (shell_params, service_address) = if let Some(restore) = service_address {
++                let argv = shell_params
++                    .as_ref()
++                    .map(|params| {
++                        std::iter::once(params.program.clone())
++                            .chain(params.args.clone().unwrap_or_default())
++                            .collect()
++                    })
++                    .unwrap_or_else(|| vec![util::shell::get_system_shell()]);
++                let (relay, id) = jeg_service::connect(
++                    restore,
++                    argv,
++                    working_directory.clone(),
++                    env.clone().into_iter().collect(),
++                )?;
++                (
++                    Some(ShellParams::new(
++                        relay,
++                        Some(vec!["attach".into(), id.clone()]),
++                        None,
++                    )),
++                    Some(id),
++                )
++            } else {
++                (shell_params, None)
++            };
+             let terminal_title_override =
+                 shell_params.as_ref().and_then(|e| e.title_override.clone());
+ 
+@@ -1342,6 +1396,7 @@ impl TerminalBuilder {
+                 mouse_down_hyperlink: None,
+                 #[cfg(windows)]
+                 shell_program,
++                service_address,
+                 activation_script: activation_script.clone(),
+                 template: CopyTemplate {
+                     shell,
+@@ -1514,6 +1569,7 @@ enum TerminalType {
+ }
+ 
+ pub struct Terminal {
++    pub service_address: Option<String>,
+     terminal_type: TerminalType,
+     /// Set for non-PTY terminals (see [`HeadlessTerminal`]); owns the spawned
+     /// subprocess and the task pumping its output into the grid.
+diff --git a/crates/terminal_view/src/persistence.rs b/crates/terminal_view/src/persistence.rs
+index 63cf29dc78b5bbf255da1e30f2b1947f78d38483..5bb2d26d4a56cd9b94958737162625f4ae052608 100644
+--- a/crates/terminal_view/src/persistence.rs
++++ b/crates/terminal_view/src/persistence.rs
+@@ -449,12 +449,21 @@ impl Domain for TerminalDb {
+         sql! (
+             ALTER TABLE terminals ADD COLUMN custom_title TEXT;
+         ),
++        sql! (
++            ALTER TABLE terminals ADD COLUMN service_address TEXT;
++        ),
+     ];
+ }
+ 
+ db::static_connection!(TerminalDb, [WorkspaceDb]);
+ 
+ impl TerminalDb {
++    query! {
++        pub fn service_address(item_id: ItemId, workspace_id: WorkspaceId) -> Result<Option<String>> {
++            SELECT service_address FROM terminals WHERE item_id = ? AND workspace_id = ?
++        }
++    }
++
+     query! {
+        pub async fn update_workspace_id(
+             new_id: WorkspaceId,
+@@ -507,11 +516,12 @@ impl TerminalDb {
+         }
+     }
+ 
+-    pub async fn save_custom_title(
++    pub async fn save_terminal_metadata(
+         &self,
+         item_id: ItemId,
+         workspace_id: WorkspaceId,
+         custom_title: Option<String>,
++        address: Option<String>,
+     ) -> Result<()> {
+         log::debug!(
+             "Saving custom title {:?} for item {} in workspace {:?}",
+@@ -520,14 +530,17 @@ impl TerminalDb {
+             workspace_id
+         );
+         self.write(move |conn| {
+-            let query = "INSERT INTO terminals (item_id, workspace_id, custom_title)
+-                VALUES (?1, ?2, ?3)
++            let query =
++                "INSERT INTO terminals (item_id, workspace_id, custom_title, service_address)
++                VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (workspace_id, item_id) DO UPDATE SET
+-                    custom_title = excluded.custom_title";
++                    custom_title = excluded.custom_title,
++                    service_address = excluded.service_address";
+             let mut statement = Statement::prepare(conn, query)?;
+             let mut next_index = statement.bind(&item_id, 1)?;
+             next_index = statement.bind(&workspace_id, next_index)?;
+-            statement.bind(&custom_title, next_index)?;
++            next_index = statement.bind(&custom_title, next_index)?;
++            statement.bind(&address, next_index)?;
+             statement.exec()
+         })
+         .await
+diff --git a/crates/terminal_view/src/terminal_view.rs b/crates/terminal_view/src/terminal_view.rs
+index 6da97864713f35a250d5a2d491e74f15255ca25d..11a5f08d0402eafb07b0eae9bf83eacb05b49b6a 100644
+--- a/crates/terminal_view/src/terminal_view.rs
++++ b/crates/terminal_view/src/terminal_view.rs
+@@ -285,6 +285,7 @@ impl TerminalView {
+             cx.observe_global::<SettingsStore>(Self::settings_changed),
+         ];
+ 
++        let needs_serialize = terminal.read(cx).service_address.is_some();
+         Self {
+             terminal,
+             workspace: workspace_handle,
+@@ -307,7 +308,7 @@ impl TerminalView {
+             block_below_cursor: None,
+             scroll_top: Pixels::ZERO,
+             scroll_handle,
+-            needs_serialize: false,
++            needs_serialize,
+             custom_title: None,
+             ime_state: None,
+             self_handle: cx.entity().downgrade(),
+@@ -2108,6 +2109,7 @@ impl SerializableItem for TerminalView {
+         }
+ 
+         let workspace_id = self.workspace_id?;
++        let address = terminal.service_address.clone();
+         let cwd = terminal.working_directory();
+         let custom_title = self.custom_title.clone();
+         self.needs_serialize = false;
+@@ -2118,7 +2120,7 @@ impl SerializableItem for TerminalView {
+                 db.save_working_directory(item_id, workspace_id, cwd)
+                     .await?;
+             }
+-            db.save_custom_title(item_id, workspace_id, custom_title)
++            db.save_terminal_metadata(item_id, workspace_id, custom_title, address)
+                 .await?;
+             Ok(())
+         }))
+@@ -2137,7 +2139,7 @@ impl SerializableItem for TerminalView {
+         cx: &mut App,
+     ) -> Task<anyhow::Result<Entity<Self>>> {
+         window.spawn(cx, async move |cx| {
+-            let (cwd, custom_title) = cx
++            let (cwd, custom_title, address) = cx
+                 .update(|_window, cx| {
+                     let db = TerminalDb::global(cx);
+                     let from_db = db
+@@ -2159,13 +2161,21 @@ impl SerializableItem for TerminalView {
+                         .log_err()
+                         .flatten()
+                         .filter(|title| !title.trim().is_empty());
+-                    (cwd, custom_title)
++                    (
++                        cwd,
++                        custom_title,
++                        db.service_address(item_id, workspace_id)
++                            .log_err()
++                            .flatten(),
++                    )
+                 })
+                 .ok()
+-                .unwrap_or((None, None));
++                .unwrap_or((None, None, None));
+ 
+             let terminal = project
+-                .update(cx, |project, cx| project.create_terminal_shell(cwd, cx))
++                .update(cx, |project, cx| {
++                    project.restore_terminal_shell(cwd, address, cx)
++                })
+                 .await?;
+             cx.update(|window, cx| {
+                 cx.new(|cx| {

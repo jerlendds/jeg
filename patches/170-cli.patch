@@ -1,0 +1,249 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 4df785941bec6eb2f4cd4cbf3731781dd7a7752b..25741370db6a19b7d1e8c57d7d6f8c1a5c9525f7 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -3083,6 +3083,7 @@ dependencies = [
+  "exec",
+  "fork",
+  "ipc-channel",
++ "jeg_core",
+  "parking_lot",
+  "paths",
+  "plist",
+@@ -23239,6 +23240,7 @@ dependencies = [
+  "project_symbols",
+  "prompt_store",
+  "proto",
++ "raw-window-handle",
+  "rayon",
+  "recent_projects",
+  "regex",
+@@ -23298,6 +23300,7 @@ dependencies = [
+  "windows 0.62.2",
+  "windows_resources",
+  "workspace",
++ "x11rb",
+  "zed-reqwest",
+  "zed_actions",
+  "zed_credentials_provider",
+diff --git a/crates/cli/Cargo.toml b/crates/cli/Cargo.toml
+index 082c628e3462fe4a71d945cf59d41be8a439dc79..e2609ce157f4af046fb9869d65b743e3734e7e16 100644
+--- a/crates/cli/Cargo.toml
++++ b/crates/cli/Cargo.toml
+@@ -45,6 +45,8 @@ cli = [
+ ]
+ 
+ [dependencies]
++serde_json.workspace = true
++jeg_core = { path = "../jeg_core" }
+ anyhow.workspace = true
+ askpass = { workspace = true, optional = true }
+ clap = { workspace = true, optional = true }
+@@ -64,7 +66,6 @@ rayon = { workspace = true, optional = true }
+ walkdir = { workspace = true, optional = true }
+ 
+ [dev-dependencies]
+-serde_json.workspace = true
+ util = { workspace = true, features = ["test-support"] }
+ 
+ [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+diff --git a/crates/cli/src/cli.rs b/crates/cli/src/cli.rs
+index ea571d9f11350e161d442b0641308b37575fcc66..30698e029725ad8e085b4efc65e63e1fc3f503f5 100644
+--- a/crates/cli/src/cli.rs
++++ b/crates/cli/src/cli.rs
+@@ -52,6 +52,14 @@ pub enum CliBehaviorSetting {
+     NewWindow,
+ }
+ 
++#[derive(Debug, Serialize, Deserialize)]
++pub enum JegControl {
++    List,
++    Status,
++    Do { command: String, args: Option<String> },
++    Screenshot { path: std::path::PathBuf },
++}
++
+ #[derive(Debug, Serialize, Deserialize)]
+ pub enum CliRequest {
+     Open {
+@@ -74,6 +82,11 @@ pub enum CliRequest {
+     },
+     /// Print a diagnostic snapshot of the app's GPUI and platform state.
+     DebugState,
++    Jeg {
++        profile: std::path::PathBuf,
++        window: Option<String>,
++        control: JegControl,
++    },
+     /// Invoke the allowlisted Jeg host registry over the existing local IPC.
+     JegHostCommand {
+         command: String,
+diff --git a/crates/cli/src/main.rs b/crates/cli/src/main.rs
+index 68a0f407ef8aab5f931332fadab0561ebb444429..4bc7539a4a3ad95706b837233d45821aac650177 100644
+--- a/crates/cli/src/main.rs
++++ b/crates/cli/src/main.rs
+@@ -62,7 +62,7 @@ Examples:
+           Open your project in Zed
+     `zed -n path-to-file `
+           Open file/folder in a new window",
+-    after_help = "To read from stdin, append '-', e.g. 'ps axf | zed -'"
++    after_help = "Jeg controls: app, commands, mod check, screenshot, terminal. Run jeg app --help for selectors.\nTo read from stdin, append '-', e.g. 'ps axf | zed -'"
+ )]
+ struct Args {
+     /// Wait for all of the given paths to be opened/closed before exiting.
+@@ -440,6 +440,8 @@ fn parse_path_in_wsl(source: &str, wsl: &str) -> Result<String> {
+     Ok(source.to_string(&|path| path.to_string_lossy().into_owned()))
+ }
+ 
++mod jeg;
++
+ fn main() {
+     #[cfg(target_os = "windows")]
+     sandbox::run_windows_sandbox_launcher_if_invoked();
+@@ -479,7 +481,7 @@ fn run() -> Result<()> {
+         return Ok(());
+     }
+ 
+-    let args = Args::parse();
++    let (args, control) = jeg::parse()?;
+ 
+     // `zed --askpass` Makes zed operate in nc/netcat mode for use with askpass
+     if let Some(socket) = &args.askpass {
+@@ -498,6 +500,8 @@ fn run() -> Result<()> {
+ 
+     let app = Detect::detect(args.zed.as_deref()).context("Bundle detection")?;
+ 
++    let mut control = jeg::prepare(control, &app)?;
++
+     if let Some(shell) = &args.completions {
+         let file_path = std::env::current_exe()?;
+         let file_name = file_path
+@@ -554,6 +558,11 @@ fn run() -> Result<()> {
+         IpcOneShotServer::<IpcHandshake>::new().context("Handshake before Zed spawn")?;
+     let url = format!("zed-cli://{server_name}");
+ 
++    #[cfg(unix)]
++    if let Some(request) = control.take() {
++        jeg::send(request, server, url);
++    }
++
+     let open_behavior = if args.new {
+         cli::OpenBehavior::AlwaysNew
+     } else if args.add {
+@@ -700,7 +709,9 @@ fn run() -> Result<()> {
+                     cwd: env::current_dir().ok(),
+                 };
+ 
+-                tx.send(if let Some(command) = args.host_command {
++                tx.send(if let Some(request) = control {
++                    request
++                } else if let Some(command) = args.host_command {
+                     CliRequest::JegHostCommand {
+                         command,
+                         args_json: args.host_args,
+diff --git a/crates/zed/Cargo.toml b/crates/zed/Cargo.toml
+index 2aef4e0a085d401476cd3ec828b291618d3bb952..62ac64d90b5962efa14c0e65f171d9ab1034c5b1 100644
+--- a/crates/zed/Cargo.toml
++++ b/crates/zed/Cargo.toml
+@@ -17,7 +17,6 @@ track-project-leak = ["gpui/leak-detection"]
+ test-support = [
+     "gpui/test-support",
+     "gpui_platform/screen-capture",
+-    "dep:image",
+     "workspace/test-support",
+     "project/test-support",
+     "editor/test-support",
+@@ -31,7 +30,6 @@ visual-tests = [
+     "gpui/test-support",
+     "gpui_platform/screen-capture",
+     "gpui_platform/test-support",
+-    "dep:image",
+     "dep:action_log",
+     "dep:agent_servers",
+     "dep:env_logger",
+@@ -129,7 +127,7 @@ gpui_platform = { workspace = true, features = [
+ ] }
+ gpui_tokio.workspace = true
+ hang_telemetry.workspace = true
+-image = { workspace = true, optional = true }
++image.workspace = true
+ itertools.workspace = true
+ rayon.workspace = true
+ # GPUI can render on a grown stack; refresh QuickJS's stack base on every VM entry.
+@@ -252,6 +250,11 @@ windows_resources.workspace = true
+ 
+ [target.'cfg(target_os = "linux")'.dependencies]
+ sandbox_linux.workspace = true
++raw-window-handle = "0.6"
++x11rb = { version = "0.13", features = ["composite"] }
++
++[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
++gpui_platform = { workspace = true, features = ["test-support"] }
+ 
+ [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+ gpui = { workspace = true, features = ["profiler", "wayland", "x11"] }
+diff --git a/crates/zed/src/main.rs b/crates/zed/src/main.rs
+index 8a4e4cfdddfa8bfde9a881933cedb9ae5735561d..a122553d2aa5f4521af1e2ba33497508795c5575 100644
+--- a/crates/zed/src/main.rs
++++ b/crates/zed/src/main.rs
+@@ -216,6 +216,7 @@ fn main() {
+     #[cfg(unix)]
+     util::prevent_root_execution();
+ 
++    zed::mods::cli::offline();
+     let args = Args::parse();
+ 
+     // `zed --askpass` Makes zed operate in nc/netcat mode for use with askpass
+@@ -358,6 +359,13 @@ fn main() {
+ 
+     let (open_listener, mut open_rx) = OpenListener::new();
+ 
++    // Dev builds skip single-instance forwarding. Keep their profile
++    // addressable for explicit controls as well.
++    #[cfg(unix)]
++    if cfg!(target_os = "macos") || *release_channel::RELEASE_CHANNEL == ReleaseChannel::Dev {
++        crate::zed::listen_for_cli_connections(open_listener.clone()).log_err();
++    }
++
+     let failed_single_instance_check = if *zed_env_vars::ZED_STATELESS
+         || *release_channel::RELEASE_CHANNEL == ReleaseChannel::Dev
+     {
+diff --git a/crates/zed/src/zed.rs b/crates/zed/src/zed.rs
+index ee623c5562946650fbcdb1c14d70d7ae12df34f4..60b0e91178685caab6981fd97388c2123bf31854 100644
+--- a/crates/zed/src/zed.rs
++++ b/crates/zed/src/zed.rs
+@@ -11,7 +11,7 @@ mod quick_action_bar;
+ pub mod remote_debug;
+ pub mod telemetry_log;
+ #[path = "mods.rs"]
+-mod mods;
++pub(crate) mod mods;
+ #[cfg(all(target_os = "macos", feature = "visual-tests"))]
+ pub mod visual_tests;
+ #[cfg(target_os = "windows")]
+diff --git a/crates/zed/src/zed/open_listener.rs b/crates/zed/src/zed/open_listener.rs
+index c766e180889b1ac9d62f1d1eef9da204cc513462..7ad17d39514896b713fddef83e9359116ab3c332 100644
+--- a/crates/zed/src/zed/open_listener.rs
++++ b/crates/zed/src/zed/open_listener.rs
+@@ -413,7 +413,7 @@ impl OpenListener {
+     }
+ }
+ 
+-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
++#[cfg(unix)]
+ pub fn listen_for_cli_connections(opener: OpenListener) -> Result<()> {
+     use release_channel::RELEASE_CHANNEL_NAME;
+     use std::os::unix::net::UnixDatagram;
+@@ -694,6 +694,12 @@ pub async fn handle_cli_request(
+             // resolve_open_behavior
+             debug_panic!("unexpected SetOpenBehavior message");
+         }
++        CliRequest::Jeg { profile, window, control } => {
++            let (message, status) =
++                super::mods::cli::handle(profile, window, control, cx).await;
++            responses.send(CliResponse::Stdout { message }).log_err();
++            responses.send(CliResponse::Exit { status }).log_err();
++        }
+         CliRequest::JegHostCommand {
+             command,
+             args_json,

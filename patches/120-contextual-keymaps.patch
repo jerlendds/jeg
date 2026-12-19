@@ -12,14 +12,14 @@ diff --git a/crates/workspace/src/workspace.rs b/crates/workspace/src/workspace.
          if let Some(status) = self
              .debugger_provider
 diff --git a/crates/zed/src/zed.rs b/crates/zed/src/zed.rs
-index 88e8f30..5f67cfa 100644
+index 93d65aea1e2b78092f2a1dd4b07e838bdc7cc128..ee623c5562946650fbcdb1c14d70d7ae12df34f4 100644
 --- a/crates/zed/src/zed.rs
 +++ b/crates/zed/src/zed.rs
 @@ -2386,6 +2386,7 @@ fn reload_menus(cx: &mut App) {
  }
  
  fn reload_keymaps(cx: &mut App, mut user_key_bindings: Vec<KeyBinding>) {
-+    ui_mods::keymap::merge(&mut user_key_bindings, cx);
++    mods::keymap::merge(&mut user_key_bindings, cx);
      cx.clear_key_bindings();
      load_default_keymap(cx);
  

@@ -45,6 +45,7 @@ pub struct Item {
     /// None on the alternate screen.
     pub scroll: Option<Scroll>,
     pub agent: Option<Agent>,
+    pub program: Option<Value>,
 }
 
 /// A terminal's view of its history, in rows.
@@ -106,7 +107,8 @@ fn pane_facts(workspace: &Workspace, pane: &Entity<Pane>, window: &Window, cx: &
         "name": panes.name(id),
         "folder": folder,
         "branch": branch,
-        "agent": item.agent,
+        "agent": item.agent.as_ref().map(|agent| json!({"app":agent.app,"status":agent.status,"program":item.program})),
+        "program": item.program,
         "focused": super::has_keyboard(workspace, pane, window, cx),
         "zoomed": panes.zoomed == Some(id),
         "movable": panes.can_move(),

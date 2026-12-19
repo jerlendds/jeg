@@ -20,6 +20,14 @@ fn fixture() -> Layout {
 }
 
 #[test]
+fn shipped_chrome_layouts_are_valid() -> Result<()> {
+    for source in [include_str!("jeg-main.json"), include_str!("jeg-terminal.json")] {
+        serde_json::from_str::<Layout>(source)?.validate()?;
+    }
+    Ok(())
+}
+
+#[test]
 fn validates_tree_and_slot_selectors() -> Result<()> {
     fixture().validate()?;
     let edits: [fn(&mut Value); 4] = [
@@ -230,4 +238,26 @@ fn floating_blocks_and_saved_windows_follow_the_layout(cx: &mut gpui::TestAppCon
         execute("layout.reset", json!({"name":"first"}), cx).unwrap();
         assert!(overlays::placements(cx).is_empty());
     });
+}
+
+#[test]
+fn project_blocks_share_panel_modes_with_space_slots() -> Result<()> {
+    for content in [
+        json!({"panel":"ProjectPanel"}),
+        json!({"panel":"GitPanel"}),
+        json!({"slot":"space-files"}),
+        json!({"slot":"space-changes"}),
+    ] {
+        for mode in ["compact", "bare", "normal"] {
+            let mut value: Value = serde_json::from_str(EXAMPLE)?;
+            let block = &mut value["root"]["children"][1]["children"][0];
+            block["content"] = content.clone();
+            block["panel_mode"] = json!(mode);
+            serde_json::from_value::<Layout>(value)?.validate()?;
+        }
+    }
+    let mut invalid = fixture();
+    invalid.root.children[0].panel_mode = Some(PanelMode::Bare);
+    assert!(invalid.validate().is_err());
+    Ok(())
 }

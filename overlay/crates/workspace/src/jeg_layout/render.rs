@@ -23,6 +23,7 @@ pub(crate) struct Prepared {
     node: Option<Plan>,
     floats: Vec<Plan>,
     scene: super::overlays::Scene,
+    pub(crate) modes: std::collections::HashMap<EntityId, super::PanelMode>,
     pub(crate) claims: HashSet<EntityId>,
 }
 
@@ -98,6 +99,7 @@ pub(crate) fn prepare(
         scene: super::overlays::Scene::new(&composition.name, window, cx),
         composition,
         node,
+        modes: claims.modes,
         claims: claims.views,
     })
 }
@@ -122,11 +124,23 @@ fn plan(
                     .as_ref()
                     .and_then(|resource| resource.focus.clone());
                 match resource.and_then(|resource| claim(resource, claims)) {
-                    Some(view) => Body::View {
-                        view,
-                        focus,
-                        panel: matches!(content, Content::Dock { .. } | Content::Panel { .. }),
-                    },
+                    Some(view) => {
+                        if content.is_project_panel() {
+                            if let Some(visible) =
+                                cx.try_global::<Providers>().map(|p| p.visible_panel)
+                            {
+                                visible(workspace, view.entity_id(), window, cx);
+                            }
+                            claims
+                                .modes
+                                .insert(view.entity_id(), node.panel_mode.unwrap_or_default());
+                        }
+                        Body::View {
+                            view,
+                            focus,
+                            panel: matches!(content, Content::Dock { .. } | Content::Panel { .. }),
+                        }
+                    }
                     None if node.optional => return None,
                     None => Body::Missing,
                 }
@@ -196,6 +210,7 @@ fn plan(
 
 #[derive(Default)]
 struct Claims {
+    modes: std::collections::HashMap<EntityId, super::PanelMode>,
     views: HashSet<EntityId>,
     containers: HashSet<EntityId>,
 }
@@ -364,7 +379,12 @@ fn render_body(
             .when(node.background.is_none(), |div| {
                 div.bg(cx.theme().colors().panel_background)
             })
-            .child(view.cached(gpui::StyleRefinement::default().v_flex().size_full()))
+            .child(if node.panel_mode.is_some() {
+                view.into_any_element()
+            } else {
+                view.cached(gpui::StyleRefinement::default().v_flex().size_full())
+                    .into_any_element()
+            })
             .into_any_element(),
         Body::View { view, focus, .. } => div()
             .relative()

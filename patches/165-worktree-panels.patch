@@ -1,0 +1,325 @@
+diff --git a/crates/git_ui/src/git_panel.rs b/crates/git_ui/src/git_panel.rs
+index e486b3cc009f3629d29bc6dac31406557e0ed1b1..a0a229f77598314bed534fcb2080e5657b1e7372 100644
+--- a/crates/git_ui/src/git_panel.rs
++++ b/crates/git_ui/src/git_panel.rs
+@@ -10203,6 +10203,8 @@ impl GitPanel {
+ 
+ impl Render for GitPanel {
+     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
++        let mode = self.workspace.upgrade().and_then(|ws| ws.read(cx).jeg_panel_mode(cx.entity_id())).unwrap_or_default();
++        let slim = mode.slim() && self.active_tab == GitPanelTab::Changes && !self.commit_editor_layout.is_expanded();
+         let project = self.project.read(cx);
+         let has_entries = !self.entries.is_empty();
+         let has_write_access = self.has_write_access(cx);
+@@ -10302,10 +10304,10 @@ impl Render for GitPanel {
+             .child(
+                 v_flex()
+                     .size_full()
+-                    .child(self.render_tab_bar(cx))
++                    .when(!slim, |this| this.child(self.render_tab_bar(cx)))
+                     .map(|this| match self.active_tab {
+                         GitPanelTab::Changes => this
+-                            .children(self.render_changes_header(window, cx))
++                            .when(!slim || !mode.bare(), |this| this.children(self.render_changes_header(window, cx)))
+                             .when(!self.commit_editor_layout.is_expanded(), |this| {
+                                 this.map(|this| {
+                                     if let Some(repo) = self.active_repository.clone()
+@@ -10331,11 +10333,11 @@ impl Render for GitPanel {
+                                         .track_focus(&self.list_focus_handle),
+                                 )
+                             })
+-                            .children(self.render_footer(window, cx))
++                            .when(!slim, |this| this.children(self.render_footer(window, cx)))
+                             .when(self.amend_pending, |this| {
+                                 this.child(self.render_pending_amend(cx))
+                             })
+-                            .when(!self.amend_pending, |this| {
++                            .when(!slim && !self.amend_pending, |this| {
+                                 this.children(self.render_previous_commit(window, cx))
+                             }),
+                         GitPanelTab::History => this.child(self.render_history_tab(window, cx)),
+diff --git a/crates/git_ui_core/src/worktree_picker.rs b/crates/git_ui_core/src/worktree_picker.rs
+index 14bb706c7abd3e1e2e0c92bc351916dc65efdaa3..07e478606e8eaf92cbdec83488db5f4abc33265a 100644
+--- a/crates/git_ui_core/src/worktree_picker.rs
++++ b/crates/git_ui_core/src/worktree_picker.rs
+@@ -1295,6 +1295,22 @@ impl WorktreePickerDelegate {
+         cx.notify();
+ 
+         cx.spawn_in(window, async move |picker, cx| {
++            let answer = cx.update(|window, cx| {
++                let message = if force {
++                    format!("Force delete {} including any uncommitted changes?", path.display())
++                } else {
++                    format!("Remove worktree {}?", path.display())
++                };
++                window.prompt(PromptLevel::Warning, &message, None,
++                    &[if force { "Force Delete" } else { "Remove" }, "Cancel"], cx)
++            })?;
++            if answer.await != Ok(0) {
++                picker.update(cx, |picker, cx| {
++                    picker.delegate.deleting_worktree_paths.remove(&path);
++                    cx.notify();
++                })?;
++                return Ok(());
++            }
+             let initial_result = match repo
+                 .update(cx, |repo, _| repo.remove_worktree(path.clone(), force))
+                 .await
+@@ -3018,6 +3034,10 @@ mod tests {
+         assert!(pending_paths.contains(&worktree_path));
+ 
+         cx.run_until_parked();
++        cx.simulate_prompt_answer("Cancel");
++        cx.run_until_parked();
++        assert!(deleting_worktree_paths(&worktree_picker, &mut cx).is_empty());
++        assert!(picker_contains_worktree(&worktree_picker, &worktree_path, &mut cx));
+     }
+ 
+     #[gpui::test]
+@@ -3035,6 +3055,9 @@ mod tests {
+         });
+         assert!(deleting_worktree_paths(&worktree_picker, &mut cx).contains(&worktree_path));
+ 
++        cx.run_until_parked();
++        assert!(cx.has_pending_prompt());
++        cx.simulate_prompt_answer("Remove");
+         cx.run_until_parked();
+ 
+         assert!(deleting_worktree_paths(&worktree_picker, &mut cx).is_empty());
+@@ -3286,6 +3309,9 @@ mod tests {
+         });
+         assert!(deleting_worktree_paths(&worktree_picker, &mut cx).contains(&worktree_path));
+ 
++        cx.run_until_parked();
++        assert!(cx.has_pending_prompt());
++        cx.simulate_prompt_answer("Remove");
+         cx.run_until_parked();
+         assert!(cx.has_pending_prompt());
+         assert!(
+@@ -3333,6 +3359,9 @@ mod tests {
+         assert_eq!(pending_paths.len(), 1);
+         assert!(pending_paths.contains(&worktree_path));
+ 
++        cx.run_until_parked();
++        assert!(cx.has_pending_prompt());
++        cx.simulate_prompt_answer("Remove");
+         cx.run_until_parked();
+         assert!(cx.has_pending_prompt());
+         assert!(deleting_worktree_paths(&worktree_picker, &mut cx).is_empty());
+@@ -3375,7 +3404,7 @@ mod tests {
+     }
+ 
+     #[gpui::test]
+-    async fn test_force_delete_worktree_deletes_without_prompt(cx: &mut TestAppContext) {
++    async fn test_force_delete_worktree_requires_confirmation(cx: &mut TestAppContext) {
+         let (fs, worktree_picker, repository, worktree_path, mut cx) =
+             init_worktree_picker_test(cx).await;
+ 
+@@ -3395,6 +3424,9 @@ mod tests {
+         });
+         assert!(deleting_worktree_paths(&worktree_picker, &mut cx).contains(&worktree_path));
+ 
++        cx.run_until_parked();
++        assert!(cx.has_pending_prompt());
++        cx.simulate_prompt_answer("Force Delete");
+         cx.run_until_parked();
+ 
+         assert!(!cx.has_pending_prompt());
+diff --git a/crates/git_ui_core/src/worktree_service.rs b/crates/git_ui_core/src/worktree_service.rs
+index 419f00802e44e8c2e953c3a9b4b603d1174f7716..28445195d922fdac75a2da61da17966ea724abfa 100644
+--- a/crates/git_ui_core/src/worktree_service.rs
++++ b/crates/git_ui_core/src/worktree_service.rs
+@@ -527,7 +527,7 @@ pub async fn await_and_rollback_on_failure(
+         PathBuf,
+         futures::channel::oneshot::Receiver<anyhow::Result<()>>,
+     )>,
+-    fs: Arc<dyn Fs>,
++    _fs: Arc<dyn Fs>,
+     cx: &mut AsyncWindowContext,
+ ) -> anyhow::Result<Vec<PathBuf>> {
+     let mut created_paths: Vec<PathBuf> = Vec::new();
+@@ -535,9 +535,9 @@ pub async fn await_and_rollback_on_failure(
+     let mut first_error: Option<anyhow::Error> = None;
+ 
+     for (repo, new_path, receiver) in creation_infos {
+-        repos_and_paths.push((repo.clone(), new_path.clone()));
+         match receiver.await {
+             Ok(Ok(())) => {
++                repos_and_paths.push((repo, new_path.clone()));
+                 created_paths.push(new_path);
+             }
+             Ok(Err(err)) => {
+@@ -557,13 +557,13 @@ pub async fn await_and_rollback_on_failure(
+         return Ok(created_paths);
+     };
+ 
+-    // Rollback all attempted worktrees
++    // Only roll back checkouts this operation successfully created.
+     let mut rollback_futures = Vec::new();
+     for (rollback_repo, rollback_path) in &repos_and_paths {
+         let receiver = cx
+             .update(|_, cx| {
+                 rollback_repo.update(cx, |repo, _cx| {
+-                    repo.remove_worktree(rollback_path.clone(), true)
++                    repo.remove_worktree(rollback_path.clone(), false)
+                 })
+             })
+             .ok();
+@@ -602,20 +602,7 @@ pub async fn await_and_rollback_on_failure(
+         }
+ 
+         if git_remove_failed {
+-            if let Err(fs_err) = fs
+-                .remove_dir(
+-                    &path,
+-                    fs::RemoveOptions {
+-                        recursive: true,
+-                        ignore_if_not_exists: true,
+-                    },
+-                )
+-                .await
+-            {
+-                let msg = format!("{}: failed to remove directory: {fs_err}", path.display());
+-                log::error!("{}", msg);
+-                rollback_failures.push(msg);
+-            }
++            rollback_failures.push(format!("{}: checkout retained for manual review", path.display()));
+         }
+     }
+     let mut error_message = format!("Failed to create worktree: {err}");
+@@ -695,7 +682,19 @@ pub fn handle_create_worktree(
+     fallback_focused_dock: Option<DockPosition>,
+     cx: &mut gpui::Context<Workspace>,
+ ) {
+-    let task = create_worktree_workspace_inner(
++    create_foreground_worktree(workspace, action, window, fallback_focused_dock, cx)
++        .detach_and_log_err(cx);
++}
++
++/// Return the exact destination so a requested first session follows creation.
++pub fn create_foreground_worktree(
++    workspace: &mut Workspace,
++    action: &zed_actions::CreateWorktree,
++    window: &mut gpui::Window,
++    fallback_focused_dock: Option<DockPosition>,
++    cx: &mut gpui::Context<Workspace>,
++) -> Task<anyhow::Result<CreatedWorktreeWorkspace>> {
++    create_worktree_workspace_inner(
+         workspace,
+         action,
+         window,
+@@ -704,8 +703,7 @@ pub fn handle_create_worktree(
+         // The user explicitly asked to create a worktree, so foreground it.
+         true,
+         cx,
+-    );
+-    task.detach_and_log_err(cx);
++    )
+ }
+ 
+ /// Outcome of [`create_worktree_workspace`].
+diff --git a/crates/project/src/git_store.rs b/crates/project/src/git_store.rs
+index 4a0a1c2cb455068bca24935126c567805ed958d9..5544dd11cd8e2f06ea22ed71dcaf13fd9b408aed 100644
+--- a/crates/project/src/git_store.rs
++++ b/crates/project/src/git_store.rs
+@@ -1281,6 +1281,13 @@ impl GitStore {
+     }
+ 
+     fn rescan_repositories(&mut self, cx: &mut Context<Self>) {
++        self.jeg_refresh_status(cx);
++        if matches!(self.state, GitStoreState::Local { .. }) {
++            cx.emit(GitStoreEvent::GlobalConfigurationUpdated);
++        }
++    }
++
++    pub fn jeg_refresh_status(&mut self, cx: &mut Context<Self>) {
+         let GitStoreState::Local { downstream, .. } = &self.state else {
+             return;
+         };
+@@ -1292,7 +1299,6 @@ impl GitStore {
+                 repository.schedule_scan(updates_tx.clone(), cx);
+             });
+         }
+-        cx.emit(GitStoreEvent::GlobalConfigurationUpdated);
+     }
+ 
+     fn set_active_repo_id(&mut self, repo_id: RepositoryId, cx: &mut Context<Self>) {
+diff --git a/crates/project_panel/src/project_panel.rs b/crates/project_panel/src/project_panel.rs
+index 2956f6e3506bf0ac677c495f4945a0c5c9a7bd59..8b56757fca6d14cb88547bb3aaac517485ae8340 100644
+--- a/crates/project_panel/src/project_panel.rs
++++ b/crates/project_panel/src/project_panel.rs
+@@ -6135,6 +6135,21 @@ impl ProjectPanel {
+         false
+     }
+ 
++    fn jeg_mode(&self, cx: &Context<Self>) -> workspace::jeg_layout::PanelMode {
++        self.workspace.upgrade().and_then(|ws| ws.read(cx).jeg_panel_mode(cx.entity_id())).unwrap_or_default()
++    }
++
++    pub fn jeg_expanded_paths(&self, tree: &Worktree) -> Vec<Arc<RelPath>> {
++        self.state.expanded_dir_ids.get(&tree.id()).into_iter().flatten()
++            .filter_map(|id| tree.entry_for_id(*id))
++            .filter(|entry| entry.path.ancestors().skip(1).all(|path| {
++                tree.entry_for_path(path).is_some_and(|parent| {
++                    self.state.expanded_dir_ids[&tree.id()].binary_search(&parent.id).is_ok()
++                })
++            }))
++            .map(|entry| entry.path.clone()).collect()
++    }
++
+     fn render_entry(
+         &self,
+         entry_id: ProjectEntryId,
+@@ -6663,7 +6678,7 @@ impl ProjectPanel {
+             .child(
+                 ListItem::new(id)
+                     .indent_level(depth)
+-                    .indent_step_size(px(settings.indent_size))
++                    .indent_step_size(px(self.jeg_mode(cx).indent(settings.indent_size)))
+                     .spacing(match settings.entry_spacing {
+                         ProjectPanelEntrySpacing::Comfortable => ListItemSpacing::Dense,
+                         ProjectPanelEntrySpacing::Standard => ListItemSpacing::ExtraDense,
+@@ -7583,11 +7598,12 @@ impl Render for ProjectPanel {
+         let has_worktree = !self.state.visible_entries.is_empty();
+         let project = self.project.read(cx);
+         let panel_settings = ProjectPanelSettings::get_global(cx);
+-        let indent_size = panel_settings.indent_size;
+-        let show_indent_guides = panel_settings.indent_guides.show == ShowIndentGuides::Always;
++        let mode = self.jeg_mode(cx);
++        let indent_size = mode.indent(panel_settings.indent_size);
++        let show_indent_guides = !mode.bare() && panel_settings.indent_guides.show == ShowIndentGuides::Always;
+         let horizontal_scroll = panel_settings.scrollbar.horizontal_scroll;
+         let show_sticky_entries = {
+-            if panel_settings.sticky_scroll {
++            if !mode.bare() && panel_settings.sticky_scroll {
+                 let is_scrollable = self.scroll_handle.is_scrollable();
+                 let is_scrolled = self.scroll_handle.offset().y < px(0.);
+                 is_scrollable && is_scrolled
+diff --git a/crates/workspace/src/workspace.rs b/crates/workspace/src/workspace.rs
+index b8a6129a442afbe9885760dbff39c567e4e87569..76e1f44ae1787ce8ca5055f2f39b6a2f628a7644 100644
+--- a/crates/workspace/src/workspace.rs
++++ b/crates/workspace/src/workspace.rs
+@@ -1722,6 +1722,7 @@ pub struct Workspace {
+     status_bar: Entity<StatusBar>,
+     pub(crate) modal_layer: Entity<ModalLayer>,
+     pub(crate) floating_layer: Entity<FloatingLayer>,
++    jeg_panel_modes: std::collections::HashMap<EntityId, jeg_layout::PanelMode>,
+     jeg_layout_claims: std::collections::HashSet<EntityId>,
+     jeg_layout_editor_visible: bool,
+     pub(crate) jeg_panes: jeg_panes::Panes,
+@@ -2245,6 +2246,7 @@ impl Workspace {
+             status_bar,
+             modal_layer,
+             floating_layer,
++            jeg_panel_modes: Default::default(),
+             jeg_layout_claims: Default::default(),
+             jeg_layout_editor_visible: true,
+             jeg_panes: Default::default(),
+@@ -10401,6 +10403,7 @@ impl Render for Workspace {
+             .collect::<Vec<_>>();
+         let bottom_dock_layout = WorkspaceSettings::get_global(cx).bottom_dock_layout;
+         let composition = jeg_layout::prepare(self, window, cx);
++        self.jeg_panel_modes = composition.as_ref().map(|layout| layout.modes.clone()).unwrap_or_default();
+         let claims = composition.as_ref().map(|layout| layout.claims.clone()).unwrap_or_default();
+         let shows_editor = composition.as_ref().is_none_or(|layout| layout.shows_editor());
+         if self.jeg_layout_claims != claims

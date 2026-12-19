@@ -1,0 +1,116 @@
+"""Run with python3 tests/live.py /path/to/target/debug on Linux."""
+import json
+import os
+from pathlib import Path
+import pty
+import select
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+bins = Path(sys.argv[1]).resolve()
+
+
+def ja(*args, check=True):
+    return subprocess.run([bins / "ja", *args], env=env, timeout=3, check=check,
+                          capture_output=True, text=True)
+
+
+def start():
+    daemon = subprocess.Popen([bins / "jegd"], env=env)
+    for _ in range(100):
+        if ja("ls", check=False).returncode == 0:
+            return daemon
+        time.sleep(0.02)
+    daemon.kill()
+    raise AssertionError("service did not start")
+
+
+def info(address):
+    return next(t for t in json.loads(ja("ls").stdout) if t["address"] == address)
+
+
+def attach(address):
+    master, slave = pty.openpty()
+    relay = subprocess.Popen([bins / "ja", "attach", address], env=env,
+                             stdin=slave, stdout=slave)
+    os.close(slave)
+    try:
+        assert select.select([master], [], [], 2)[0]
+        assert b"original" in os.read(master, 4096)
+    finally:
+        os.close(master)
+        relay.wait(timeout=2)
+
+
+with tempfile.TemporaryDirectory() as home:
+    env = dict(os.environ, JEG_CORE_HOME=home, SHELL="/bin/sh")
+    env.pop("JEG_TERMINAL", None)
+    assert ja("ls", check=False).returncode
+    daemon = start()
+    try:
+        with socket.socket(socket.AF_UNIX) as peer:
+            peer.connect(str(Path(home, "core.sock")))
+            msg = b'[99,"List"]'
+            peer.sendall(struct.pack(">I", len(msg)) + msg)
+            length, = struct.unpack(">I", peer.recv(4))
+            assert "Err" in json.loads(peer.recv(length))[1]
+        assert subprocess.run([bins / "jegd"], env=env, capture_output=True,
+                              timeout=2).returncode
+        address = ja("run", "--keep", "--cwd", home, "--label", "jeg.tab=abc",
+                     "--", "/bin/sh", "-c", "echo original >> marker; echo original; exec cat").stdout.strip()
+        pid = info(address)["pid"]
+        attach(address)
+        ja("send", address, "still here\n")
+        attach(address)
+        assert info(address)["pid"] == pid
+        assert ja("read", address, "--lines", "1").stdout.strip() == "still here"
+        ja("label", address, "jeg.space=demo")
+        ja("keep", address)
+        ja("keep", address)
+        assert "still here" in ja("read", address).stdout
+        env["JEG_TERMINAL"] = address
+        child = ja("run", "--", "sleep", "60").stdout.strip()
+        independent = ja("run", "--outlive-parent", "--", "sleep", "60").stdout.strip()
+        assert info(child)["parent"] == address
+        assert info(independent)["outlive_parent"]
+        env.pop("JEG_TERMINAL")
+        exited = ja("run", "--keep", "--", "sh", "-c", "exit 7").stdout.strip()
+        assert ja("wait", exited).stdout.strip() == "Exited(7)"
+        killed = ja("run", "--keep").stdout.strip()
+        ja("kill", killed)
+        parked = ja("run", "--keep").stdout.strip()
+        ja("park", parked)
+        daemon.kill()
+        daemon.wait(timeout=2)
+        daemon = start()
+        assert info(address)["status"] == "Recovered"
+        assert info(address)["cwd"] == home
+        assert info(address)["labels"]["jeg.tab"] == "abc"
+        assert info(address)["pid"] != pid
+        assert info(address)["labels"]["jeg.space"] == "demo"
+        assert info(child)["status"] == "Lost"
+        assert info(independent)["status"] == "Lost"
+        assert info(exited)["status"] == {"Exited": 7}
+        assert info(killed)["status"] == "Killed"
+        assert info(parked)["status"] == "Lost"
+        assert Path(home, "marker").read_text() == "original\n"
+        assert "original" not in Path(home, "sessions.json").read_text()
+        env["JEG_TERMINAL"] = address
+        child = ja("run", "--", "sleep", "60").stdout.strip()
+        independent = ja("run", "--outlive-parent", "--", "sleep", "60").stdout.strip()
+        ja("kill", address)
+        assert info(child)["status"] == "Killed"
+        assert info(independent)["status"] == "Running"
+        ja("kill", independent)
+        env.pop("JEG_TERMINAL")
+        stubborn = ja("run", "--", "sh", "-c", "trap '' HUP TERM; exec sleep 90").stdout.strip()
+        stubborn_pid = info(stubborn)["pid"]
+    finally:
+        daemon.terminate()
+        daemon.wait(timeout=2)
+    assert daemon.returncode == 0
+    assert not Path("/proc", str(stubborn_pid)).exists()

@@ -1,0 +1,122 @@
+use super::*;
+
+fn distribution() -> Files {
+    let mut files = Files::new();
+    for (name, value) in [
+        (
+            "package.json",
+            json!({"version":1,"id":"demo","mods":["notes"],"layouts":["stock"],"effects":["HTTP GET","process: git","read files"]}),
+        ),
+        (
+            "mods/notes/mod.json",
+            json!({"name":"Notes","permissions":["files.read","effects.run"]}),
+        ),
+        (
+            "layouts/stock.json",
+            json!({"title":"Demo","root":{"id":"stack","type":"stack","children":[{"id":"editor","type":"block","content":{"tab":"active"}}],"header":{"mod":"notes","props":{"asset":"mods/notes/icon.txt","selfOverlay":"notes","layout":"stock"}}}}),
+        ),
+        (
+            "keys.json",
+            json!({"f8":{"mod":"notes","command":"jump"},"f9":{"mod":"notes","command":"show"}}),
+        ),
+    ] {
+        files.insert(name.into(), serde_json::to_vec(&value).unwrap());
+    }
+    files.insert("mods/notes/main.js".into(), b"// fixture".to_vec());
+    files.insert("mods/notes/icon.txt".into(), b"icon".to_vec());
+    files.insert("RECIPE.md".into(), b"throw new Error()".to_vec());
+    files
+}
+
+fn check(path: &Path) -> Result<Value> {
+    ensure!(
+        fs::read(path.join("main.js"))? == b"// fixture" && !path.join("RECIPE.md").exists(),
+        "unexpected code"
+    );
+    Ok(Value::Null)
+}
+
+#[test]
+fn folder_and_download_round_trip() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let folder = temp.path().join("author");
+    for (name, data) in distribution() {
+        let path = folder.join(name);
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(path, data)?;
+    }
+    let download = temp.path().join("demo.jeg");
+    archive::export(&download, &archive::load(&folder)?)?;
+    let root = temp.path().join("profile");
+    fs::create_dir_all(root.join("mods/notes"))?;
+    fs::create_dir_all(root.join("layouts"))?;
+    fs::write(root.join("layouts/stock.json"), "original")?;
+    fs::write(
+        root.join(catalog::GRANTS_FILE),
+        r#"{"notes-2":["files.read","effects.run"]}"#,
+    )?;
+    fs::write(root.join("keys.json"), r#"{"global":{"f8":"app.palette"}}"#)?;
+    let plan = plan(&root, archive::load(&download)?)?;
+    assert_eq!(
+        plan.review["requests"]["notes-3"]["permissions"][0],
+        "files.read"
+    );
+    assert_eq!(plan.review["authorDeclaredEffects"][0], "HTTP GET");
+    install::apply(&root, plan, |q| Ok(!q.starts_with("Replace")), check)?;
+    let layout: Value = serde_json::from_slice(&fs::read(root.join("layouts/stock-2.json"))?)?;
+    assert_eq!(
+        layout["root"]["header"],
+        json!({"mod":"notes-3","props":{"asset":"mods/notes-3/icon.txt","selfOverlay":"notes-3","layout":"stock-2"}})
+    );
+    assert!(
+        catalog::Catalog::read(&root).mods["notes-3"]
+            .source
+            .is_none()
+    );
+    let keys = config::read(&root, Path::new("keys.json"))?.unwrap();
+    assert_eq!(keys["global"]["f8"], "app.palette");
+    assert_eq!(keys["global"]["f9"]["mod"], "notes-3");
+    fs::write(root.join("mods/notes-3/user.txt"), "keep")?;
+    install::remove(&root, "demo")?;
+    assert!(root.join("mods/notes-3/user.txt").exists());
+    assert!(!root.join("layouts/stock-2.json").exists());
+    assert_eq!(fs::read(root.join("layouts/stock.json"))?, b"original");
+    assert_eq!(
+        config::read(&root, Path::new("keys.json"))?,
+        Some(json!({"global":{"f8":"app.palette"}}))
+    );
+    Ok(())
+}
+
+#[test]
+fn failed_check_leaves_no_staging_or_install() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let p = plan(root, distribution())?;
+    assert!(install::apply(root, p, |_| Ok(true), |_| bail!("invalid script")).is_err());
+    assert_eq!(fs::read_dir(root.join(".packages"))?.count(), 0);
+    for name in ["mods", "layouts", "keys.json"] {
+        assert!(!root.join(name).exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn reject_unsafe_downloads() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("download");
+    for name in [
+        "../escape",
+        "/absolute",
+        "mods/a/../../b",
+        "C:/outside",
+        "a\\b",
+        "mods/aux.txt",
+        "mods//a",
+        "mods/.hidden",
+    ] {
+        fs::write(&path, serde_json::to_vec(&json!([[name, []]]))?)?;
+        assert!(archive::load(&path).is_err(), "{name}");
+    }
+    Ok(())
+}
