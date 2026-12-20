@@ -110,6 +110,13 @@ struct Deliver {
     args: Value,
 }
 
+impl Deliver {
+    fn payload_for(&self, target: u64, current: u64, visible: bool) -> Option<String> {
+        (visible && target == current)
+            .then(|| json!({"command": self.command, "args": self.args}).to_string())
+    }
+}
+
 pub(super) fn delivery(id: String, command: String) -> Box<dyn Action> {
     Box::new(Deliver {
         id,
@@ -126,23 +133,34 @@ pub(super) fn register(workspace: &mut Workspace) {
         let action = action.clone();
         let owner = cx.entity().downgrade();
         // Visibility checks read the workspace, so release its action handler first.
-        window.defer(cx, move |window, cx| {
-            let views = cx.global::<Mods>().0.read(cx).views.clone();
-            for weak in views {
-                let Some(view) = weak.upgrade() else { continue };
+        // A deferred key must never reach a newly installed runtime.
+        let views: Vec<_> = cx
+            .global::<Mods>()
+            .0
+            .read(cx)
+            .views
+            .iter()
+            .filter_map(|weak| {
+                let view = weak.upgrade()?;
                 let copy = view.read(cx);
-                if copy.workspace != owner
-                    || copy.definition.id != action.id
-                    || copy.window != window.window_handle()
-                {
-                    continue;
-                }
+                (copy.workspace == owner
+                    && copy.definition.id == action.id
+                    && copy.window == window.window_handle())
+                .then(|| (weak.clone(), copy.runtime_generation))
+            })
+            .collect();
+        window.defer(cx, move |window, cx| {
+            for (weak, generation) in views {
+                let Some(view) = weak.upgrade() else { continue };
                 view.update(cx, |view, cx| {
-                    if !view.is_visible(window, cx) || !view.authorized(cx) {
-                        return;
+                    if let Some(payload) = action.payload_for(
+                        generation,
+                        view.runtime_generation,
+                        view.is_visible(window, cx),
+                    ) && view.authorized(cx)
+                    {
+                        view.submit(super::Turn::Enqueue(payload), cx);
                     }
-                    let payload = json!({"command":action.command,"args":action.args}).to_string();
-                    view.submit(super::Turn::Enqueue(payload), cx);
                 });
             }
         });
@@ -275,6 +293,22 @@ impl Target {
 mod tests {
     use super::*;
     use gpui::{Keymap, Keystroke, TestAppContext};
+
+    #[test]
+    fn deferred_commands_skip_hidden_and_replaced_copies() {
+        let action = Deliver {
+            id: "notes".into(),
+            command: "jump".into(),
+            args: json!({"line": 7}),
+        };
+        assert!(action.payload_for(4, 4, false).is_none());
+        assert!(action.payload_for(4, 5, true).is_none());
+        let payload = action.payload_for(4, 4, true).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&payload).unwrap(),
+            json!({"command": "jump", "args": {"line": 7}})
+        );
+    }
 
     #[test]
     fn preserve_personal_maps() {

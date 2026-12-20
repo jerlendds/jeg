@@ -1,4 +1,5 @@
 import { begin, observe, statePending, subscribe } from "@jeg/host";
+import { waitCommand, cancelWait } from "@jeg/queue";
 
 // Capture the operations that enforce scope and queue lifetime before mod code runs.
 const freeze = Object.freeze;
@@ -31,14 +32,14 @@ function track(result, done) {
   });
 }
 
-function schedule(delay, callback, effect) {
+function schedule(delay, callback, effect, owner) {
   if (typeof callback !== "function") throw new TypeError("Expected a job callback");
   if (!isInteger(delay) || delay < 0 || delay > 60_000) {
     throw new RangeError("Expected a delay of 0–60000 ms");
   }
   if (count >= 8 || nextId >= 0xffff_ffff) throw new Error("Mod job limit exceeded");
   const id = ++nextId;
-  mapSet(jobs, id, { id, delay: delay < 16 ? 16 : delay, callback, effect });
+  mapSet(jobs, id, { id, delay: delay < 16 ? 16 : delay, callback, effect, owner });
   count++;
   return id;
 }
@@ -47,6 +48,51 @@ function remove(id) {
   if (!mapDelete(jobs, id)) return false;
   count--;
   return true;
+}
+
+// Spawned tasks have no host callback scope. Only their sleeps enter the
+// native scheduler, so an idle command listener never schedules a wakeup.
+const tasks = new Map();
+let taskCount = 0;
+
+function cancelTask(id) {
+  if (!mapDelete(tasks, id)) return false;
+  taskCount--;
+  cancelWait(id);
+  mapEach(jobs, job => { if (job.owner === id) remove(job.id); });
+  return true;
+}
+
+function spawn(callback) {
+  if (typeof callback !== "function") throw new TypeError("Expected a task callback");
+  if (checking) return 0;
+  if (taskCount >= 8 || nextId >= 0xffff_ffff) throw new Error("Mod task limit exceeded");
+  const id = ++nextId;
+  const active = () => mapGet(tasks, id) === true;
+  const task = freeze({
+    get cancelled() { return !active(); },
+    notify() { if (active()) dirty = true; },
+    sleep(delay) {
+      return new NativePromise(wake => {
+        if (active()) schedule(delay, wake, undefined, id);
+      });
+    },
+    nextCommand() {
+      return new NativePromise(wake => {
+        if (active()) waitCommand(id, wake);
+      });
+    },
+  });
+  mapSet(tasks, id, true);
+  taskCount++;
+  const result = then(resolve(), () => active() ? callback(task) : undefined);
+  then(result, () => cancelTask(id), error => {
+    if (cancelTask(id)) {
+      failed = true;
+      failure = error;
+    }
+  });
+  return id;
 }
 
 export function setChecking(value) { checking = value; }
@@ -72,6 +118,11 @@ export function scope(context, phase, invoke, requests) {
       if (!maySchedule) throw new Error("Jobs are unavailable in this callback");
       return schedule(delay, callback);
     },
+    spawn(callback) {
+      current();
+      if (!maySchedule) throw new Error("Jobs are unavailable in this callback");
+      return spawn(callback);
+    },
     task(callback) {
       return cx.after(0, callback);
     },
@@ -85,7 +136,7 @@ export function scope(context, phase, invoke, requests) {
     cancel(id) {
       current();
       if (!maySchedule) throw new Error("Jobs are unavailable in this callback");
-      return remove(id);
+      return cancelTask(id) || remove(id);
     },
   });
 
@@ -105,13 +156,14 @@ export function fireJob(id, context, requests) {
   const job = mapGet(jobs, id);
   if (!job) return;
   remove(id);
-  if (closing) job.callback();
+  if (closing || job.owner !== undefined) job.callback();
   else if (job.effect) scope(context, "job", cx => job.callback(cx, parse(context).effectResult), requests);
   else scope(context, "job", job.callback, requests);
 }
 
 export function close(view) {
   closing = true;
+  mapEach(tasks, (_, id) => cancelTask(id));
   mapClear(jobs);
   count = 0;
   let active = true;

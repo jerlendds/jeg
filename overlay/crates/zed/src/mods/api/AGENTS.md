@@ -80,7 +80,13 @@ build. It never writes `AGENTS.local.md`.
   `{"global":{"f8":{"mod":"notes","command":"jump","args":{"line":2}}}}`
   queues a message for each visible notes copy in this workspace. Import
   `nextCommand` from `jeg` and drain it during render until it returns null.
-  Each copy keeps its newest 32 messages.
+  Each copy keeps its newest 32 messages. For asynchronous consumption use
+  `cx.spawn(async task => { for (;;) { this.last = await task.nextCommand(); task.notify(); } })`
+  in init. Both APIs consume the same queue. The task context survives awaits
+  and offers `task.sleep(ms)` with the same limits as `cx.after`. Checks skip
+  spawned callbacks. Completion, `cx.cancel(id)`, reload and close remove the
+  task’s timers and waiter. Pending waits stay suspended. Check `task.cancelled`
+  after unrelated awaits before changing state.
 - A layout can declare `options` that appear in **Settings > Look**. Import
   `layoutOptions()` from `jeg` to read the choices in render with
   `layouts.read`; `layout()` still returns the tree as written. Choices live

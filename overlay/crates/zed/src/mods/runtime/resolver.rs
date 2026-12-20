@@ -94,7 +94,7 @@ impl Resolver for ModResolver {
         }
         match name {
             "gpui-kit" | "gpui-base" | "jeg" => Ok(name.into()),
-            "@jeg/queue" if matches!(base, DRIVER | "jeg") => Ok(name.into()),
+            "@jeg/queue" if matches!(base, DRIVER | "jeg" | "@jeg/scope") => Ok(name.into()),
             "@jeg/host" if matches!(base, DRIVER | "jeg" | "@jeg/scope") => Ok(name.into()),
             "@jeg/elements" if matches!(base, DRIVER | "gpui-kit") => Ok(name.into()),
             "@jeg/scope" if base == DRIVER => Ok(name.into()),

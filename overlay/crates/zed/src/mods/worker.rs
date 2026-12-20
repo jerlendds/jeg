@@ -78,7 +78,6 @@ impl Turn {
             Self::Enqueue(payload) => {
                 script.enqueue(&payload)?;
                 reply.dirty = true;
-                return Ok(reply);
             }
             Self::StartDrag(index) => {
                 script.frame_start_drag(index, previous)?;
@@ -366,6 +365,41 @@ mod tests {
             panic!("missing label")
         };
         text
+    }
+
+    #[test]
+    fn command_wakes_only_the_waiting_copy_and_publishes_its_timer() -> Result<()> {
+        futures::executor::block_on(async {
+            let source = Arc::new(runtime::Sources::single(
+                r#"export default class {
+                    init(_, cx) {
+                        cx.spawn(async task => {
+                            const message = await task.nextCommand();
+                            await task.sleep(20);
+                            this.label = message.command;
+                            task.notify();
+                        });
+                    }
+                    render() { return this.label ?? "waiting"; }
+                }"#,
+            ));
+            let start = || Worker::start(source.clone(), Value::Null, "{}".into(), Mode::Live);
+            let (first, _, pending) = start().await?;
+            assert!(pending.jobs.is_empty());
+            let command = Turn::Enqueue(json!({"command": "jump", "args": null}).to_string());
+            let pending = run(&first, command, false).await?.pending.unwrap();
+            assert_eq!(pending.jobs.len(), 1);
+            let timer = Turn::Fire(pending.jobs[0].id, None);
+            let pending = run(&first, timer, false).await?.pending.unwrap();
+            assert!(pending.dirty && pending.jobs.is_empty());
+            let render = Turn::Render("{}".into());
+            let tree = run(&first, render, false).await?.frame.unwrap().0;
+            assert!(matches!(&*tree, Node::Text(text) if text == "jump"));
+            let (_, tree, pending) = start().await?;
+            assert!(matches!(&*tree, Node::Text(text) if text == "waiting"));
+            assert!(pending.jobs.is_empty());
+            Ok(())
+        })
     }
 
     #[test]

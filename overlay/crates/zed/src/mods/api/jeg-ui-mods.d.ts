@@ -9,12 +9,20 @@ declare module "gpui-kit" {
     /** In render, invalidate this view when the topic changes. */
     subscribe(topic: import("jeg").SnapshotTopic | "visibility" | "local_storage" | "shared"): void;
     notify(): void;
-    /** Queue a one-shot job for a future turn. Available in init, clicks and jobs. */
+    /** Start after this callback. Returns a cancellable ID, or zero during checks. */
+    spawn(callback: (task: SpawnContext) => void | Promise<void>): number;
     task(callback: JobCallback): number;
     /** One-shot timer; delays are whole milliseconds, clamped to at least 16 ms. */
     after(delayMs: number, callback: JobCallback): number;
     effect(name: string, callback: (cx: ViewContext, result: EffectResult) => void | Promise<void>): number;
     cancel(jobId: number): boolean;
+  }
+
+  export interface SpawnContext {
+    readonly cancelled: boolean;
+    notify(): void;
+    sleep(delayMs: number): Promise<void>;
+    nextCommand(): Promise<NonNullable<ReturnType<typeof import("jeg").nextCommand>>>;
   }
 
   export type EffectResult =

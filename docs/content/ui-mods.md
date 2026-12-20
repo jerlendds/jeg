@@ -241,7 +241,9 @@ A target with `mod` queues a message for each visible, approved copy of that
 mod in the current workspace and requests a render. Import `nextCommand`
 from `jeg` and drain it during render until it returns `null`. Each call
 returns the oldest `{command, args}`. Each copy keeps the newest 32 messages
-and starts empty on reload. Delivery grants no additional host permissions.
+and starts empty on reload. A spawned task can also await messages from
+this same queue. A waiting task receives the next message before render.
+Delivery grants no additional host permissions.
 
 With no file, **Secondary+Shift+F12** opens the command palette outside
 terminals. The version-one preset marker `{"defaults":1}` with an optional
@@ -842,10 +844,36 @@ init(_props, cx) {
 Hidden tabs, the closed dock, and covered overlays stay mounted. Jobs can
 read `cx.visible` to skip unnecessary work. Initialization runs before the
 copy is shown, so check visibility in the job rather than in `init`.
-Each callback gets a fresh context, which expires when that callback returns,
+Each ordinary job gets a fresh context, which expires when that callback returns,
 even if it returns a promise. Do not hold it across `await`; put work that
 needs a host context in a job callback. There are no global timers.
 Submit host commands during the synchronous part of a click or a job. The corresponding grant is still required.
+
+For a loop that survives an `await`, start a task from init, an event or a
+job. Its callback starts after the current callback returns. Only the task
+context stays valid across awaits.
+
+```js
+init(_props, cx) {
+  this.listener = cx.spawn(async task => {
+    for (;;) {
+      const { command, args } = await task.nextCommand();
+      this.last = { command, args };
+      task.notify();
+    }
+  });
+}
+```
+
+Each copy supports eight spawned tasks. Each task can have one pending
+command wait. Waiters run in registration order without polling.
+`await task.sleep(ms)` uses the same timer limits and job slots as `cx.after`.
+Timers continue while hidden. Hidden copies receive no new key commands.
+Completion, `cx.cancel(id)`, reload and close remove the task’s waiter and
+timers. Pending task waits stay suspended and late notifications do nothing.
+Cancellation cannot interrupt unrelated promises, so check `task.cancelled`
+after awaiting one before changing state. Checks skip spawned callbacks and
+return zero from `cx.spawn`.
 
 Jeg can probe initialization and the initial render without starting host
 jobs. In that mode `cx.checking` is true. Removal, reload and quit cancel
