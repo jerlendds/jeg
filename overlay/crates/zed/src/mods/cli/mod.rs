@@ -49,6 +49,7 @@ pub(super) fn check(root: &Path) -> Result<Value> {
         .context("missing mod id")?;
     ensure!(catalog::valid_id(id), "invalid mod directory name {id}");
     let manifest = catalog::parse_manifest(
+        id,
         &catalog::read_file(&root.join("mod.json"), catalog::MAX_MANIFEST_BYTES)
             .context("reading mod.json")?,
     )

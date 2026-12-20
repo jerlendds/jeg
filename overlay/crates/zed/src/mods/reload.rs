@@ -168,20 +168,13 @@ impl Registry {
             let source_path = catalog::mod_file(&id, "main.js");
             let previous = self.mods.get(&id);
             let candidate = catalog.mods.remove(&id);
-            let may_retain =
-                previous.is_some_and(|previous| {
-                    previous.source.is_some()
-                        && catalog.may_retain(config, previous)
-                        && (candidate.is_none() && catalog.errors.contains_key(&manifest_path)
-                            || catalog.errors.contains_key(&source_path))
-                        && candidate.as_ref().is_none_or(|candidate| {
-                            previous.manifest.permissions.iter().all(|permission| {
-                                candidate.manifest.permissions.contains(permission)
-                            })
-                        })
-                });
+            if previous
+                .is_some_and(|old| catalog.retain_previous(config, old, candidate.as_deref()))
+            {
+                continue;
+            }
             let forced = changes.all || changes.mods.contains(&id);
-            if !forced && previous == candidate.as_ref() && !may_retain {
+            if !forced && previous == candidate.as_ref() {
                 continue;
             }
             if id != catalog::BUILTIN_ID && id != super::chrome::ID {
@@ -197,18 +190,13 @@ impl Registry {
             let Some(candidate) = candidate.filter(|candidate| {
                 candidate.source.is_none() || candidate.still_authorized(config)
             }) else {
-                if !may_retain {
-                    self.mods.remove(&id);
-                    for view in views {
-                        view.update(cx, ModView::unload);
-                    }
+                self.mods.remove(&id);
+                for view in views {
+                    view.update(cx, ModView::unload);
                 }
                 continue;
             };
 
-            if may_retain {
-                continue;
-            }
             if candidate.source.is_none() {
                 self.mods.insert(id, candidate);
                 for view in views {

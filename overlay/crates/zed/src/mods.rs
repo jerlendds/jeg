@@ -103,6 +103,14 @@ struct OpenContribution {
     generation: u64,
 }
 
+#[derive(Action, Clone, Debug, PartialEq)]
+#[action(namespace = ui_mods, no_json, no_register)]
+struct PaletteCommand {
+    id: String,
+    generation: u64,
+    index: usize,
+}
+
 struct Mods(Entity<Registry>);
 impl Global for Mods {}
 
@@ -148,22 +156,38 @@ pub fn init(fs: Arc<dyn fs::Fs>, cx: &mut App) {
             .values()
             .filter(|definition| definition.source.is_some())
             .flat_map(|definition| {
-                definition.manifest.commands.iter().map(|command| {
-                    let action = OpenContribution {
-                        id: definition.id.clone(),
-                        surface: command.surface,
-                        generation: registry.generation,
-                    };
-                    (
-                        format!("UI Mods: {}", command.title).into(),
-                        action.boxed_clone(),
-                    )
-                })
+                let generation = registry.generation;
+                definition.manifest.commands.iter().enumerate().filter_map(
+                    move |(index, command)| {
+                        if let catalog::Target::Host(name, args) = &command.target {
+                            commands::check(Caller::Mod(definition), &palette_request(name, args))
+                                .ok()?;
+                        }
+                        let action = PaletteCommand {
+                            id: definition.id.clone(),
+                            generation,
+                            index,
+                        };
+                        Some((
+                            format!("UI Mods: {}", command.title).into(),
+                            action.boxed_clone(),
+                        ))
+                    },
+                )
             })
             .chain(commands::palette())
             .chain(workspace::jeg_layout::commands(cx))
             .collect()
     });
+}
+
+fn palette_request(command: &str, args: &Value) -> Request {
+    Request {
+        command: command.into(),
+        args: args.clone(),
+        window_id: None,
+        ticket: None,
+    }
 }
 
 pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -186,6 +210,51 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     workspace.register_action(|_, _: &Reload, _, cx| {
         let registry = cx.global::<Mods>().0.clone();
         registry.read(cx).reload();
+    });
+    workspace.register_action(|_, action: &PaletteCommand, window, cx| {
+        let action = action.clone();
+        let owner = cx.entity().downgrade();
+        window.defer(cx, move |window, cx| {
+            let Some(workspace) = owner.upgrade() else {
+                return;
+            };
+            let registry = cx.global::<Mods>().0.read(cx);
+            if registry.generation != action.generation {
+                return;
+            }
+            let Some(definition) = registry.mods.get(&action.id).cloned() else {
+                return;
+            };
+            let Some(entry) = definition.manifest.commands.get(action.index) else {
+                return;
+            };
+            match &entry.target {
+                catalog::Target::Open(surface) => window.dispatch_action(
+                    Box::new(OpenContribution {
+                        id: action.id,
+                        generation: action.generation,
+                        surface: *surface,
+                    }),
+                    cx,
+                ),
+                catalog::Target::Deliver(command) => {
+                    window.dispatch_action(keymap::delivery(action.id, command.clone()), cx)
+                }
+                catalog::Target::Host(command, args) => {
+                    if let Err(error) = commands::execute(
+                        Caller::Mod(&definition),
+                        palette_request(command, args),
+                        &workspace,
+                        window,
+                        cx,
+                        None,
+                    ) {
+                        workspace
+                            .update(cx, |workspace, cx| show_error(workspace, error.into(), cx));
+                    }
+                }
+            }
+        });
     });
     workspace.register_action(|_, action: &OpenContribution, window, cx| {
         let action = action.clone();
@@ -288,10 +357,23 @@ fn open_view(
     match action.surface {
         Surface::Dock => {
             if let Some(panel) = panel {
+                let position = match view.read(cx).definition.manifest.place {
+                    catalog::Place::Left => DockPosition::Left,
+                    catalog::Place::Bottom => DockPosition::Bottom,
+                    _ => DockPosition::Right,
+                };
+                let moved = position != panel.read(cx).position;
+                if moved {
+                    workspace.remove_panel(&panel, window, cx);
+                }
                 panel.update(cx, |panel, cx| {
+                    panel.position = position;
                     panel.selected = Some(view);
                     cx.notify();
                 });
+                if moved {
+                    workspace.add_panel(panel, window, cx);
+                }
                 workspace.focus_panel::<ModsPanel>(window, cx);
             }
         }
@@ -347,6 +429,7 @@ struct ModsPanel {
     focus: FocusHandle,
     workspace: WeakEntity<Workspace>,
     registry: Entity<Registry>,
+    position: DockPosition,
     selected: Option<Entity<ModView>>,
     layout_views: layout::Views,
     overlays: Entity<overlays::Layer>,
@@ -365,6 +448,7 @@ impl ModsPanel {
             focus: cx.focus_handle(),
             workspace,
             registry,
+            position: DockPosition::Right,
             selected: None,
             layout_views: layout::Views::default(),
             overlays: cx.new(|_| overlays::Layer::default()),
@@ -391,14 +475,18 @@ impl Panel for ModsPanel {
     }
 
     fn position(&self, _: &Window, _: &App) -> DockPosition {
-        DockPosition::Right
+        self.position
     }
     fn position_is_valid(&self, position: DockPosition) -> bool {
-        position == DockPosition::Right
+        position == self.position
     }
     fn set_position(&mut self, _: DockPosition, _: &mut Window, _: &mut Context<Self>) {}
-    fn default_size(&self, _: &Window, _: &App) -> gpui::Pixels {
-        gpui::px(320.)
+    fn default_size(&self, _: &Window, cx: &App) -> gpui::Pixels {
+        gpui::px(
+            self.selected
+                .as_ref()
+                .map_or(320., |view| view.read(cx).definition.manifest.size as f32),
+        )
     }
 
     fn icon(&self, _: &Window, _: &App) -> Option<IconName> {
@@ -461,7 +549,10 @@ impl Render for ModsPanel {
             let id = SharedString::from(definition.id.clone());
             let action = OpenContribution {
                 id: definition.id.clone(),
-                surface: Surface::Dock,
+                surface: match definition.manifest.place {
+                    catalog::Place::None | catalog::Place::Top => Surface::Overlay,
+                    _ => Surface::Dock,
+                },
                 generation: registry.generation,
             };
             let workspace = self.workspace.clone();

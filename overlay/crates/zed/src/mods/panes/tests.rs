@@ -78,6 +78,8 @@ fn check(grants: &[Permission], command: &str, args: Value) -> Result<(), Comman
             links: Vec::new(),
             commands: Vec::new(),
             focusable: false,
+            place: Default::default(),
+            size: 320,
         },
         source: Some(Arc::new(Sources::single(""))),
     });
@@ -377,6 +379,8 @@ async fn split_mod_can_read_its_own_pane(cx: &mut TestAppContext) {
             links: Vec::new(),
             commands: Vec::new(),
             focusable: false,
+            place: Default::default(),
+            size: 320,
         },
         source: Some(Arc::new(Sources::single(
             r#"

@@ -11,7 +11,7 @@ pub(super) const MAX_DISK_MODS: usize = 64;
 pub(super) const MAX_MANIFEST_BYTES: u64 = 16 * 1024;
 pub const BUILTIN_ID: &str = "project-health";
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, serde::Serialize, PartialEq, Eq)]
 pub enum Permission {
     #[serde(rename = "sessions.control")]
     ControlSessions,
@@ -96,26 +96,131 @@ pub enum Surface {
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct Contribution {
-    pub title: String,
-    pub surface: Surface,
+struct LegacyCommand {
+    title: String,
+    surface: Surface,
 }
 
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct PaletteEntry {
+    title: String,
+    command: String,
+    #[serde(default)]
+    args: serde_json::Value,
+    group: Option<String>,
+    words: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Target {
+    Open(Surface),
+    Deliver(String),
+    Host(String, serde_json::Value),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Contribution {
+    pub title: String,
+    pub target: Target,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Place {
+    Left,
+    #[default]
+    Right,
+    Top,
+    Bottom,
+    None,
+}
+
+// Missing fields use defaults. Explicit null is not an empty declaration.
+fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RawManifest {
+    #[serde(deserialize_with = "present")]
+    name: Option<String>,
+    description: String,
+    permissions: Vec<Permission>,
+    #[serde(deserialize_with = "present")]
+    links: Option<Vec<super::links::Rule>>,
+    #[serde(deserialize_with = "present")]
+    link_handlers: Option<Vec<super::links::Rule>>,
+    #[serde(deserialize_with = "present")]
+    commands: Option<Vec<LegacyCommand>>,
+    #[serde(deserialize_with = "present")]
+    palette: Option<Vec<serde_json::Value>>,
+    focusable: bool,
+    place: Place,
+    #[serde(deserialize_with = "present")]
+    size: Option<u16>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub struct Manifest {
     pub name: String,
-    #[serde(default)]
     pub description: String,
-    #[serde(default)]
     pub permissions: Vec<Permission>,
-    #[serde(default)]
     pub links: Vec<super::links::Rule>,
-    #[serde(default)]
     pub commands: Vec<Contribution>,
-    /// Let `pane.go` give a copy shown by a layout the keyboard.
-    #[serde(default)]
     pub focusable: bool,
+    pub place: Place,
+    pub size: u16,
+}
+
+fn palette(id: &str, entries: Vec<serde_json::Value>) -> Vec<Contribution> {
+    let mut commands = Vec::new();
+    for entry in entries {
+        let Ok(PaletteEntry {
+            mut title,
+            command,
+            args,
+            group,
+            words,
+        }) = serde_json::from_value(entry)
+        else {
+            continue;
+        };
+        if title.trim().is_empty()
+            || title.len() > 80
+            || command.trim().is_empty()
+            || command.len() > 256
+            || group.as_deref() == Some("Recent")
+        {
+            continue;
+        }
+        let target = if command == "mod.open" && args == serde_json::json!({"name":id}) {
+            Target::Open(Surface::Overlay)
+        } else if command == "tab.new" && args == serde_json::json!({"mod":id}) {
+            Target::Open(Surface::Tab)
+        } else if let Some(name) = command.strip_prefix(id).and_then(|s| s.strip_prefix('.')) {
+            if name.is_empty() || !args.is_null() {
+                continue;
+            }
+            Target::Deliver(name.into())
+        } else {
+            Target::Host(command, args)
+        };
+        if commands.iter().any(|c: &Contribution| c.target == target) {
+            continue;
+        }
+        if let Some(group) = group.filter(|g| g != "Mod") {
+            title = format!("{group}: {title}");
+        }
+        if let Some(words) = words {
+            title = format!("{title} ({words})");
+        }
+        commands.push(Contribution { title, target });
+    }
+    commands
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -145,7 +250,7 @@ pub struct Catalog {
 impl Catalog {
     pub fn read(config: &Path) -> Self {
         let mut catalog = Self::default();
-        let manifest = parse_manifest(include_str!("project-health/mod.json"))
+        let manifest = parse_manifest(BUILTIN_ID, include_str!("project-health/mod.json"))
             .expect("invalid bundled mod manifest");
         catalog.insert(
             BUILTIN_ID,
@@ -157,7 +262,8 @@ impl Catalog {
 
         catalog.insert(
             super::chrome::ID,
-            parse_manifest(include_str!("chrome/mod.json")).expect("invalid bundled chrome manifest"),
+            parse_manifest(super::chrome::ID, include_str!("chrome/mod.json"))
+                .expect("invalid bundled chrome manifest"),
             Some(Arc::new(Sources::single(include_str!("chrome/main.js")))),
         );
 
@@ -187,7 +293,7 @@ impl Catalog {
         for id in entries.into_iter().take(MAX_DISK_MODS) {
             let manifest_path = mod_file(&id, "mod.json");
             let manifest = match read_file(&config.join(&manifest_path), MAX_MANIFEST_BYTES)
-                .and_then(|source| parse_manifest(&source))
+                .and_then(|source| parse_manifest(&id, &source))
             {
                 Ok(manifest) => manifest,
                 Err(error) => {
@@ -216,9 +322,39 @@ impl Catalog {
         catalog
     }
 
-    pub fn may_retain(&self, config: &Path, definition: &Definition) -> bool {
-        approved(&self.grants, &definition.id, &definition.manifest)
-            && mod_files_exist(config, &definition.id)
+    /// Decide before touching any view. A pending expansion cannot authorize
+    /// new code, and a removed permission cannot survive in an old copy.
+    pub fn retain_previous(
+        &mut self,
+        config: &Path,
+        old: &Definition,
+        next: Option<&Definition>,
+    ) -> bool {
+        if next.is_some_and(|candidate| candidate.source.is_some())
+            || old.source.is_none()
+            || !approved(&self.grants, &old.id, &old.manifest)
+            || !mod_files_exist(config, &old.id)
+        {
+            return false;
+        }
+        let Some(next) = next else {
+            return self.errors.contains_key(&mod_file(&old.id, "mod.json"));
+        };
+        if !old
+            .manifest
+            .permissions
+            .iter()
+            .all(|permission| next.manifest.permissions.contains(permission))
+        {
+            return false;
+        }
+        if !self.errors.contains_key(&mod_file(&old.id, "main.js")) {
+            self.errors.insert(
+                mod_file(&old.id, "mod.json"),
+                "Permission expansion needs review in ui-mod-permissions.json".into(),
+            );
+        }
+        true
     }
 
     fn insert(&mut self, id: &str, manifest: Manifest, source: Option<Arc<Sources>>) {
@@ -282,7 +418,7 @@ impl Definition {
                     &config.join(mod_file(&self.id, "mod.json")),
                     MAX_MANIFEST_BYTES,
                 )
-                .and_then(|source| parse_manifest(&source))
+                .and_then(|source| parse_manifest(&self.id, &source))
                 .map_or(true, |manifest| {
                     self.manifest
                         .permissions
@@ -328,9 +464,52 @@ pub(super) fn read_file(path: &Path, max_bytes: u64) -> Result<String> {
     Ok(String::from_utf8(bytes).with_context(|| format!("{name} is not UTF-8"))?)
 }
 
-pub(super) fn parse_manifest(source: &str) -> Result<Manifest> {
-    let manifest: Manifest = serde_json::from_str(source)?;
-    ensure!(manifest.links.is_empty() || manifest.permissions.contains(&Permission::TerminalLinks), "links require terminal.links");
+pub(super) fn parse_manifest(id: &str, source: &str) -> Result<Manifest> {
+    let raw: RawManifest = serde_json::from_str(source)?;
+    ensure!(
+        raw.commands.is_none() || raw.palette.is_none(),
+        "palette conflicts with commands"
+    );
+    ensure!(
+        raw.links.is_none() || raw.link_handlers.is_none(),
+        "link_handlers conflicts with links"
+    );
+    let mut permissions = raw.permissions;
+    if raw
+        .link_handlers
+        .as_ref()
+        .is_some_and(|rules| !rules.is_empty())
+        && !permissions.contains(&Permission::TerminalLinks)
+    {
+        permissions.push(Permission::TerminalLinks);
+    }
+    let commands = match raw.palette {
+        Some(entries) => palette(id, entries),
+        None => raw
+            .commands
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| Contribution {
+                title: c.title,
+                target: Target::Open(c.surface),
+            })
+            .collect(),
+    };
+    let manifest = Manifest {
+        name: raw.name.unwrap_or_else(|| id.to_owned()),
+        description: raw.description,
+        permissions,
+        links: raw.links.or(raw.link_handlers).unwrap_or_default(),
+        commands,
+        focusable: raw.focusable,
+        place: raw.place,
+        size: raw.size.unwrap_or(320),
+    };
+    ensure!(manifest.size > 0, "size must be positive");
+    ensure!(
+        manifest.links.is_empty() || manifest.permissions.contains(&Permission::TerminalLinks),
+        "links require terminal.links"
+    );
     ensure!(manifest.links.len() <= 16, "too many link rules");
     ensure!(
         !manifest.name.trim().is_empty() && manifest.name.len() <= 80,
@@ -358,6 +537,137 @@ pub(super) fn valid_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn palette_targets_and_invalid_fields() -> Result<()> {
+        let manifest = parse_manifest(
+            "demo",
+            r#"{"palette":[
+            {"title":"Refresh","command":"demo.refresh"},
+            {"title":"Duplicate","command":"demo.refresh"},
+            {"title":"Skip","command":"demo.refresh","args":{"n":1}},
+            {"title":"Skip","command":"demo.help","group":"Recent"},
+            {"title":"Tab","command":"tab.new","args":{"mod":"demo"}},
+            {"title":"Settings","command":"app.settings"}
+        ]}"#,
+        )?;
+        assert_eq!(manifest.commands.len(), 3);
+        assert_eq!(
+            manifest.commands[0].target,
+            Target::Deliver("refresh".into())
+        );
+        assert_eq!(manifest.commands[1].target, Target::Open(Surface::Tab));
+        assert!(
+            matches!(&manifest.commands[2].target, Target::Host(name, _) if name == "app.settings")
+        );
+        for invalid in [
+            r#"{"commands":null}"#,
+            r#"{"place":"center"}"#,
+            r#"{"size":0}"#,
+            r#"{"unknown":true}"#,
+        ] {
+            assert!(parse_manifest("demo", invalid).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn equivalent_manifests_check_and_load() -> Result<()> {
+        let config = tempfile::tempdir()?;
+        let root = config.path().join("mods/demo");
+        fs::create_dir_all(&root)?;
+        fs::write(
+            root.join("main.js"),
+            r#"import {View, div} from "gpui-kit";
+            export default class extends View { render() { return div(); } }"#,
+        )?;
+        fs::write(
+            root.join("link.js"),
+            "export function handleLink() { return 'pass'; }",
+        )?;
+        fs::write(
+            config.path().join(GRANTS_FILE),
+            r#"{"demo":["terminal.links"]}"#,
+        )?;
+        let load = |source: &str| -> Result<Arc<Definition>> {
+            fs::write(root.join("mod.json"), source)?;
+            super::super::cli::check(&root)?;
+            let catalog = Catalog::read(config.path());
+            ensure!(catalog.errors.is_empty(), "{:?}", catalog.errors);
+            Ok(catalog.mods["demo"].clone())
+        };
+        let legacy = load(
+            r#"{"name":"demo","permissions":["terminal.links"],
+            "links":[{"kind":"url","pattern":"example"}],
+            "commands":[{"title":"Demo","surface":"overlay"}]}"#,
+        )?;
+        let guide = load(
+            r#"{"place":"right","size":320,"focusable":false,
+            "link_handlers":[{"kind":"url","pattern":"example"}],
+            "palette":[{"title":"Demo","command":"mod.open","args":{"name":"demo"}}]}"#,
+        )?;
+        assert_eq!(legacy, guide);
+        assert!(guide.source.as_ref().unwrap().link().is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn rejected_edits_preserve_authorized_copies_only() -> Result<()> {
+        let config = tempfile::tempdir()?;
+        let root = config.path().join("mods/demo");
+        fs::create_dir_all(&root)?;
+        use super::super::runtime::{Mode, Node, Script};
+        fs::write(
+            root.join("main.js"),
+            r#"import {div} from "gpui-kit";
+            export default class { count = 0; render() { return div().child(String(++this.count)); } }"#,
+        )?;
+        fs::write(
+            root.join("mod.json"),
+            r#"{"place":"none","focusable":true}"#,
+        )?;
+        fs::write(config.path().join(GRANTS_FILE), r#"{"demo":[]}"#)?;
+        let old = Catalog::read(config.path()).mods["demo"].clone();
+        assert!(old.manifest.focusable);
+        let start = || {
+            Script::new(
+                old.source.clone().unwrap(),
+                &serde_json::Value::Null,
+                "{}",
+                Mode::Live,
+            )
+        };
+        let copies = [start()?, start()?];
+        for (index, (edit, field)) in [
+            (r#"{"commands":[],"palette":[]}"#, "palette"),
+            (r#"{"links":[],"link_handlers":[]}"#, "link_handlers"),
+            (r#"{"permissions":["files.read"]}"#, "review"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            fs::write(root.join("mod.json"), edit)?;
+            let mut catalog = Catalog::read(config.path());
+            let next = catalog.mods.remove("demo");
+            assert!(catalog.retain_previous(config.path(), &old, next.as_deref()));
+            assert!(catalog.errors[&mod_file("demo", "mod.json")].contains(field));
+            assert!(old.still_authorized(config.path()));
+            assert!(!old.allows(Permission::ReadFiles));
+            for copy in &copies {
+                let Node::Element { children, .. } = copy.render("{}")? else {
+                    panic!("expected div")
+                };
+                assert!(
+                    matches!(&children[0], Node::Text(value) if value == &(index + 1).to_string())
+                );
+            }
+        }
+        fs::write(config.path().join(GRANTS_FILE), "{}")?;
+        let mut catalog = Catalog::read(config.path());
+        let next = catalog.mods.remove("demo");
+        assert!(!catalog.retain_previous(config.path(), &old, next.as_deref()));
+        Ok(())
+    }
 
     #[test]
     fn callbacks_cannot_use_a_cached_grant_after_revocation_or_deletion() -> Result<()> {

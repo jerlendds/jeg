@@ -155,14 +155,16 @@ fn plan(root: &Path, mut source: Files) -> Result<Plan> {
                 && source.contains_key(&format!("mods/{old}/main.js")),
             "missing main.js or oversized manifest"
         );
-        let parsed = catalog::parse_manifest(std::str::from_utf8(manifest)?)?;
+        let parsed = catalog::parse_manifest(old, std::str::from_utf8(manifest)?)?;
         if parsed.permissions.contains(&catalog::Permission::Effects) {
             effects.insert(
                 new,
                 "Network GET or process execution via separately configured local profiles",
             );
         }
-        requests.insert(new, serde_json::from_slice::<Value>(manifest)?);
+        let mut request = serde_json::from_slice::<Value>(manifest)?;
+        request["permissions"] = json!(parsed.permissions);
+        requests.insert(new, request);
     }
     let mut slots = mods.clone();
     for builtin in [catalog::BUILTIN_ID, super::chrome::ID] {

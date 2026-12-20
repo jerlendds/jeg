@@ -9,7 +9,8 @@ fn distribution() -> Files {
         ),
         (
             "mods/notes/mod.json",
-            json!({"name":"Notes","permissions":["files.read","effects.run"]}),
+            json!({"name":"Notes","permissions":["files.read","effects.run"],
+                "link_handlers":[{"kind":"url","pattern":"example","action":"pass"}]}),
         ),
         (
             "layouts/stock.json",
@@ -60,6 +61,10 @@ fn folder_and_download_round_trip() -> Result<()> {
     assert_eq!(
         plan.review["requests"]["notes-3"]["permissions"][0],
         "files.read"
+    );
+    assert_eq!(
+        plan.review["requests"]["notes-3"]["permissions"][2],
+        "terminal.links"
     );
     assert_eq!(plan.review["authorDeclaredEffects"][0], "HTTP GET");
     install::apply(&root, plan, |q| Ok(!q.starts_with("Replace")), check)?;

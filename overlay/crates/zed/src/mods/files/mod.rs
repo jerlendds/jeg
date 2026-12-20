@@ -37,6 +37,17 @@ async fn snapshot(fs: &dyn fs::Fs, path: &Path) -> anyhow::Result<Value> {
     Ok(json!(entries))
 }
 
+fn asset_path<'a>(id: &str, path: &'a str) -> Result<&'a str, CommandError> {
+    if let Some(rest) = path.strip_prefix("mods/") {
+        let (owner, file) = rest.split_once('/').ok_or_else(CommandError::arguments)?;
+        if owner != id {
+            return Err(CommandError::denied());
+        }
+        return Ok(file);
+    }
+    Ok(path.strip_prefix("./").unwrap_or(path))
+}
+
 fn ignored(name: &str) -> bool {
     matches!(name, ".git" | "node_modules" | "target")
 }
@@ -119,6 +130,11 @@ fn start(view: &ModView, request: Request, cx: &mut App) -> Result<Task<Response
         }
         let string = |key: &str| args[key].as_str().ok_or_else(CommandError::arguments);
         let relative = string("path")?;
+        let relative = if request.command == "files.asset" {
+            asset_path(&definition.id, relative)?
+        } else {
+            relative
+        };
         if permission == WatchFiles && relative.split('/').any(ignored) {
             return Err(CommandError::denied());
         }
@@ -341,6 +357,24 @@ mod tests {
         let entries = snapshot(fs.as_ref(), root).await.unwrap();
         assert_eq!(entries.as_object().unwrap().len(), 1);
         assert_eq!(entries["雪"][0], 4);
+    }
+
+    #[test]
+    fn asset_paths_stay_in_the_owning_mod() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let icon = root.path().join("icon.svg");
+        std::fs::write(&icon, "<svg/>")?;
+        for path in ["icon.svg", "./icon.svg", "mods/demo/icon.svg"] {
+            assert_eq!(
+                local::resolve(root.path(), asset_path("demo", path)?)?,
+                icon
+            );
+        }
+        assert!(asset_path("demo", "mods/other/icon.svg").is_err());
+        for path in ["/icon.svg", "../icon.svg", "mods/demo/../icon.svg"] {
+            assert!(local::resolve(root.path(), asset_path("demo", path)?).is_err());
+        }
+        Ok(())
     }
 
     #[test]

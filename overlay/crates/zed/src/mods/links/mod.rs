@@ -318,6 +318,27 @@ mod tests {
     }
 
     #[test]
+    fn both_manifest_formats_route_the_same_links() -> anyhow::Result<()> {
+        for source in [
+            r#"{"permissions":["terminal.links"],"links":[{"kind":"file","pattern":"png$"}]}"#,
+            r#"{"link_handlers":[{"kind":"file","pattern":"png$"}]}"#,
+        ] {
+            let rules = catalog::parse_manifest("demo", source)?.links;
+            assert!(dispatch(&rules, false, "/tmp/image.png", |index| {
+                assert_eq!(index, 0);
+                Ok("handled".into())
+            })?);
+            assert!(!dispatch(
+                &rules,
+                true,
+                "https://example.org/image.png",
+                |_| panic!()
+            )?);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn rules_pass_and_stop_in_order() {
         let rules: Vec<Rule> = serde_json::from_value(json!([
             {"kind":"file","pattern":"."},{"kind":"url","pattern":"example"},

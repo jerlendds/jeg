@@ -92,10 +92,49 @@ the affected file. A good save clears the error. Deleting the mod, its manifest,
 or its entry point stops the old runtime, as does revoking a required permission.
 An unreadable or invalid approval file also disables local mods until fixed.
 
-Use **Reload Mods** to force a rescan. A mod is disabled if its manifest
-requests a capability not present in its grants entry. A grant the mod did
-not request provides no access. Grants approve a local mod ID, not a hash of
-a particular version.
+Use **Reload Mods** to force a rescan. Jeg waits for approval before loading
+a mod that requests new permissions. During review, existing copies keep their
+old code and grants as long as the manifest and grants file still allow all
+their previous permissions. An unused grant provides no access.
+
+### Reference manifests
+
+The directory ID supplies the display name when `name` is omitted. For example,
+a mod installed in `mods/photos` can use this manifest.
+
+```json
+{
+  "place": "left",
+  "size": 320,
+  "focusable": true,
+  "palette": [
+    {"title": "Photos", "command": "mod.open", "args": {"name": "photos"}}
+  ],
+  "link_handlers": [{"kind": "file", "pattern": "(?i)\\.png$"}]
+}
+```
+
+- Choose either `commands` or `palette`, and either `links` or `link_handlers`.
+  Even empty arrays count. Unknown manifest fields fail validation.
+- A nonempty `link_handlers` list requests `terminal.links`. Approve it
+  explicitly in `ui-mod-permissions.json`. Legacy `links` also requires
+  listing that permission in the manifest. Rules without an `action` use
+  the mod's `link.js`.
+- The UI Mods button opens the shared panel on the right by default.
+  `left` and `bottom` move it to that dock. The default size is 320 pixels,
+  subject to saved sizes. Jeg has no top dock, so `top` and `none` open an
+  overlay on explicit selection. Discovery never auto-opens a mod. Existing
+  layout placements and explicit command surfaces take precedence. Layout
+  copies opt into keyboard navigation with `focusable`, off by default.
+- In the palette, `mod.open` with just this mod's name opens an overlay.
+  `tab.new` with just this mod's ID in `mod` opens a tab. Other host calls
+  use the mod's own permissions. A command such as `photos.refresh` without
+  arguments delivers `refresh` to shown copies in the current workspace.
+  Repeated targets use the first title. Group and search words appear in the
+  searchable label.
+- With `files.read`, `files.asset("mods/photos/icon.svg")`, `./icon.svg` and
+  `icon.svg` resolve to the same local text asset. Cross-mod paths, symlinks
+  and parent traversal are rejected.
 
 ## Local reference and recovery
 
@@ -581,7 +620,7 @@ evaluates the same source snapshot in a separate VM; module variables are
 not shared between copies. Dynamic imports, top-level await, Node modules,
 and bytecode are not supported.
 
-Manifest commands support `dock` (inside the right-hand UI Mods panel), `tab`,
+Manifest commands support `dock` (inside the shared UI Mods panel), `tab`,
 `split`, `modal`, and `overlay`. A manifest contribution is a user-invoked open action,
 not permission for JavaScript to open more views. Each open creates an
 independent instance. Splits opened from the palette default to the right.

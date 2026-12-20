@@ -167,7 +167,6 @@ pub(super) fn describe(caller: Caller<'_>) -> Value {
     schema::list(caller)
 }
 
-#[cfg(test)]
 pub(super) fn check(caller: Caller<'_>, request: &Request) -> Result<(), CommandError> {
     schema::parse(caller, request).map(drop)
 }
@@ -424,14 +423,18 @@ fn run(
             }
             let registry = cx.global::<Mods>().0.read(cx);
             let definition = registry.mods.get(&id).ok_or_else(CommandError::target)?;
-            let contribution = definition
+            let surface = definition
                 .manifest
                 .commands
-                .first()
-                .ok_or_else(CommandError::target)?;
+                .iter()
+                .find_map(|entry| match entry.target {
+                    super::catalog::Target::Open(surface) => Some(surface),
+                    _ => None,
+                })
+                .unwrap_or(Surface::Overlay);
             let action = OpenContribution {
                 id,
-                surface: contribution.surface,
+                surface,
                 generation: registry.generation,
             };
             window.dispatch_action(Box::new(action), cx);

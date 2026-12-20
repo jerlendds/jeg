@@ -1,5 +1,5 @@
 use super::super::{
-    catalog::Manifest,
+    catalog::parse_manifest,
     runtime::{Mode, Script, Sources},
 };
 use super::*;
@@ -81,8 +81,9 @@ fn actions_need_both_grants_and_check_mode_is_quiet() -> anyhow::Result<()> {
     let fake = |permissions: Value| {
         Arc::new(Definition {
             id: "test".into(),
-            manifest: serde_json::from_value::<Manifest>(
-                json!({"name":"Fake","permissions":permissions}),
+            manifest: parse_manifest(
+                "test",
+                &json!({"name":"Fake","permissions":permissions}).to_string(),
             )
             .unwrap(),
             source: Some(source.clone()),

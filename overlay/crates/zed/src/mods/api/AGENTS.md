@@ -5,9 +5,19 @@ notes. Jeg generates this reference and `jeg-ui-mods.d.ts` from the running
 build. It never writes `AGENTS.local.md`.
 
 - Put each mod in `mods/<id>/` with `mod.json` and `main.js`. IDs use lowercase
-  letters, digits, and hyphens. The manifest needs a `name` and can declare
+  letters, digits, and hyphens. The display `name` defaults to the ID. You can declare
   `description`, `permissions`, and palette `commands` (a `title` and a
   `surface`: `dock`, `tab`, `split`, `modal`, or `overlay`).
+- Use either `commands` or `palette`. A palette entry like
+  `{"title":"Photos","command":"mod.open","args":{"name":"photos"}}`
+  opens this mod as an overlay. Host commands use the mod's grants.
+  `photos.refresh` sends `refresh` to shown copies without arguments.
+  Choose `links` or `link_handlers`. Nonempty `link_handlers` requests
+  `terminal.links` and still needs approval. Use `link.js` for dynamic rules.
+- `place` defaults to `right` and `size` to 320 pixels. The panel supports
+  `left`, `right`, and `bottom`. Selecting `top` or `none` opens an overlay.
+  Explicit layouts win. With `files.read`, `files.asset` reads local text
+  using `icon.svg`, `./icon.svg` or `mods/<id>/icon.svg` within your own mod.
 - Approve each mod ID explicitly in `ui-mod-permissions.json`. An empty array
   approves basic UI only. Optional grants are `diagnostics.read`,
   `diagnostics.open`, `workspace.open_view`, `notifications.show`, `feedback.open`,

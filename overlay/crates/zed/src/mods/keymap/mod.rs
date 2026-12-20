@@ -110,6 +110,14 @@ struct Deliver {
     args: Value,
 }
 
+pub(super) fn delivery(id: String, command: String) -> Box<dyn Action> {
+    Box::new(Deliver {
+        id,
+        command,
+        args: Value::Null,
+    })
+}
+
 pub(super) fn register(workspace: &mut Workspace) {
     workspace.register_action(|workspace, action: &Invalid, _, cx| {
         super::show_error(workspace, anyhow::anyhow!("{}", action.message), cx);
