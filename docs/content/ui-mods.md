@@ -1772,6 +1772,14 @@ to check manually and **View Release Notes Locally** for the current version.
 
 ## Sharing layouts and mods
 
+To list a mod in the [Marketplace](marketplace.md), add the
+[`jeg-community-mod`](https://github.com/topics/jeg-community-mod) topic to its public GitHub repository.
+Jeg refreshes the listing when the docs build. The repository owner, name,
+description, update date and latest default-branch commit come from GitHub.
+For a cover, put `cover.png`, `cover.webp`, `cover.jpg`, `cover.jpeg` or
+`preview.png` at the repository root. The first matching file wins.
+A listing does not imply review or approval by Jeg.
+
 Assemble a clean distribution folder. Include only files you intend to
 share. Export includes every file under the listed mods, including assets.
 Keep credentials, personal state, grant files and machine profiles out of it.

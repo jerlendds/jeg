@@ -8,6 +8,7 @@ import { GlobbyFilterFunction, isGitIgnored } from "globby"
 import { styleText } from "util"
 import { parseMarkdown } from "./processors/parse"
 import { filterContent } from "./processors/filter"
+import { marketplaceBuilder } from "./components/frames/marketplace"
 import { emitContent } from "./processors/emit"
 import { closeBuildPool } from "./util/workerPool"
 import cfg from "../quartz"
@@ -127,6 +128,7 @@ type ContentMap = Map<
 >
 
 type BuildData = {
+  marketplace: ReturnType<typeof marketplaceBuilder>
   ctx: BuildCtx
   ignored: GlobbyFilterFunction
   mut: Mutex
@@ -203,11 +205,12 @@ async function buildQuartz(argv: Argv, mut: Mutex, clientRefresh: () => void) {
 
   const parsedFiles = await parseMarkdown(ctx, filePaths)
   reportSlugCollisions(parsedFiles)
+  const marketplace = marketplaceBuilder()
   const filteredContent = filterContent(ctx, parsedFiles)
   markRemovedLinks(ctx, parsedFiles, filteredContent)
 
   try {
-    await emitContent(ctx, filteredContent)
+    await emitContent(ctx, await marketplace(filteredContent))
   } finally {
     // the worker threads parsing and rendering shared (util/workerPool.ts)
     await closeBuildPool()
@@ -221,7 +224,7 @@ async function buildQuartz(argv: Argv, mut: Mutex, clientRefresh: () => void) {
 
   if (argv.watch) {
     ctx.incremental = true
-    return startWatching(ctx, mut, parsedFiles, clientRefresh)
+    return startWatching(ctx, mut, parsedFiles, clientRefresh, marketplace)
   }
 }
 
@@ -231,6 +234,7 @@ async function startWatching(
   mut: Mutex,
   initialContent: ProcessedContent[],
   clientRefresh: () => void,
+  marketplace: BuildData["marketplace"],
 ) {
   const { argv, allFiles } = ctx
 
@@ -256,6 +260,7 @@ async function startWatching(
 
   const gitIgnoredMatcher = await isGitIgnored()
   const buildData: BuildData = {
+    marketplace,
     ctx,
     mut,
     contentMap,
@@ -489,6 +494,7 @@ async function rebuild(changes: ChangeEvent[], clientRefresh: () => void, buildD
     reportSlugCollisions(markdownContent)
     let processedFiles = filterContent(ctx, markdownContent)
     markRemovedLinks(ctx, markdownContent, processedFiles)
+    processedFiles = await buildData.marketplace(processedFiles)
 
     let emittedFiles = 0
 

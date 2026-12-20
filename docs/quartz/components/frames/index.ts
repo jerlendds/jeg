@@ -3,6 +3,7 @@ import { DefaultFrame } from "./DefaultFrame"
 import { FullWidthFrame } from "./FullWidthFrame"
 import { MinimalFrame } from "./MinimalFrame"
 import { HomeFrame } from "./HomeFrame"
+import { MarketplaceFrame } from "./MarketplaceFrame"
 import { frameRegistry } from "./registry"
 
 export type { PageFrame, PageFrameProps } from "./types"
@@ -10,6 +11,7 @@ export { DefaultFrame } from "./DefaultFrame"
 export { FullWidthFrame } from "./FullWidthFrame"
 export { MinimalFrame } from "./MinimalFrame"
 export { HomeFrame } from "./HomeFrame"
+export { MarketplaceFrame } from "./MarketplaceFrame"
 export { frameRegistry } from "./registry"
 export type { RegisteredFrame } from "./registry"
 
@@ -25,6 +27,7 @@ const builtinFrames: Record<string, PageFrame> = {
   "full-width": FullWidthFrame,
   minimal: MinimalFrame,
   home: HomeFrame,
+  marketplace: MarketplaceFrame,
 }
 
 const warnedUnknownFrames = new Set<string>()

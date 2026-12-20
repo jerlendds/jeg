@@ -39,7 +39,7 @@ not replace it:
   includes local, ID-keyed permission grants and the bundled **Project Health**
   mod.
 
-At present, Jeg has no daemon, no mobile client, and no marketplace.
+The [Marketplace](../marketplace.md) lists public GitHub repositories. The signed registry and mobile client are planned.
 
 ## Planned areas
 

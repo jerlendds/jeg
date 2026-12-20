@@ -7,11 +7,10 @@ tags:
   - mods
 ---
 
-> [!warning] Not yet implemented
-> There is no marketplace, registry, or mod SDK CLI yet, and you cannot install
-> mods from a catalog. Today you install mods by hand under your Jeg
-> configuration directory. See
-> [[ui-mods#install-a-local-mod|Install a local mod]].
+The [Marketplace](../marketplace.md) lists community mods by GitHub topic.
+Anyone can tag a repository. Inspect the source and
+[[ui-mods#install-a-local-mod|installation instructions]] before using a mod.
+The signed registry, SDK CLI and managed installs described below are planned.
 
 ## Registry
 

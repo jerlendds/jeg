@@ -46,6 +46,11 @@ export function SiteNav({ fileData, allFiles }: QuartzComponentProps) {
   const slug = fileData.slug!
   const links: (Link & { active?: boolean })[] = [
     { label: "Docs", href: "ui-mods", active: slug === "ui-mods" },
+    {
+      label: "Marketplace",
+      href: "marketplace",
+      active: slug === "marketplace" || slug.startsWith("marketplace-page-"),
+    },
     { label: "Roadmap", href: "roadmap/", active: slug.startsWith("roadmap/") },
     ...(hasPosts(allFiles)
       ? [{ label: "Blog", href: "blog/", active: slug.startsWith("blog/") }]
@@ -95,6 +100,7 @@ const COLUMNS: { title: string; links: Link[] }[] = [
     title: "Learn",
     links: [
       { label: "Native UI mods", href: "ui-mods" },
+      { label: "Marketplace", href: "marketplace" },
       { label: "Install a mod", href: "ui-mods#install-a-local-mod" },
       { label: "Workspace layouts", href: "ui-mods#workspace-layouts" },
     ],

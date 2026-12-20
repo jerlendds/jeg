@@ -1,5 +1,6 @@
 @use "./variables.scss" as *;
 @use "./home.scss";
+@use "./marketplace.scss";
 
 // Jeg docs: near-black ground, Geist throughout, two-tone titles, hairline sections, amber
 // for prompts and position. Tokens are defined once here; DESIGN.md records the intent.
@@ -186,6 +187,7 @@ body {
 
   & ul {
     display: flex;
+    flex-wrap: wrap;
     gap: 0.25rem;
     margin: 0;
     padding: 0;
@@ -212,7 +214,14 @@ body {
     & > nav {
       grid-column: 1 / -1;
       grid-row: 2;
-      margin-left: -0.75rem;
+      margin-inline: -0.5rem;
+
+      & ul {
+        gap: 0;
+      }
+      & li a {
+        padding-inline: 0.5rem;
+      }
     }
   }
 }

@@ -92,7 +92,7 @@ home:
       - q: Do UI mods replace Zed extensions?
         a: No. UI mods are JavaScript that renders native GPUI elements. They are separate from Zed's WASM extensions.
       - q: What is not finished?
-        a: The mod marketplace and starter template, jegd for remote workspaces, and Secure Sync. None of them is available yet.
+        a: You can browse community mods in the Marketplace. Signed packages, remote workspaces and Secure Sync are planned.
   close:
     title: "Build it\ntonight."
     command: ./dev/build.sh --strict --release
@@ -124,9 +124,10 @@ configured update feed, **Check for Updates** opens
 [Jeg Releases](https://github.com/jerlendds/jeg/releases). This site runs no
 analytics.
 
+Browse [community mods](marketplace.md) or start with the
+[mod template](https://github.com/jerlendds/jeg-community-mod-template).
+
 ## Planned
 
-These are in progress and not available yet: a mod marketplace and starter
-template, `jegd` for remote workspaces over a LAN or Tailscale, and Secure Sync.
-The [[roadmap/index|roadmap]] describes the planned work. None of it is
-implemented yet.
+The [[roadmap/index|roadmap]] covers signed packages, remote workspaces
+over a LAN or Tailscale, and Secure Sync.
