@@ -1,19 +1,6 @@
 use super::*;
 
-fn stroke(key: &str) -> Result<gpui::Keystroke> {
-    let os = if cfg!(target_os = "macos") {
-        gpui::OperatingSystem::Mac
-    } else if cfg!(windows) {
-        gpui::OperatingSystem::Windows
-    } else {
-        gpui::OperatingSystem::Linux
-    };
-    ensure!(
-        key.split_whitespace().count() == 1 && key.trim() == key,
-        "expected one keystroke"
-    );
-    gpui::Keystroke::parse_with_os(key, os).map_err(|_| anyhow::anyhow!("invalid key {key}"))
-}
+use super::super::keymap::stroke;
 
 pub(super) fn validate_keys(keys: &Value) -> Result<()> {
     let entries = keys.as_object().context("expected keystroke map")?;

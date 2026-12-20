@@ -1011,6 +1011,32 @@ it uses the active editor window. Choose the profile with the existing
 `--user-data-dir` option. User-initiated view opens require a `mod` ID; that
 mod must already be approved. There is no arbitrary editor action bridge.
 
+### Guide command availability
+
+Run the editor binary with `--jeg-schemas` to inspect the public registry
+without opening a window. Pass a command name to inspect its arguments.
+Inside a mod, use `commands()` to see the subset allowed by its grants.
+
+| Command | Availability and behavior |
+| --- | --- |
+| `space.*`, `tab.*` | Use the local session model and the same `sessions.control` grant as `session.change`. Select by string ID or zero-based index. Tab operations use the active space. Relative moves wrap. Settle and unsettle apply to the current tab. |
+| `space.new`, `tab.new` | Capture the workspace with optional boolean `focus`. A mod tab takes `mod` and optional `props` and also needs `workspace.open_view`. Use `terminal.open` for a program or folder. |
+| `terminal.send_key` | Supply one keystroke in `keys`. Uses the same input grant and attached view as `terminal.key`. |
+| `terminal.pin`, `terminal.keep`, `terminal.peek` | Linux service only. Pass an agent address in `terminal`. These share the grants and handlers of the corresponding `agent.*` commands. |
+| `terminal.kill`, `terminal.park` | Linux users only. The address must resolve in this workspace. Service requests run asynchronously. |
+| `terminal.paste_image`, clipboard paste | Users only. Native image paste depends on terminal and platform support. Mods with `terminal.input` must supply both `text` and `terminal` to `terminal.paste`. |
+| `app.settings` | Omit `section` for the native Open Settings shortcut. Use `look` for theme, `machines` for Open Remote, `alerts` for terminal bell, `updates` for auto-update, or `privacy` for diagnostics. macOS also accepts `keyboard` for the base keymap. |
+| `app.quit`, `app.hide`, `app.hide_others`, `app.show_all` | macOS only. |
+| `app.check_updates`, `app.download_update`, `app.update` | Use Jeg’s updater. Download needs an available version and update needs a staged release. `app.restart` shares `window.restart` and requires no staged release. |
+| `app.reset` | Users only. Backs up and resets keys and the active layout using the recovery shortcut’s handler. |
+| `mod.clone` | Users only. Copies a local mod to `as` or `<name>-copy`. Existing files and grants cannot be reused. Review the new copy separately. |
+| `mod.open` | Opens the first declared contribution. Mods may only open themselves. |
+| `overlay.close` | Mods only. Omit `id` from an overlay to close that copy. Explicit IDs must belong to the calling mod. |
+
+Two guide actions have no host command. The current terminal backend lacks a
+per-terminal right-click policy for `terminal.right_click`. The editor updater
+cannot independently replace the running service for `app.update_core`.
+
 ### CLI control and offline checks
 
 ```sh

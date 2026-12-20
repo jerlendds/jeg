@@ -56,9 +56,13 @@ pub(super) struct Composer {
     loading: bool,
 }
 impl Composer {
-    pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(message: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
-            draft: cx.new(|cx| Editor::multi_line(window, cx)),
+            draft: cx.new(|cx| {
+                let mut editor = Editor::multi_line(window, cx);
+                editor.set_text(message, window, cx);
+                editor
+            }),
             images: vec![],
             status: LIMITS,
             loading: false,

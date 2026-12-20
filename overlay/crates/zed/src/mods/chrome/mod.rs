@@ -90,6 +90,71 @@ pub(super) fn change(
             .ok_or_else(CommandError::arguments)
     };
     let action = match args["action"].as_str() {
+        Some(name) if name.contains('.') => {
+            let (namespace, op) = name.split_once('.').unwrap();
+            let space = namespace == "space";
+            use SessionAction::*;
+            match (space, op) {
+                (true, "new") => NewSpace,
+                (false, "new") => NewTab,
+                (true, "next") => NextSpace,
+                (false, "next") => NextTab,
+                (true, "prev") => PreviousSpace,
+                (false, "prev") => PreviousTab,
+                _ => {
+                    let tree = owner.read(cx).jeg_chrome_sessions(cx);
+                    let spaces = tree["spaces"].as_array().ok_or_else(CommandError::target)?;
+                    let current = &tree[if space { "active" } else { "tab" }];
+                    let rows = if space {
+                        spaces
+                    } else {
+                        spaces
+                            .iter()
+                            .find(|s| s["id"] == tree["active"])
+                            .and_then(|s| s["tabs"].as_array())
+                            .ok_or_else(CommandError::target)?
+                    };
+                    let index = args["index"].as_u64().and_then(|i| usize::try_from(i).ok());
+                    let target = if let ("select", Some(index)) = (op, index) {
+                        &rows.get(index).ok_or_else(CommandError::target)?["id"]
+                    } else {
+                        args.get("id").unwrap_or(current)
+                    };
+                    let position = rows
+                        .iter()
+                        .position(|r| r["id"] == *target)
+                        .ok_or_else(CommandError::target)?;
+                    let key = target.as_str().ok_or_else(CommandError::target)?.to_owned();
+                    match op {
+                        "select" => Select(key),
+                        "move" => {
+                            let to = if let Some(by) = args["by"].as_i64() {
+                                (position as i128 + by as i128).rem_euclid(rows.len() as i128)
+                                    as usize
+                            } else {
+                                index.ok_or_else(CommandError::arguments)?
+                            };
+                            MoveById(key, to)
+                        }
+                        "rename" => RenameById(
+                            key,
+                            args["name"]
+                                .as_str()
+                                .ok_or_else(CommandError::arguments)?
+                                .to_owned(),
+                        ),
+                        "close" => CloseById {
+                            target: key,
+                            confirmed: args["confirmed"].as_bool().unwrap_or(false),
+                        },
+                        _ if target != current => return Err(CommandError::target()),
+                        "settle" => Settle,
+                        "unsettle" => Unsettle,
+                        _ => return Err(CommandError::arguments()),
+                    }
+                }
+            }
+        }
         Some("newSpace") => SessionAction::NewSpace,
         Some("newTab") => SessionAction::NewTab,
         Some("select") => SessionAction::Select(id()?),
@@ -122,7 +187,14 @@ pub(super) fn change(
         _ => return Err(CommandError::arguments()),
     };
     multi
-        .update(cx, |m, cx| m.jeg_chrome_command(action, window, cx))
+        .update(cx, |m, cx| {
+            m.jeg_chrome_command_with_focus(
+                action,
+                args["focus"].as_bool().unwrap_or(true),
+                window,
+                cx,
+            )
+        })
         .map_err(|_| CommandError::target())?;
     Providers::changed(cx);
     Ok(())

@@ -276,12 +276,18 @@ pub(super) fn focus_terminal(
 
 /// Open a terminal beside a pane. `argv` runs as given, without a shell in
 /// between; when empty, the terminal starts the usual shell.
-pub(super) fn split_terminal(
+pub(super) struct TerminalLaunch {
+    pub direction: Option<SplitDirection>,
+    pub argv: Vec<String>,
+    pub launcher: Option<String>,
+    pub folder: Option<PathBuf>,
+    pub name: Option<String>,
+}
+
+pub(super) fn open_terminal(
     owner: &Entity<Workspace>,
     pane: Entity<Pane>,
-    direction: SplitDirection,
-    argv: Vec<String>,
-    launcher: Option<String>,
+    launch: TerminalLaunch,
     window: &mut Window,
     cx: &mut App,
 ) -> Result<(), CommandError> {
@@ -293,10 +299,19 @@ pub(super) fn split_terminal(
             "This project cannot open terminals",
         ));
     }
-    let folder = pane
-        .read(cx)
-        .active_item()
-        .and_then(|item| describe(item.as_ref(), cx).folder)
+    let TerminalLaunch {
+        direction,
+        argv,
+        launcher,
+        folder,
+        name,
+    } = launch;
+    let folder = folder
+        .or_else(|| {
+            pane.read(cx)
+                .active_item()
+                .and_then(|item| describe(item.as_ref(), cx).folder)
+        })
         .or_else(|| terminal_view::default_working_directory(workspace, cx));
     let task = if let Some(id) = launcher {
         let argv = super::programs::launch(project.read(cx), &id, cx)?;
@@ -320,7 +335,7 @@ pub(super) fn split_terminal(
             workspace
                 .update_in(cx, |workspace, window, cx| {
                     let opened = terminal.and_then(|terminal| {
-                        add_terminal(workspace, terminal, pane, direction, window, cx)
+                        add_terminal(workspace, terminal, pane, direction, name, window, cx)
                     });
                     if let Err(error) = opened.context("Couldn't open a terminal") {
                         show_error(workspace, error, cx);
@@ -355,7 +370,8 @@ pub(super) fn add_terminal(
     workspace: &mut Workspace,
     terminal: Entity<Terminal>,
     pane: Entity<Pane>,
-    direction: SplitDirection,
+    direction: Option<SplitDirection>,
+    name: Option<String>,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Result<()> {
@@ -368,7 +384,14 @@ pub(super) fn add_terminal(
     let view = cx.new(|cx| TerminalView::new(terminal, owner, database, project, window, cx));
     // Focusing it would close a modal opened in the meantime.
     let focus = !workspace.has_active_modal(window, cx);
-    let pane = workspace.split_pane(pane, direction, window, cx);
+    if name.is_some() {
+        view.update(cx, |view, cx| view.set_custom_title(name, cx));
+    }
+    let pane = if let Some(direction) = direction {
+        workspace.split_pane(pane, direction, window, cx)
+    } else {
+        pane
+    };
     workspace.add_item(pane, Box::new(view), None, focus, focus, window, cx);
     Ok(())
 }

@@ -111,7 +111,7 @@ fn terminal_grants_are_independent() {
             assert_eq!(check(&[grant], command, args.clone()), expected);
         }
         assert_eq!(
-            check(&grants, command, json!({})),
+            check(&grants, command, json!({"terminal":false})),
             Err(CommandError::arguments())
         );
     }
@@ -423,4 +423,34 @@ async fn split_mod_can_read_its_own_pane(cx: &mut TestAppContext) {
         let host = view.host_data(Some(window), cx, |_| true);
         assert_eq!(host["panes"][1]["title"], "Board");
     });
+}
+
+#[test]
+fn guide_aliases_respect_grants() {
+    use Permission::*;
+    for (grant, id, args) in [
+        (ControlSessions, "space.next", json!({})),
+        (ControlSessions, "tab.move", json!({"by":-1})),
+        (TerminalInput, "terminal.send_key", json!({"keys":"enter"})),
+        (WindowControl, "app.restart", json!({})),
+        (AppControl, "app.settings", json!({"section":"updates"})),
+        (OpenView, "overlay.close", json!({})),
+    ] {
+        assert_eq!(
+            check(&[], id, args.clone()),
+            Err(CommandError::denied()),
+            "{id}"
+        );
+        assert_eq!(check(&[grant], id, args), Ok(()), "{id}");
+    }
+    for id in ["app.reset", "mod.clone", "terminal.paste_image"] {
+        assert_eq!(
+            check(&[AppControl, OpenView, TerminalInput], id, json!({})),
+            Err(CommandError::denied())
+        );
+    }
+    assert_eq!(
+        check(&[TerminalInput], "terminal.paste", json!({})),
+        Err(CommandError::arguments())
+    );
 }

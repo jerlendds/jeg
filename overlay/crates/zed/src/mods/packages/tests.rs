@@ -120,3 +120,22 @@ fn reject_unsafe_downloads() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn clone_is_new_and_unapproved() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let original = root.join("mods/notes");
+    fs::create_dir_all(&original)?;
+    fs::write(original.join("main.js"), "source")?;
+    fs::write(original.join("mod.json"), "{}")?;
+    clone_mod(root, "notes", "notes-copy")?;
+    assert_eq!(
+        fs::read_to_string(root.join("mods/notes-copy/main.js"))?,
+        "source"
+    );
+    assert!(!catalog::grants(root)?.contains_key("notes-copy"));
+    assert!(clone_mod(root, "notes", "notes-copy").is_err());
+    assert!(clone_mod(root, "notes", "../other").is_err());
+    Ok(())
+}

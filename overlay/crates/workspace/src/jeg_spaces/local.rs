@@ -38,6 +38,11 @@ pub enum Command {
     MoveTab(usize),
     CloseTab,
     CloseSpace,
+    #[serde(skip)]
+    CloseById {
+        target: String,
+        confirmed: bool,
+    },
     Settle,
     Unsettle,
     AdoptLabel,
@@ -117,15 +122,17 @@ impl MultiWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), Error> {
-        self.try_jeg_command(
-            &SessionCommand {
-                command,
-                focus: true,
-            },
-            None,
-            window,
-            cx,
-        )
+        self.jeg_chrome_command_with_focus(command, true, window, cx)
+    }
+
+    pub fn jeg_chrome_command_with_focus(
+        &mut self,
+        command: Command,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), Error> {
+        self.try_jeg_command(&SessionCommand { command, focus }, None, window, cx)
     }
 
     pub(crate) fn jeg_command(
@@ -279,12 +286,18 @@ impl MultiWorkspace {
             ),
             MoveSpace(to) => Action::Move(space()?, *to),
             MoveTab(to) => Action::Move(tab()?, *to),
-            CloseSpace | CloseTab => {
-                let target = if matches!(request.command, CloseSpace) {
-                    space()?
-                } else {
-                    tab()?
+            CloseSpace | CloseTab | CloseById { .. } => {
+                let (target, confirmed) = match &request.command {
+                    CloseById { target, confirmed } => (target.clone(), *confirmed),
+                    CloseSpace => (space()?, false),
+                    _ => (tab()?, false),
                 };
+                let parent = session
+                    .tree()
+                    .spaces
+                    .iter()
+                    .find(|s| s.id == target || s.tabs.iter().any(|t| t.id == target))
+                    .ok_or(Error::Missing)?;
                 let expected = (target.clone(), session.tree().revision);
                 if confirmation
                     .as_ref()
@@ -292,8 +305,9 @@ impl MultiWorkspace {
                 {
                     return Err(Error::Conflict);
                 }
-                if confirmation.is_none()
-                    && (matches!(request.command, CloseSpace) || current.unwrap().0.tabs.len() == 1)
+                if !confirmed
+                    && confirmation.is_none()
+                    && (parent.id == target || parent.tabs.len() == 1)
                 {
                     let answer = window.prompt(
                         PromptLevel::Warning,
@@ -316,7 +330,7 @@ impl MultiWorkspace {
                 }
                 Action::Close {
                     id: target,
-                    confirmed: confirmation.is_some(),
+                    confirmed: confirmed || confirmation.is_some(),
                 }
             }
             Settle | Unsettle => Action::Settle(matches!(request.command, Settle)),
@@ -349,7 +363,7 @@ impl MultiWorkspace {
             remember(&mut session, &mut host)?;
         }
         if navigate
-            || matches!(request.command, CloseSpace | CloseTab)
+            || matches!(request.command, CloseSpace | CloseTab | CloseById { .. })
                 && session.cursor(&win).is_some_and(|c| {
                     session
                         .tree()

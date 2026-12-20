@@ -20,14 +20,16 @@ pub(super) fn install(cx: &mut App) {
                 })
         {
             cx.stop_propagation();
-            cx.defer(|cx| {
-                recover(paths::config_dir(), cx, |cx| {
-                    super::super::reload_keymaps(cx, Vec::new());
-                });
-            });
+            cx.defer(reset);
         }
     })
     .detach();
+}
+
+pub(super) fn reset(cx: &mut App) {
+    recover(paths::config_dir(), cx, |cx| {
+        super::super::reload_keymaps(cx, Vec::new())
+    });
 }
 
 fn recover(root: &Path, cx: &mut App, reset_native_keys: fn(&mut App)) {

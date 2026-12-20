@@ -70,6 +70,19 @@ fn viewport_point(content: &Content, value: &Value) -> Option<Point> {
     Some(Point::new(row as i32 - content.display_offset as i32, col))
 }
 
+fn history_point(content: &Content, value: &Value) -> Option<Point> {
+    let row = usize::try_from(value["row"].as_u64()?).ok()?;
+    let col = usize::try_from(value["col"].as_u64()?).ok()?;
+    if row >= content.total_lines || col >= content.columns {
+        return None;
+    }
+    let history = content.total_lines.saturating_sub(content.screen_lines);
+    Some(Point::new(
+        i32::try_from(row).ok()? - i32::try_from(history).ok()?,
+        col,
+    ))
+}
+
 fn next_match(matches: &[Range], head: Option<Point>, reverse: bool) -> Option<usize> {
     if matches.is_empty() {
         return None;
@@ -215,6 +228,16 @@ impl TerminalView {
                 window,
                 cx,
             ),
+            "terminal.paste_image" => {
+                if !matches!(
+                    cx.read_from_clipboard()?.entries().first(),
+                    Some(ClipboardEntry::Image(_))
+                ) {
+                    return None;
+                }
+                self.paste(&Paste, window, cx);
+            }
+            "terminal.paste" if args.get("text").is_none() => self.paste(&Paste, window, cx),
             "terminal.paste" => {
                 let text = args["text"].as_str()?;
                 if text.len() > 65536 || text.contains(['\0', '\x1b']) {
@@ -272,7 +295,18 @@ impl TerminalView {
             _ => self.terminal.update(cx, |t, cx| {
                 match command {
                     "terminal.scroll" if !alternate => {
-                        let lines = args["lines"].as_i64()?;
+                        let lines = if let Some(pages) = args["pages"].as_f64() {
+                            (pages * t.last_content().screen_lines as f64).round() as i64
+                        } else if let Some(to) = args["to"].as_str() {
+                            match to {
+                                "top" => t.scroll_to_top(),
+                                "bottom" => t.scroll_to_bottom(),
+                                _ => return None,
+                            }
+                            0
+                        } else {
+                            args["lines"].as_i64()?
+                        };
                         if lines.unsigned_abs() > 1000000 {
                             return None;
                         }
@@ -280,6 +314,22 @@ impl TerminalView {
                             t.scroll_up_by((-lines) as usize)
                         } else {
                             t.scroll_down_by(lines as usize)
+                        }
+                    }
+                    "terminal.select" if args.get("anchor").is_none() => {
+                        let c = t.last_content();
+                        let anchor = match args.get("at") {
+                            None => c.cursor.point,
+                            Some(v) if v == "cursor" => c.cursor.point,
+                            Some(v) => history_point(c, v)?,
+                        };
+                        let head = if let Some(to) = args.get("to") {
+                            history_point(c, to)?
+                        } else {
+                            anchor
+                        };
+                        if !t.select_cells(anchor, head, args["mode"].as_str().unwrap_or("cell")) {
+                            return None;
                         }
                     }
                     "terminal.select" => {
@@ -320,6 +370,42 @@ impl TerminalView {
                         }
                         t.vi_motion(&key);
                     }
+                    "terminal.clear_selection" => t.clear_selection(),
+                    "terminal.adjust_selection" => {
+                        let c = t.last_content();
+                        let selection = c.selection?;
+                        let (anchor, mut head) = if t.selection_head == Some(selection.start) {
+                            (selection.end, selection.start)
+                        } else {
+                            (selection.start, selection.end)
+                        };
+                        let page = i32::try_from(c.screen_lines).ok()?;
+                        let top =
+                            -i32::try_from(c.total_lines.saturating_sub(c.screen_lines)).ok()?;
+                        let last = c.columns.checked_sub(1)?;
+                        match args["direction"].as_str()? {
+                            "left" => head.column = head.column.saturating_sub(1),
+                            "right" => head.column = (head.column + 1).min(last),
+                            "up" => head.line -= 1,
+                            "down" => head.line += 1,
+                            "page_up" => head.line = head.line.saturating_sub(page),
+                            "page_down" => head.line = head.line.saturating_add(page),
+                            "home" => head = Point::new(top, 0),
+                            "end" => head = Point::new(page - 1, last),
+                            "line_start" => head.column = 0,
+                            "line_end" => head.column = last,
+                            _ => return None,
+                        }
+                        head.line = head.line.clamp(top, page - 1);
+                        let first = -(c.display_offset as i32);
+                        if head.line < first {
+                            t.scroll_up_by((first - head.line) as usize);
+                        } else if head.line >= first + page {
+                            t.scroll_down_by((head.line - first - page + 1) as usize);
+                        }
+                        t.select_cells(anchor, head, "cell");
+                    }
+                    "terminal.select_all" => t.select_all(),
                     "terminal.copy" => t.copy(Some(true)),
                     _ => return None,
                 }

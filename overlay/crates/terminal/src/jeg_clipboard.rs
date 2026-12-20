@@ -3,6 +3,12 @@ pub(super) fn can_write(enabled: bool, data: &str) -> bool {
     enabled && data.len() <= 64 * 1024
 }
 
+impl super::Terminal {
+    pub fn clear_selection(&mut self) {
+        self.set_selection(None);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

@@ -198,6 +198,25 @@ pub(super) fn change(
         .ok_or_else(CommandError::target)?
         .to_owned();
     let id = Identity::terminal("", &address);
+    // The caller has already resolved this address against this workspace's rows.
+    if matches!(action, "terminal.kill" | "terminal.park") {
+        let request = if action == "terminal.kill" {
+            Request::Kill(address)
+        } else {
+            Request::Park(address)
+        };
+        let job = cx
+            .background_executor()
+            .spawn(async move { Client.call(request) });
+        cx.spawn(async move |cx| {
+            if let Err(error) = job.await {
+                log::warn!("Terminal service request failed: {error}");
+            }
+            cx.update(Providers::changed);
+        })
+        .detach();
+        return Ok(());
+    }
     if action == "agent.peek" {
         return peek(owner, id, address, window, cx);
     }
@@ -280,7 +299,8 @@ pub(super) fn change(
                             w,
                             t,
                             pane,
-                            workspace::SplitDirection::Right,
+                            Some(workspace::SplitDirection::Right),
+                            None,
                             window,
                             cx,
                         )

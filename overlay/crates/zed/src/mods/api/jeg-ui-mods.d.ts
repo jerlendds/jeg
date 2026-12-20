@@ -438,14 +438,14 @@ declare module "jeg" {
   }
   export interface HostCommandArgs {
     "terminal.snapshot": { terminal: string };
-    "terminal.scroll": { terminal: string; lines: number };
-    "terminal.select": { terminal: string; anchor: TerminalPoint; head: TerminalPoint; unit?: "cell" | "word" | "line" };
-    "terminal.search": { terminal: string; query?: string; reverse?: boolean };
+    "terminal.scroll": { terminal?: string } & ({ lines: number } | { pages: number } | { to: "top" | "bottom" });
+    "terminal.select": { terminal?: string; at?: "cursor" | { row: number; col: number }; to?: { row: number; col: number }; mode?: "cell" | "word" | "line" } | undefined | { terminal?: string; anchor: TerminalPoint; head: TerminalPoint; unit?: "cell" | "word" | "line" };
+    "terminal.search": { terminal?: string; query?: string; reverse?: boolean } | undefined;
     "terminal.motion": { terminal: string; key: string };
     "terminal.menu": { terminal: string };
     "terminal.style": { terminal: string; style: TerminalStyle };
-    "terminal.copy": { terminal: string };
-    "terminal.key": { terminal: string; key: string };
+    "terminal.copy": { terminal?: string } | undefined;
+    "terminal.key": { terminal?: string; key: string };
     "terminal.paste": { terminal: string; text: string };
     "commands.list": undefined;
     "layout.list": undefined;
@@ -461,7 +461,51 @@ declare module "jeg" {
     "host.snapshot": { topic?: SnapshotTopic } | undefined;
     "app.help": undefined;
     "app.palette": undefined;
-    "app.settings": undefined;
+    /** Keyboard is available on macOS only. */
+    "app.settings": { section?: "look" | "machines" | "alerts" | "updates" | "privacy" | "keyboard" } | undefined;
+    "app.check_updates": undefined;
+    "app.download_update": undefined;
+    "app.feedback": { message?: string; from?: "person" | "agent" } | undefined;
+    "app.restart": undefined;
+    "app.update": undefined;
+    "app.theme": { name: string };
+    "app.welcome": undefined;
+    "app.whats_new": undefined;
+    "app.zoom_in": undefined;
+    "app.zoom_out": undefined;
+    "app.zoom_reset": undefined;
+    /** macOS only */
+    "app.quit": undefined;
+    "app.hide": undefined;
+    "app.hide_others": undefined;
+    "app.show_all": undefined;
+    "mod.open": { name: string };
+    "terminal.open": { argv?: string[]; place?: "tab" | "right" | "down"; name?: string; folder?: string } | undefined;
+    "terminal.show": { terminal: string };
+    "terminal.send_key": { terminal?: string; keys: string };
+    "terminal.select_all": { terminal?: string } | undefined;
+    "terminal.clear_selection": { terminal?: string } | undefined;
+    "terminal.adjust_selection": { terminal?: string; direction: Direction | "page_up" | "page_down" | "home" | "end" | "line_start" | "line_end" };
+    /** Linux terminal service only */
+    "terminal.pin": { terminal: string; pinned: boolean };
+    "terminal.keep": { terminal: string };
+    "terminal.peek": { terminal: string };
+    "space.new": { focus?: boolean } | undefined;
+    "space.close": { id?: string; confirmed?: boolean } | undefined;
+    "space.move": { id?: string; index: number };
+    "space.rename": { id?: string; name: string };
+    "space.select": { id: string } | { index: number };
+    "space.next": undefined;
+    "space.prev": undefined;
+    "tab.new": { focus?: boolean } | { mod: string; props?: Json } | undefined;
+    "tab.close": { id?: string; confirmed?: boolean } | undefined;
+    "tab.move": { id?: string } & ({ index: number } | { by: number });
+    "tab.rename": { id?: string; name: string };
+    "tab.select": { id: string } | { index: number };
+    "tab.next": undefined;
+    "tab.prev": undefined;
+    "tab.settle": { id?: string } | undefined;
+    "tab.unsettle": { id?: string } | undefined;
     "window.minimize": undefined;
     "window.maximize": undefined;
     "window.close": undefined;
@@ -471,7 +515,7 @@ declare module "jeg" {
     "window.set_title": { title: string };
     "window.set_visible": { visible: boolean };
     "programs.check": undefined;
-    "agent.focus": { address: string };
+    "agent.focus": { address: string } | { terminal: string };
     "agent.next": undefined;
     "agent.prev": undefined;
     "agent.select": { index: number };
@@ -513,7 +557,7 @@ declare module "jeg" {
     "tab.open": TabArgs | undefined;
     "modal.open": ViewArgs | undefined;
     "overlay.open": (ViewArgs & { options?: OverlayOptions }) | undefined;
-    "overlay.close": { id: string };
+    "overlay.close": { id?: string } | undefined;
   }
 
   export interface CommandFailure {

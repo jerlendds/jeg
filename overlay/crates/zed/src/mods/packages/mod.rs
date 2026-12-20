@@ -308,3 +308,43 @@ fn write_new(path: &Path, data: &[u8]) -> Result<()> {
     }
     Ok(())
 }
+
+/// A local duplicate gets its own identity and must go through grant review.
+pub(super) fn clone_mod(root: &Path, name: &str, dest: &str) -> Result<()> {
+    ensure!(
+        catalog::valid_id(name) && catalog::valid_id(dest),
+        "invalid mod id"
+    );
+    ensure!(
+        dest != catalog::BUILTIN_ID && dest != super::chrome::ID,
+        "reserved mod id"
+    );
+    ensure!(
+        catalog::mod_dirs(root)?.iter().any(|id| id == name),
+        "unknown local mod"
+    );
+    let mods = root.join("mods");
+    let files = archive::load(&mods.join(name))?;
+    ensure!(
+        files.contains_key("mod.json") && files.contains_key("main.js"),
+        "incomplete mod"
+    );
+    ensure!(
+        !catalog::grants(root)?.contains_key(dest),
+        "destination already has grants"
+    );
+    let target = mods.join(dest);
+    fs::create_dir(&target)?;
+    let result = (|| {
+        for (relative, data) in files {
+            let path = target.join(relative);
+            fs::create_dir_all(path.parent().unwrap())?;
+            write_new(&path, &data)?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(target);
+    }
+    result
+}

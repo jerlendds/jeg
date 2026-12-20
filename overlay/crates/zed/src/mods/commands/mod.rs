@@ -337,12 +337,13 @@ fn run(
                 command_palette::CommandPalette::toggle(workspace, "", window, cx);
             });
         }
-        Command::Settings => {
+        Command::Native(action) => window.dispatch_action(action, cx),
+        Command::Settings(path) => {
             let target = window
                 .window_handle()
                 .downcast::<MultiWorkspace>()
                 .ok_or_else(CommandError::target)?;
-            settings_ui::open_settings_editor(None, None, Some(target), cx);
+            settings_ui::open_settings_editor(path, None, Some(target), cx);
         }
         Command::OpenDiagnostics => window.dispatch_action(diagnostics::Deploy.boxed_clone(), cx),
         Command::Minimize | Command::SetVisible(false) => {
@@ -402,24 +403,91 @@ fn run(
                     .detach_and_log_err(cx);
             });
         }
+        Command::CloneMod(name, dest) => {
+            let task = cx.background_executor().spawn(async move {
+                super::packages::clone_mod(paths::config_dir(), &name, &dest)
+            });
+            owner.update(cx, |_, cx| {
+                cx.spawn_in(window, async move |owner, cx| {
+                    if let Err(error) = task.await {
+                        let _ = owner.update(cx, |workspace, cx| show_error(workspace, error, cx));
+                    }
+                })
+                .detach()
+            });
+        }
+        Command::Mod(id) => {
+            if let Caller::Mod(definition) = caller
+                && definition.id != id
+            {
+                return Err(CommandError::denied());
+            }
+            let registry = cx.global::<Mods>().0.read(cx);
+            let definition = registry.mods.get(&id).ok_or_else(CommandError::target)?;
+            let contribution = definition
+                .manifest
+                .commands
+                .first()
+                .ok_or_else(CommandError::target)?;
+            let action = OpenContribution {
+                id,
+                surface: contribution.surface,
+                generation: registry.generation,
+            };
+            window.dispatch_action(Box::new(action), cx);
+        }
+        Command::Theme(name) => {
+            let appearance = theme::ThemeRegistry::global(cx)
+                .get(&name)
+                .map_err(|_| CommandError::target())?
+                .appearance;
+            let fs = workspace.project().read(cx).fs().clone();
+            if !workspace::jeg_layout::appearance::pick_theme(&name, appearance, cx) {
+                let system = theme::SystemAppearance::global(cx).0;
+                settings::update_settings_file(fs, cx, move |settings, _| {
+                    theme_settings::set_theme(settings, name.clone(), appearance, system)
+                });
+            }
+        }
+        Command::Download => {
+            let updater = auto_update::AutoUpdater::get(cx).ok_or_else(CommandError::target)?;
+            let auto_update::AutoUpdateStatus::Available { version } = updater.read(cx).status()
+            else {
+                return Err(CommandError::target());
+            };
+            updater.update(cx, |u, cx| u.download_available(version, cx));
+        }
+        Command::Update => {
+            let updater = auto_update::AutoUpdater::get(cx).ok_or_else(CommandError::target)?;
+            if !updater.read(cx).status().is_updated() {
+                return Err(CommandError::target());
+            }
+            cx.defer(workspace::reload);
+        }
+        Command::Reset => cx.defer(super::recovery::reset),
         Command::Restart => {
             // Let this window update finish before native reload visits the windows.
             cx.defer(workspace::reload);
         }
         Command::SetTitle(title) => window.set_window_title(&title),
         Command::Terminal(command, args) => {
-            let (_, view, _) = panes::terminal_target(
-                owner,
-                args["terminal"]
-                    .as_str()
-                    .ok_or_else(CommandError::arguments)?,
-                cx,
-            )?;
+            let view = if let Some(id) = args["terminal"].as_str() {
+                panes::terminal_target(owner, id, cx)?.1
+            } else {
+                workspace
+                    .active_pane()
+                    .read(cx)
+                    .active_item()
+                    .and_then(|item| item.downcast::<terminal_view::TerminalView>())
+                    .ok_or_else(CommandError::target)?
+            };
             return view
                 .update(cx, |view, cx| view.jeg_command(command, &args, window, cx))
                 .ok_or_else(CommandError::target);
         }
-        Command::AgentChange(action,args) => super::agents::change(owner,action,args,window,cx)?,
+        Command::AgentChange(action, args) => {
+            super::agents::change(owner, action, args, window, cx)?
+        }
         Command::Agent(action, ids) => super::agents::navigate(owner, action, ids, window, cx)?,
         Command::FocusTerminal(terminal) => panes::focus_terminal(owner, &terminal, window, cx)?,
         Command::Go(direction) => owner.update(cx, |workspace, cx| {
@@ -431,8 +499,8 @@ fn run(
                 None => default_pane(workspace, origin, cx)?,
             };
             let pane = resolve_pane(workspace, window, cx, target.as_deref(), default)?;
-            if let PaneCommand::Split(direction, argv, launcher) = command {
-                panes::split_terminal(owner, pane, direction, argv, launcher, window, cx)?;
+            if let PaneCommand::Split(launch) = command {
+                panes::open_terminal(owner, pane, launch, window, cx)?;
             } else {
                 owner.update(cx, |workspace, cx| {
                     run_on_pane(workspace, pane, command, window, cx)
@@ -440,7 +508,7 @@ fn run(
             }
         }
         Command::Privacy => return Ok(super::alerts::privacy()),
-        Command::Feedback => super::alerts::compose(owner, window, cx)?,
+        Command::Feedback(message) => super::alerts::compose(owner, message, window, cx)?,
         Command::Notify(alert) => {
             let Caller::Mod(definition) = caller else {
                 return Err(CommandError::denied());
@@ -451,6 +519,13 @@ fn run(
             let Caller::Mod(definition) = caller else {
                 return Err(CommandError::denied());
             };
+            let id = id
+                .or_else(|| {
+                    origin.and_then(|(id, surface)| {
+                        (surface == Surface::Overlay).then(|| id.to_string())
+                    })
+                })
+                .ok_or_else(CommandError::target)?;
             let layer = super::overlays::layer(workspace, cx).ok_or_else(CommandError::target)?;
             if !layer.update(cx, |layer, cx| layer.close(&definition.id, &id, window, cx)) {
                 return Err(CommandError::target());
@@ -574,7 +649,8 @@ pub(super) fn binding(request: Request, caller: Caller<'_>) -> anyhow::Result<Bo
     // Use menu action identities where the host commands have native equivalents.
     Ok(match schema::parse(caller, &request)? {
         Command::Palette => Box::new(zed_actions::command_palette::Toggle),
-        Command::Settings => Box::new(zed_actions::OpenSettings),
+        Command::Native(action) => action,
+        Command::Settings(None) => Box::new(zed_actions::OpenSettings),
         _ => Box::new(RunCommand {
             command: request.command,
             args: request.args,

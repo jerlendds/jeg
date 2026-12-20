@@ -20,6 +20,7 @@ pub(super) fn privacy() -> Value {
 
 pub(super) fn compose(
     owner: &Entity<Workspace>,
+    message: String,
     window: &mut Window,
     cx: &mut App,
 ) -> Result<(), CommandError> {
@@ -27,7 +28,9 @@ pub(super) fn compose(
         if workspace.has_active_modal(window, cx) {
             return Err(CommandError::target());
         }
-        workspace.toggle_modal(window, cx, feedback::Composer::new);
+        workspace.toggle_modal(window, cx, move |window, cx| {
+            feedback::Composer::new(message, window, cx)
+        });
         Ok(())
     })
 }
