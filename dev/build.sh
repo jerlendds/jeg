@@ -40,4 +40,35 @@ else
 fi
 
 cd -- "$ZED_DIR"
-cargo build --locked --package zed --bin zed "$@"
+targets=(--package zed --bin zed)
+if [[ $(uname -s) == Linux && -f crates/jeg_core/Cargo.toml ]]; then
+  targets+=(--package jeg_core --bin jegd --bin ja)
+fi
+# Let Cargo locate the editor even with --profile, --target or --target-dir.
+# Preserve explicitly requested machine-readable build output.
+for arg in "$@"; do
+  case "$arg" in
+    --message-format|--message-format=*) cargo build --locked "${targets[@]}" "$@"; exit ;;
+  esac
+done
+editor=$(cargo build --locked "${targets[@]}" "$@" --message-format=json-render-diagnostics |
+  jq -r 'select(.reason == "compiler-artifact" and .target.name == "zed" and .executable != null) | .executable')
+[[ -n "$editor" ]] || die "Cargo did not report the editor executable"
+case "$editor" in
+  *.exe)
+    editor=${editor//\\//}
+    launcher="${editor%/*}/jeg.exe"
+    # MSYS symlinks can be copies. Refresh the copy on each build.
+    copy=$(mktemp "${editor%/*}/.jeg.XXXXXX")
+    cp -p -- "$editor" "$copy"
+    mv -f -- "$copy" "$launcher"
+    ;;
+  *)
+    launcher="${editor%/*}/jeg"
+    if [[ ! -L "$launcher" || $(readlink "$launcher") != zed ]]; then
+      [[ ! -e "$launcher" && ! -L "$launcher" ]] || die "refusing to overwrite $launcher"
+      ln -s zed "$launcher"
+    fi
+    ;;
+esac
+printf 'Jeg editor: %s\n' "$launcher"

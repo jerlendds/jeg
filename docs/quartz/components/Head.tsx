@@ -113,6 +113,12 @@ export default (() => {
         <meta name="description" content={description} />
         <meta name="generator" content="Quartz" />
 
+        {/* Dark first: the theme toggle's saved choice still wins. */}
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `try{localStorage.getItem("theme")||localStorage.setItem("theme","dark")}catch{}`,
+          }}
+        />
         {css.map((resource) => CSSResourceToStyleElement(resource, true))}
         {js
           .filter((resource) => resource.loadTime === "beforeDOMReady")

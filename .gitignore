@@ -1,3 +1,5 @@
 /zed/
 /.jeg-lock/
 /.serena/
+.tasks/
+.venv/

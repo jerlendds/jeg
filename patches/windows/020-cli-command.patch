@@ -1,0 +1,29 @@
+diff --git a/script/bundle-windows.ps1 b/script/bundle-windows.ps1
+--- a/script/bundle-windows.ps1
++++ b/script/bundle-windows.ps1
+@@ -234,8 +234,8 @@
+ function CollectFiles {
+     Move-Item -Path "$innoDir\zed_explorer_command_injector.appx" -Destination "$innoDir\appx\zed_explorer_command_injector.appx" -Force
+     Move-Item -Path "$innoDir\zed_explorer_command_injector.dll" -Destination "$innoDir\appx\zed_explorer_command_injector.dll" -Force
+-    Move-Item -Path "$innoDir\cli.exe" -Destination "$innoDir\bin\zed.exe" -Force
+-    Move-Item -Path "$innoDir\zed.sh" -Destination "$innoDir\bin\zed" -Force
++    Move-Item -Path "$innoDir\cli.exe" -Destination "$innoDir\bin\jeg.exe" -Force
++    Move-Item -Path "$innoDir\zed.sh" -Destination "$innoDir\bin\jeg" -Force
+     Move-Item -Path "$innoDir\auto_update_helper.exe" -Destination "$innoDir\tools\auto_update_helper.exe" -Force
+     if($Architecture -eq "aarch64") {
+         New-Item -Type Directory -Path "$innoDir\arm64" -Force
+diff --git a/crates/zed/resources/windows/zed.sh b/crates/zed/resources/windows/zed.sh
+--- a/crates/zed/resources/windows/zed.sh
++++ b/crates/zed/resources/windows/zed.sh
+@@ -17,9 +17,9 @@
+     if [ -z "$WSL_USER" ]; then
+         WSL_USER="$USERNAME"
+     fi
+-    "$ZED_PATH/zed.exe" --wsl "$WSL_USER@$WSL_DISTRO_NAME" "$@"
++    "$ZED_PATH/jeg.exe" --wsl "$WSL_USER@$WSL_DISTRO_NAME" "$@"
+     exit $?
+ else
+-    "$ZED_PATH/zed.exe" "$@"
++    "$ZED_PATH/jeg.exe" "$@"
+     exit $?
+ fi

@@ -1,0 +1,17 @@
+diff --git a/crates/terminal_view/src/terminal_view.rs b/crates/terminal_view/src/terminal_view.rs
+--- a/crates/terminal_view/src/terminal_view.rs
++++ b/crates/terminal_view/src/terminal_view.rs
+@@ -1,4 +1,5 @@
+ mod jeg_drop;
++pub use jeg_drop::ModPaths;
+ mod jeg_terminal;
+ mod persistence;
+ pub mod terminal_element;
+@@ -1589,6 +1590,7 @@
+ 
+         div()
+             .id("terminal-view")
++            .on_drop(cx.listener(TerminalView::drop_mod_paths))
+             .size_full()
+             .relative()
+             .track_focus(&self.focus_handle(cx))

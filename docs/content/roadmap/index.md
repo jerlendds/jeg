@@ -1,5 +1,6 @@
 ---
 title: Roadmap
+tagline: Planned, not shipped.
 description: Planned work for Jeg as an Agent Work Environment. Nothing in this section is implemented yet.
 tags:
   - roadmap

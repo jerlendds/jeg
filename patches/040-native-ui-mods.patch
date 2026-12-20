@@ -174,15 +174,15 @@ index ba87694..431a03d 100644
  call = { workspace = true, features = ["test-support"] }
  editor = { workspace = true, features = ["test-support"] }
 diff --git a/crates/zed/src/zed.rs b/crates/zed/src/zed.rs
-index 2a83644..afe82b4 100644
+index 2a836448af78de4ed77462649389b0c7d3f17683..45dc42bedeacd7b41ce4fe6c11e01b11cf24f036 100644
 --- a/crates/zed/src/zed.rs
 +++ b/crates/zed/src/zed.rs
 @@ -10,6 +10,8 @@ mod open_url_modal;
  mod quick_action_bar;
  pub mod remote_debug;
  pub mod telemetry_log;
-+#[path = "ui_mods.rs"]
-+mod ui_mods;
++#[path = "mods.rs"]
++mod mods;
  #[cfg(all(target_os = "macos", feature = "visual-tests"))]
  pub mod visual_tests;
  #[cfg(target_os = "windows")]
@@ -190,7 +190,7 @@ index 2a83644..afe82b4 100644
      init_app_appearance(cx);
      init_reduce_motion(cx);
      init_global_config_error_notifications(cx);
-+    ui_mods::init(cx);
++    mods::init(cx);
  
      cx.observe_new(|_multi_workspace: &mut MultiWorkspace, window, cx| {
          let Some(window) = window else {
@@ -199,7 +199,7 @@ index 2a83644..afe82b4 100644
          };
  
 +        #[cfg(not(test))]
-+        ui_mods::register(workspace, window, cx);
++        mods::register(workspace, window, cx);
 +
          let workspace_handle = cx.entity();
          let center_pane = workspace.active_pane().clone();

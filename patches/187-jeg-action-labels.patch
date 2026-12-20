@@ -1,0 +1,186 @@
+diff --git a/assets/keymaps/initial.json b/assets/keymaps/initial.json
+--- a/assets/keymaps/initial.json
++++ b/assets/keymaps/initial.json
+@@ -1,8 +1,8 @@
+-// Zed keymap
++// Jeg keymap
+ //
+-// For information on binding keys, see the Zed
++// For information on binding keys, see the upstream
+ // documentation: https://zed.dev/docs/key-bindings
+ //
+-// To see the default key bindings run `zed: open default keymap`
++// To see the default key bindings run `jeg: open default keymap`
+ // from the command palette.
+ [
+diff --git a/assets/keymaps/linux/emacs.json b/assets/keymaps/linux/emacs.json
+--- a/assets/keymaps/linux/emacs.json
++++ b/assets/keymaps/linux/emacs.json
+@@ -1,5 +1,5 @@
+ // documentation: https://zed.dev/docs/key-bindings
+ //
+-// To see the default key bindings run `zed: open default keymap`
++// To see the default key bindings run `jeg: open default keymap`
+ // from the command palette.
+ [
+diff --git a/assets/keymaps/macos/emacs.json b/assets/keymaps/macos/emacs.json
+--- a/assets/keymaps/macos/emacs.json
++++ b/assets/keymaps/macos/emacs.json
+@@ -1,5 +1,5 @@
+ // documentation: https://zed.dev/docs/key-bindings
+ //
+-// To see the default key bindings run `zed: open default keymap`
++// To see the default key bindings run `jeg: open default keymap`
+ // from the command palette.
+ [
+diff --git a/assets/settings/default.json b/assets/settings/default.json
+--- a/assets/settings/default.json
++++ b/assets/settings/default.json
+@@ -2883,5 +2883,5 @@
+     // ]
+     //
+-    // Default rules are viewable via the "zed: show default semantic token rules" action.
++    // Default rules are viewable via the "jeg: show default semantic token rules" action.
+     "semantic_token_rules": [],
+   },
+@@ -3105,5 +3105,5 @@
+   // toggled at runtime.
+   "instrumentation": {
+-    // Performance profiler, accessed via the `zed: open performance profiler`
++    // Performance profiler, accessed via the `jeg: open performance profiler`
+     // action. Collects timing data for foreground and background executor
+     // tasks. Enabling this may lead to increased memory usage, hence it's
+diff --git a/assets/settings/initial_user_settings.json b/assets/settings/initial_user_settings.json
+--- a/assets/settings/initial_user_settings.json
++++ b/assets/settings/initial_user_settings.json
+@@ -1,9 +1,9 @@
+-// Zed settings
++// Jeg settings
+ //
+-// For information on how to configure Zed, see the Zed
++// For information on how to configure Jeg, see the upstream
+ // documentation: https://zed.dev/docs/configuring-zed
+ //
+-// To see all of Zed's default settings without changing your
+-// custom settings, run `zed: open default settings` from the
++// To see all of Jeg's default settings without changing your
++// custom settings, run `jeg: open default settings` from the
+ // command palette (cmd-shift-p / ctrl-shift-p)
+ {
+diff --git a/crates/command_palette/src/command_palette.rs b/crates/command_palette/src/command_palette.rs
+--- a/crates/command_palette/src/command_palette.rs
++++ b/crates/command_palette/src/command_palette.rs
+@@ -873,4 +873,11 @@
+ 
+ pub fn humanize_action_name(name: &str) -> String {
++    // Keep action IDs stable for keymaps, macros and dispatch. All action
++    // labels (including the keymap editor and pending bindings) pass here.
++    let name = match name {
++        "feedback::EmailZed" => "feedback::EmailUpstreamSupport",
++        "feedback::OpenZedRepo" => "feedback::OpenUpstreamRepository",
++        _ => name,
++    };
+     let chars = name.chars().collect::<Vec<_>>();
+     let capacity = name.len() + chars.iter().filter(|c| c.is_uppercase()).count();
+@@ -936,4 +943,14 @@
+     }
+ 
++    if result.contains("zed") {
++        // Replace complete words only (e.g. leave "synchronized" intact).
++        let mut label = String::with_capacity(result.len());
++        for token in result.split_inclusive([' ', ':']) {
++            let word = token.trim_end_matches([' ', ':']);
++            label.push_str(if word == "zed" { "jeg" } else { word });
++            label.push_str(&token[word.len()..]);
++        }
++        return label;
++    }
+     result
+ }
+@@ -962,4 +979,7 @@
+     #[test]
+     fn test_humanize_action_name() {
++        assert_eq!(humanize_action_name("zed::OpenSettings"), "jeg: open settings");
++        assert_eq!(humanize_action_name("zed::OpenSettingsFile"), "jeg: open settings file");
++        assert_eq!(humanize_action_name("editor::Synchronized"), "editor: synchronized");
+         assert_eq!(
+             humanize_action_name("editor::GoToDefinition"),
+diff --git a/crates/markdown/src/markdown.rs b/crates/markdown/src/markdown.rs
+--- a/crates/markdown/src/markdown.rs
++++ b/crates/markdown/src/markdown.rs
+@@ -3738,5 +3738,5 @@
+         .child(Label::new(label).color(Color::Warning).underline())
+         .tooltip(Tooltip::text(
+-            "Image failed to load. Open `zed: log` for more details.",
++            "Image failed to load. Open `jeg: log` for more details.",
+         ))
+         .when(open_image_url_on_click, |this| {
+diff --git a/crates/settings_content/src/settings_content.rs b/crates/settings_content/src/settings_content.rs
+--- a/crates/settings_content/src/settings_content.rs
++++ b/crates/settings_content/src/settings_content.rs
+@@ -516,5 +516,5 @@
+ pub struct InstrumentationSettingsContent {
+     /// Configuration for the performance profiler, accessed via the
+-    /// `zed: open performance profiler` action.
++    /// `jeg: open performance profiler` action.
+     pub performance_profiler: Option<PerformanceProfilerSettingsContent>,
+ }
+diff --git a/crates/settings_ui/src/page_data.rs b/crates/settings_ui/src/page_data.rs
+--- a/crates/settings_ui/src/page_data.rs
++++ b/crates/settings_ui/src/page_data.rs
+@@ -107,5 +107,5 @@
+     items.push(SettingsPageItem::SettingItem(SettingItem {
+         title: "Performance Profiler",
+-        description: "Collect timing data for foreground and background executor tasks so they can be inspected via `zed: open performance profiler`. May lead to increased memory usage.",
++        description: "Collect timing data for foreground and background executor tasks so they can be inspected via `jeg: open performance profiler`. May lead to increased memory usage.",
+         field: Box::new(SettingField {
+             organization_override: None,
+diff --git a/crates/which_key/src/pending_bindings.rs b/crates/which_key/src/pending_bindings.rs
+--- a/crates/which_key/src/pending_bindings.rs
++++ b/crates/which_key/src/pending_bindings.rs
+@@ -438,5 +438,5 @@
+                 sequences
+                     .into_iter()
+-                    .map(|sequence| binding(sequence, "zed: open settings"))
++                    .map(|sequence| binding(sequence, "jeg: open settings"))
+                     .collect(),
+             );
+@@ -616,5 +616,5 @@
+                 .collect::<Vec<_>>();
+             action_names.sort();
+-            assert_eq!(action_names, vec!["zed: open keymap", "zed: open settings"]);
++            assert_eq!(action_names, vec!["jeg: open keymap", "jeg: open settings"]);
+             assert!(rows.iter().all(|row| !row.is_group));
+         }
+@@ -639,5 +639,5 @@
+         for row in rows {
+             assert_eq!(text_for_keybinding_keystrokes(&row.keystrokes, cx), "É");
+-            assert_eq!(row.action_name.as_ref(), "zed: open settings");
++            assert_eq!(row.action_name.as_ref(), "jeg: open settings");
+             assert!(!row.is_group);
+         }
+@@ -671,5 +671,5 @@
+             vec![
+                 (parse_keystrokes("cmd-o"), "workspace: open", false),
+-                (parse_keystrokes("cmd-s"), "zed: open keymap", false),
++                (parse_keystrokes("cmd-s"), "jeg: open keymap", false),
+                 (
+                     parse_keystrokes("cmd-o cmd-p"),
+@@ -688,6 +688,6 @@
+         // always adjacent.
+         let rows = group_bindings(vec![
+-            binding("a", "zed: open keymap"),
+-            binding("a b", "zed: open settings"),
++            binding("a", "jeg: open keymap"),
++            binding("a b", "jeg: open settings"),
+             binding("a", "theme selector: toggle"),
+         ]);
+@@ -698,6 +698,6 @@
+                 .collect::<Vec<_>>(),
+             vec![
+-                (parse_keystrokes("a"), "zed: open keymap"),
+-                (parse_keystrokes("a b"), "zed: open settings"),
++                (parse_keystrokes("a"), "jeg: open keymap"),
++                (parse_keystrokes("a b"), "jeg: open settings"),
+             ],
+         );

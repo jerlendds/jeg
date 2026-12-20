@@ -1,0 +1,533 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 533790b8655e2244f240ee9169209c45e74948d0..0d876759194256dab07e081d4b5d1ac81e32da68 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -23254,10 +23254,12 @@ dependencies = [
+  "system_specs",
+  "tab_switcher",
+  "tabular_data_preview",
++ "task",
+  "tasks_ui",
+  "telemetry",
+  "telemetry_events",
+  "tempfile",
++ "terminal",
+  "terminal_view",
+  "theme",
+  "theme_extension",
+diff --git a/crates/title_bar/src/title_bar.rs b/crates/title_bar/src/title_bar.rs
+index 689c3d4aa7b49a5486e57321ebd76e37b38ff3c3..e454b7a2ee5f7c3d37c84d2d4f26cdc7c0364396 100644
+--- a/crates/title_bar/src/title_bar.rs
++++ b/crates/title_bar/src/title_bar.rs
+@@ -98,6 +98,7 @@ pub fn init(cx: &mut App) {
+             Some(workspace::jeg_layout::Resource {
+                 view: controls.into(),
+                 exclusive: None,
++                focus: None,
+             })
+         },
+         cx,
+diff --git a/crates/workspace/src/pane.rs b/crates/workspace/src/pane.rs
+index 1b080e1947749b7d3b72b51e81553895b21459d0..58ae0a46541eac30f348ea03eb0ac88d493d3510 100644
+--- a/crates/workspace/src/pane.rs
++++ b/crates/workspace/src/pane.rs
+@@ -683,6 +683,16 @@ impl Pane {
+             toolbar.focus_changed(true, window, cx);
+         });
+ 
++        // An item shown in a layout block has its own focus. Don't send the
++        // keyboard there from the pane.
++        let is_elsewhere = self.active_item().is_some_and(|item| {
++            self.workspace.upgrade().is_some_and(|workspace| {
++                crate::jeg_layout::contains_view(workspace.read(cx), item.item_id())
++            })
++        });
++        if is_elsewhere {
++            return;
++        }
+         if let Some(active_item) = self.active_item() {
+             if self.focus_handle.is_focused(window) {
+                 // Schedule a redraw next frame, so that the focus changes below take effect
+@@ -4430,13 +4440,14 @@ impl Render for Pane {
+         let Some(project) = self.project.upgrade() else {
+             return div().track_focus(&self.focus_handle(cx));
+         };
+-        let look = self
++        let tab_bar = self
+             .workspace
+             .upgrade()
+-            .and_then(|workspace| crate::jeg_layout::pane_look(workspace.read(cx), cx.entity_id()))
++            .map(|workspace| workspace.read(cx).jeg_panes.tab_bar(cx.entity_id()))
+             .unwrap_or_default();
+-        let display_tab_bar = display_tab_bar && !look.header.hidden;
+-        let focused = self.focus_handle.contains_focused(window, cx);
++        let display_tab_bar = display_tab_bar && !tab_bar.hidden && self.active_item().is_some();
++        let hover = (display_tab_bar && tab_bar.on_hover)
++            .then(|| crate::jeg_panes::hovering("jeg-tab-bar".into(), None, window, cx));
+         // WSL remotes accept dropped host files too, since their paths can be translated with `wslpath`; see `Pane::handle_external_paths_drop`.
+         let accepts_external_paths = {
+             let project = project.read(cx);
+@@ -4449,10 +4460,7 @@ impl Render for Pane {
+             .size_full()
+             .flex_none()
+             .overflow_hidden()
+-            .when(
+-                look.header.position == crate::jeg_layout::HeaderPosition::Bottom,
+-                |pane| pane.flex_col_reverse(),
+-            )
++            .when(tab_bar.bottom, |pane| pane.flex_col_reverse())
+             .on_action(cx.listener(|pane, split: &SplitLeft, window, cx| {
+                 pane.split(SplitDirection::Left, split.mode, window, cx)
+             }))
+@@ -4609,7 +4617,7 @@ impl Render for Pane {
+                     cx.propagate();
+                 }
+             }))
+-            .when(self.active_item().is_some() && display_tab_bar, |pane| {
++            .when(display_tab_bar && hover.is_none(), |pane| {
+                 pane.child((self.render_tab_bar.clone())(self, window, cx))
+             })
+             .child({
+@@ -4753,7 +4761,13 @@ impl Render for Pane {
+                     }
+                 }),
+             )
+-            .map(|pane| look.frame(focused, pane, cx))
++            .when_some(hover, |pane, (shown, probe)| {
++                pane.relative().child(probe).when(shown, |pane| {
++                    let bar = (self.render_tab_bar.clone())(self, window, cx);
++                    let bar = div().occlude().child(bar);
++                    pane.child(crate::jeg_panes::overlay(bar, tab_bar.bottom))
++                })
++            })
+     }
+ }
+ 
+diff --git a/crates/workspace/src/pane_group.rs b/crates/workspace/src/pane_group.rs
+index ebbb1236b4f05f8236817d39ee2c8a541ee6bd39..a74a3065ef6c7f83761c89d942c210ed8773122c 100644
+--- a/crates/workspace/src/pane_group.rs
++++ b/crates/workspace/src/pane_group.rs
+@@ -295,6 +295,10 @@ pub trait PaneLeaderDecorator {
+     fn decorate(&self, pane: &Entity<Pane>, cx: &App) -> LeaderDecoration;
+     fn active_pane(&self) -> &Entity<Pane>;
+     fn workspace(&self) -> &WeakEntity<Workspace>;
++    /// Set for the editor's own pane group.
++    fn jeg_panes(&self) -> Option<&crate::jeg_panes::Panes> {
++        None
++    }
+ }
+ 
+ pub struct ActivePaneDecorator<'a> {
+@@ -520,6 +524,19 @@ impl Member {
+ 
+                 let decoration = render_cx.decorate(pane, cx);
+                 let is_active = pane == render_cx.active_pane();
++                let jeg_panes = render_cx.jeg_panes();
++                let is_maximized = is_maximized && jeg_panes.is_none_or(|panes| !panes.is_styled());
++                let view = AnyView::from(pane.clone());
++                let view = if jeg_panes.is_some_and(|panes| panes.is_stale(pane.entity_id())) {
++                    view.into_any_element()
++                } else {
++                    view.cached(StyleRefinement::default().v_flex().size_full())
++                        .into_any_element()
++                };
++                let view = match jeg_panes {
++                    Some(panes) => panes.wrap(pane, render_cx.workspace(), view, window, cx),
++                    None => view,
++                };
+ 
+                 let pane = div()
+                     .relative()
+@@ -531,10 +548,7 @@ impl Member {
+                             .shadow_lg()
+                             .overflow_hidden()
+                     })
+-                    .child(
+-                        AnyView::from(pane.clone())
+-                            .cached(StyleRefinement::default().v_flex().size_full()),
+-                    )
++                    .child(view)
+                     .when_some(decoration.border, |this, color| {
+                         this.child(
+                             div()
+@@ -985,6 +999,11 @@ impl PaneAxis {
+             render_cx.workspace().clone(),
+         )
+         .with_is_leaf_pane_mask(is_leaf_pane)
++        .without_dividers(
++            render_cx
++                .jeg_panes()
++                .is_some_and(crate::jeg_panes::Panes::has_gap),
++        )
+         .children(rendered_children)
+         .with_active_pane(active_pane_ix)
+         .into_any_element();
+@@ -1110,6 +1129,7 @@ mod element {
+             active_pane_ix: None,
+             workspace,
+             is_leaf_pane_mask: Vec::new(),
++            without_dividers: false,
+         }
+     }
+ 
+@@ -1125,6 +1145,7 @@ mod element {
+         workspace: WeakEntity<Workspace>,
+         // Track which children are leaf panes (Member::Pane) vs axes (Member::Axis)
+         is_leaf_pane_mask: Vec<bool>,
++        without_dividers: bool,
+     }
+ 
+     pub struct PaneAxisLayout {
+@@ -1155,6 +1176,12 @@ mod element {
+             self
+         }
+ 
++        /// Leave the space between panes empty. It can still be dragged.
++        pub fn without_dividers(mut self, without_dividers: bool) -> Self {
++            self.without_dividers = without_dividers;
++            self
++        }
++
+         fn compute_resize(
+             flexes: &Arc<Mutex<Vec<f32>>>,
+             e: &MouseMoveEvent,
+@@ -1469,10 +1496,12 @@ mod element {
+                         window.set_cursor_style(cursor_style, &handle.hitbox);
+                     }
+ 
+-                    window.paint_quad(gpui::fill(
+-                        handle.divider_bounds,
+-                        cx.theme().colors().pane_group_border,
+-                    ));
++                    if !self.without_dividers {
++                        window.paint_quad(gpui::fill(
++                            handle.divider_bounds,
++                            cx.theme().colors().pane_group_border,
++                        ));
++                    }
+ 
+                     window.on_mouse_event({
+                         let dragged_handle = layout.dragged_handle.clone();
+diff --git a/crates/workspace/src/persistence.rs b/crates/workspace/src/persistence.rs
+index cf678f2f628a97f4e84d3b73de168fb06986c97e..46b576e441efdc2c4f671887b76a634dc60d2db5 100644
+--- a/crates/workspace/src/persistence.rs
++++ b/crates/workspace/src/persistence.rs
+@@ -2340,6 +2340,7 @@ impl WorkspaceDb {
+                     active: true,
+                     children: vec![],
+                     pinned_count: 0,
++                    name: None,
+                 })
+             }))
+     }
+diff --git a/crates/workspace/src/persistence/model.rs b/crates/workspace/src/persistence/model.rs
+index bce7d4341cbd6ce887ed0bd31d2b7ec120fce133..7f74c9124704b1fd736205e090b021985ee4518e 100644
+--- a/crates/workspace/src/persistence/model.rs
++++ b/crates/workspace/src/persistence/model.rs
+@@ -265,7 +265,7 @@ impl SerializedPaneGroup {
+         }
+     }
+ 
+-    fn for_each_pane(&mut self, update: &mut impl FnMut(&mut SerializedPane)) {
++    pub(crate) fn for_each_pane(&mut self, update: &mut impl FnMut(&mut SerializedPane)) {
+         match self {
+             Self::Pane(pane) => update(pane),
+             Self::Group { children, .. } => {
+@@ -299,6 +299,7 @@ impl Default for SerializedPaneGroup {
+             children: vec![SerializedItem::default()],
+             active: false,
+             pinned_count: 0,
++            name: None,
+         })
+     }
+ }
+@@ -357,6 +358,7 @@ impl SerializedPaneGroup {
+                     })
+                     .log_err()?;
+                 let active = serialized_pane.active;
++                let name = serialized_pane.name.clone();
+                 let new_items = serialized_pane
+                     .deserialize_to(project, &pane, workspace_id, workspace.clone(), cx)
+                     .await
+@@ -368,6 +370,13 @@ impl SerializedPaneGroup {
+                     .log_err()?
+                 {
+                     let pane = pane.upgrade()?;
++                    if let Some(name) = name {
++                        workspace
++                            .update(cx, |workspace, _| {
++                                workspace.jeg_panes.set_name(pane.entity_id(), &name)
++                            })
++                            .log_err();
++                    }
+                     Some((
+                         Member::Pane(pane.clone()),
+                         active.then_some(pane),
+@@ -392,6 +401,8 @@ pub struct SerializedPane {
+     pub(crate) active: bool,
+     pub(crate) children: Vec<SerializedItem>,
+     pub(crate) pinned_count: usize,
++    /// Kept outside the workspace database; see `jeg_panes`.
++    pub(crate) name: Option<String>,
+ }
+ 
+ impl SerializedPane {
+@@ -400,6 +411,7 @@ impl SerializedPane {
+             children,
+             active,
+             pinned_count,
++            name: None,
+         }
+     }
+ 
+diff --git a/crates/workspace/src/workspace.rs b/crates/workspace/src/workspace.rs
+index a0becd3650eca43b393ce03f84cadaef8bf659b9..1c8b4a26b2a465e6170ed5d171a3f2bb03aafcb1 100644
+--- a/crates/workspace/src/workspace.rs
++++ b/crates/workspace/src/workspace.rs
+@@ -5,6 +5,8 @@ pub mod invalid_item_view;
+ pub mod item;
+ #[path = "jeg_layout/mod.rs"]
+ pub mod jeg_layout;
++#[path = "jeg_panes/mod.rs"]
++pub mod jeg_panes;
+ mod modal_layer;
+ mod multi_workspace;
+ #[cfg(test)]
+@@ -1720,7 +1722,7 @@ pub struct Workspace {
+     pub(crate) floating_layer: Entity<FloatingLayer>,
+     jeg_layout_claims: std::collections::HashSet<EntityId>,
+     jeg_layout_editor_visible: bool,
+-    jeg_layout_pane: Option<jeg_layout::PaneLook>,
++    pub(crate) jeg_panes: jeg_panes::Panes,
+     toast_layer: Entity<ToastLayer>,
+     titlebar_item: Option<AnyView>,
+     window_tabs_item: Option<AnyView>,
+@@ -2243,7 +2245,7 @@ impl Workspace {
+             floating_layer,
+             jeg_layout_claims: Default::default(),
+             jeg_layout_editor_visible: true,
+-            jeg_layout_pane: None,
++            jeg_panes: Default::default(),
+             toast_layer,
+             titlebar_item: None,
+             window_tabs_item: None,
+@@ -6030,6 +6032,12 @@ impl Workspace {
+         window: &mut Window,
+         cx: &mut App,
+     ) {
++        if jeg_layout::is_composed(self, cx)
++            && (jeg_panes::step(self, direction, true, window, cx).is_ok()
++                || jeg_panes::block_is_focused(self))
++        {
++            return;
++        }
+         use ActivateInDirectionTarget as Target;
+         enum Origin {
+             Sidebar,
+@@ -6288,6 +6296,9 @@ impl Workspace {
+     }
+ 
+     pub fn swap_pane_in_direction(&mut self, direction: SplitDirection, cx: &mut Context<Self>) {
++        if jeg_panes::block_is_focused(self) {
++            return;
++        }
+         if let Some(to) = self.find_pane_in_direction(direction, cx) {
+             self.center.swap(&self.active_pane, &to);
+             cx.notify();
+@@ -6295,6 +6306,9 @@ impl Workspace {
+     }
+ 
+     pub fn move_pane_to_border(&mut self, direction: SplitDirection, cx: &mut Context<Self>) {
++        if jeg_panes::block_is_focused(self) {
++            return;
++        }
+         if self
+             .center
+             .move_to_border(&self.active_pane, direction)
+@@ -6326,7 +6340,7 @@ impl Workspace {
+                 DockPosition::Bottom => self.resize_bottom_dock(panel_size + amount, window, cx),
+                 DockPosition::Right => self.resize_right_dock(panel_size + amount, window, cx),
+             }
+-        } else {
++        } else if !jeg_panes::block_is_focused(self) {
+             self.center
+                 .resize(&self.active_pane, axis, amount, &self.bounds);
+         }
+@@ -6345,6 +6359,7 @@ impl Workspace {
+         cx: &mut Context<Self>,
+     ) {
+         self.flush_deferred_saves(window, cx);
++        self.jeg_panes.visited(pane.entity_id());
+ 
+         // This is explicitly hoisted out of the following check for pane identity as
+         // terminal panel panes are not registered as a center panes.
+@@ -6687,6 +6702,7 @@ impl Workspace {
+             for removed_item in pane.read(cx).items() {
+                 self.panes_by_item.remove(&removed_item.item_id());
+             }
++            jeg_panes::removed(self, pane.entity_id());
+ 
+             cx.notify();
+         } else {
+@@ -8154,6 +8170,11 @@ impl Workspace {
+                     && location == SerializedWorkspaceLocation::Local)
+                     .then(|| docks.clone());
+                 let window_bounds = Some(SerializedWindowBounds(window.window_bounds()));
++                // Some named panes may not be back yet during a restore.
++                let pane_names = self.restoring_from.borrow().is_none().then(|| {
++                    jeg_panes::label(&mut center_group, &self.center, &self.jeg_panes);
++                    jeg_panes::save(database_id, &mut center_group, &self.jeg_panes, cx)
++                });
+                 let identity_paths_hint = self.project_group_key(cx).path_list().clone();
+                 let recent_navigation_history = self.persisted_recent_navigation_history.clone();
+                 let path_style = self.path_style(cx);
+@@ -8186,6 +8207,9 @@ impl Workspace {
+                             .log_err();
+                     }
+                     db.save_workspace(serialized_workspace).await;
++                    if let Some(save) = pane_names {
++                        save.await;
++                    }
+                 })
+             }
+             WorkspaceLocation::None => {
+@@ -8274,14 +8298,20 @@ impl Workspace {
+     }
+ 
+     pub(crate) fn load_workspace(
+-        serialized_workspace: SerializedWorkspace,
++        mut serialized_workspace: SerializedWorkspace,
+         paths_to_open: Vec<Option<ProjectPath>>,
+         window: &mut Window,
+         cx: &mut Context<Workspace>,
+     ) -> Task<Result<Vec<Option<Box<dyn ItemHandle>>>>> {
+         cx.spawn_in(window, async move |workspace, cx| {
+             let recent_navigation_history = serialized_workspace.recent_navigation_history.clone();
+-            workspace.update(cx, |workspace, _| {
++            workspace.update(cx, |workspace, cx| {
++                jeg_panes::load(
++                    serialized_workspace.id,
++                    &mut serialized_workspace.center_group,
++                    &workspace.jeg_panes,
++                    cx,
++                );
+                 workspace.persisted_recent_navigation_history = recent_navigation_history;
+                 workspace.restoring_workspace.set(true);
+             })?;
+@@ -9107,6 +9137,10 @@ impl Workspace {
+         window: &mut Window,
+         cx: &mut Context<Self>,
+     ) {
++        let is_alone = jeg_layout::is_composed(self, cx) && self.center_panes().len() < 2;
++        if is_alone || jeg_panes::block_is_focused(self) {
++            return;
++        }
+         if self.zoomed.is_some() {
+             self.active_pane.update(cx, |pane, cx| {
+                 pane.set_zoomed(false, cx);
+@@ -9392,10 +9426,14 @@ impl Workspace {
+                 this.track_focus(&self.region_focus_handles.editor)
+             })
+             .size_full()
++            .child(self.jeg_panes.probe())
+             .child(self.center.render(
+                 self.zoomed.as_ref(),
+                 self.maximized_pane.as_ref(),
+-                render_cx,
++                &jeg_panes::CenterDecorator {
++                    native: render_cx,
++                    panes: &self.jeg_panes,
++                },
+                 window,
+                 cx,
+             ))
+@@ -10360,12 +10398,9 @@ impl Render for Workspace {
+         let composition = jeg_layout::prepare(self, window, cx);
+         let claims = composition.as_ref().map(|layout| layout.claims.clone()).unwrap_or_default();
+         let shows_editor = composition.as_ref().is_none_or(|layout| layout.shows_editor());
+-        let pane_look = composition.as_ref().and_then(|layout| layout.pane_look());
+         if self.jeg_layout_claims != claims
+             || self.jeg_layout_editor_visible != shows_editor
+-            || self.jeg_layout_pane != pane_look
+         {
+-            self.jeg_layout_pane = pane_look;
+             self.jeg_layout_claims = claims;
+             self.jeg_layout_editor_visible = shows_editor;
+             let panes: Vec<_> = self.panes.iter().map(Entity::entity_id).chain(
+@@ -10373,11 +10408,16 @@ impl Render for Workspace {
+                     dock.read(cx).active_panel()?.pane(cx).map(|pane| pane.entity_id())
+                 }),
+             ).collect();
+-            for pane in panes {
+-                App::notify(cx, pane);
+-            }
+-            cx.notify();
++            // Notifying a view while drawing only reaches the next frame. Center
++            // panes skip their cache in this one; docked panes follow.
++            self.jeg_panes.invalidate();
++            cx.defer(move |cx| {
++                for pane in panes {
++                    cx.notify(pane);
++                }
++            });
+         }
++        jeg_panes::prepare(self, composition.is_some(), window, cx);
+ 
+         let pane_render_context = PaneRenderContext {
+             follower_states: &self.follower_states,
+@@ -10544,6 +10584,7 @@ impl Render for Workspace {
+                             .child(if let Some(composition) = composition {
+                                 composition.render(
+                                     |cx| self.render_center(&pane_render_context, window, cx).into_any_element(),
++                                    self.jeg_panes.blocks(),
+                                     cx,
+                                 )
+                             } else {
+@@ -10791,8 +10832,22 @@ impl Render for Workspace {
+                             })
+                             .children(self.zoomed.as_ref().and_then(|view| {
+                                 let zoomed_view = view.upgrade()?;
++                                let pane = self
++                                    .center_panes()
++                                    .into_iter()
++                                    .find(|pane| pane.entity_id() == zoomed_view.entity_id());
++                                let zoomed_view = match pane {
++                                    Some(pane) => self.jeg_panes.wrap(
++                                        pane,
++                                        &self.weak_self,
++                                        zoomed_view.into_any_element(),
++                                        window,
++                                        cx,
++                                    ),
++                                    None => zoomed_view.into_any_element(),
++                                };
+                                 let zoomed_element = match zoomed_paddings {
+-                                    (None, None) => zoomed_view.into_any_element(),
++                                    (None, None) => zoomed_view,
+                                     (left, right) => h_flex()
+                                         .size_full()
+                                         .when_some(left, |this, padding| {
+@@ -10845,6 +10900,7 @@ impl Render for Workspace {
+                     })
+                     .child(self.toast_layer.clone()),
+             )
++            .child(jeg_panes::watch(self.weak_self.clone()))
+     }
+ }
+ 
+diff --git a/crates/zed/Cargo.toml b/crates/zed/Cargo.toml
+index 431a03deebbe48ce0fa044dde0e7fc79f88f090c..8d1fd3fe40f5f8a724182bc25ca16b25e9d49d4c 100644
+--- a/crates/zed/Cargo.toml
++++ b/crates/zed/Cargo.toml
+@@ -205,9 +205,11 @@ snippets_ui.workspace = true
+ svg_preview.workspace = true
+ sysinfo.workspace = true
+ tab_switcher.workspace = true
++task.workspace = true
+ tasks_ui.workspace = true
+ telemetry.workspace = true
+ telemetry_events.workspace = true
++terminal.workspace = true
+ terminal_view.workspace = true
+ theme.workspace = true
+ theme_extension.workspace = true

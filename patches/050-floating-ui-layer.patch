@@ -1,0 +1,92 @@
+diff --git a/crates/workspace/src/workspace.rs b/crates/workspace/src/workspace.rs
+--- a/crates/workspace/src/workspace.rs
++++ b/crates/workspace/src/workspace.rs
+@@ -1715,6 +1715,7 @@
+     last_active_view_id: Option<proto::ViewId>,
+     status_bar: Entity<StatusBar>,
+     pub(crate) modal_layer: Entity<ModalLayer>,
++    pub(crate) floating_layer: Entity<FloatingLayer>,
+     toast_layer: Entity<ToastLayer>,
+     titlebar_item: Option<AnyView>,
+     window_tabs_item: Option<AnyView>,
+@@ -2095,6 +2096,7 @@
+ 
+         cx.emit(Event::WorkspaceCreated(weak_handle.clone()));
+         let modal_layer = cx.new(|_| ModalLayer::new());
++        let floating_layer = cx.new(|_| FloatingLayer::default());
+         let toast_layer = cx.new(|_| ToastLayer::new());
+         cx.subscribe(
+             &modal_layer,
+@@ -2233,6 +2235,7 @@
+             last_active_view_id: None,
+             status_bar,
+             modal_layer,
++            floating_layer,
+             toast_layer,
+             titlebar_item: None,
+             window_tabs_item: None,
+@@ -8987,6 +8990,22 @@
+         div
+     }
+ 
++    /// Places a nonmodal view above the workspace's existing floating views.
++    pub fn add_floating_view(&mut self, view: AnyView, cx: &mut App) {
++        self.floating_layer.update(cx, |layer, cx| {
++            layer.views.push(view);
++            cx.notify();
++        });
++    }
++
++    /// Removes a floating view, revealing the previous one if it was on top.
++    pub fn remove_floating_view(&mut self, id: EntityId, cx: &mut App) {
++        self.floating_layer.update(cx, |layer, cx| {
++            layer.views.retain(|view| view.entity_id() != id);
++            cx.notify();
++        });
++    }
++
+     pub fn has_active_modal(&self, _: &mut Window, cx: &mut App) -> bool {
+         self.modal_layer.read(cx).has_active_modal()
+     }
+@@ -10229,6 +10248,28 @@
+ 
+     for (position, new_size) in docks {
+         workspace.resize_dock(position, new_size, window, cx);
++    }
++}
++
++#[derive(Default)]
++pub(crate) struct FloatingLayer {
++    views: Vec<AnyView>,
++}
++
++impl Render for FloatingLayer {
++    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
++        div().absolute().inset_0().children(self.views.last().map(|view| {
++            gpui::deferred(
++                div()
++                    .absolute()
++                    .inset_0()
++                    .flex()
++                    .items_center()
++                    .justify_center()
++                    .child(view.clone()),
++            )
++            .with_priority(usize::MAX)
++        }))
+     }
+ }
+ 
+diff --git a/crates/workspace/src/multi_workspace.rs b/crates/workspace/src/multi_workspace.rs
+--- a/crates/workspace/src/multi_workspace.rs
++++ b/crates/workspace/src/multi_workspace.rs
+@@ -2407,7 +2407,8 @@
+                     self.pending_bindings_popup
+                         .clone()
+                         .map(|popup| deferred(popup).with_priority(3)),
+-                ),
++                )
++                .child(workspace.read(cx).floating_layer.clone()),
+             rounded_corners,
+             window,
+             cx,

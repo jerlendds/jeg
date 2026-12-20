@@ -1,66 +1,62 @@
 @use "./variables.scss" as *;
 @use "./home.scss";
 
-// Jeg docs: the landing page's world carried into the docs. Cream paper (ink at night),
-// a pixel-field masthead, dot-matrix display type, oxide emphasis. No green.
-// Tokens are defined once here; DESIGN.md records them.
+// Jeg docs: near-black ground, Geist throughout, two-tone titles, hairline sections, amber
+// for prompts and position. Tokens are defined once here; DESIGN.md records the intent.
 
 :root {
-  // paper theme
-  --panel: #f8f7f0;
-  --panel-raised: #fdfcf7;
-  --hairline: #dcd9cb;
-  --hairline-strong: #c9c5b3;
-  --dot: rgba(28, 31, 28, 0.13);
-  --muted: #64665d;
-  --faint: #8a8b80;
-  --accent: #9a3b2a;
-  --accent-soft: rgba(154, 59, 42, 0.12);
-  --focus: #1c1f1c;
-  --shadow: 0 1px 2px rgba(28, 31, 28, 0.05), 0 10px 28px -16px rgba(28, 31, 28, 0.35);
-  --display: "Doto", var(--codeFont), monospace;
+  // light
+  --panel: #ffffff;
+  --panel-raised: #f1f1ef;
+  --hairline: #e4e4e1;
+  --hairline-strong: #c9c9c5;
+  --muted: #666970;
+  --faint: #a0a3a9; // ornament only, never text
+  --amber: #98570a;
+  --badge: #fbe9cc;
+  --ghost: #f0f0ee;
+  --shadow: 0 16px 40px -20px rgba(17, 18, 20, 0.35);
 
-  // code panels are ink in both themes
-  --code-ground: #1c1f1c;
-  --code-raised: #262a25;
-  --code-text: #e9e6d8;
-  --code-muted: #a7a497;
-  --code-faint: #7d7e73;
+  --s-keyword: #a03f2c;
+  --s-string: #7d5c0c;
+  --s-number: #98570a;
+  --s-function: #3b628a;
+  --s-type: #4c6672;
+  --s-property: #8d4460;
 
-  // categorical series, used for callout kinds and syntax only (earth tones, no green)
   --c-violet: #6e5a8a;
-  --c-blue: #4f6f8f;
-  --c-sky: #5f7884;
-  --c-amber: #8f6a12;
-  --c-mint: #6d6c2f;
-  --c-pink: #9a4f6a;
-  --c-red: #9a3b2a;
+  --c-blue: #3b628a;
+  --c-slate: #4c6672;
+  --c-amber: #98570a;
+  --c-red: #a03f2c;
+
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 :root[saved-theme="dark"] {
-  // ink theme
-  --panel: #1f231f;
-  --panel-raised: #262a25;
-  --hairline: #343831;
-  --hairline-strong: #44493f;
-  --dot: rgba(233, 230, 216, 0.08);
-  --muted: #a3a093;
-  --faint: #75766b;
-  --accent: #e7da98;
-  --accent-soft: rgba(231, 218, 152, 0.14);
-  --focus: #e7da98;
-  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 12px 32px -16px rgba(0, 0, 0, 0.7);
+  --panel: #151618;
+  --panel-raised: #1e2023;
+  --hairline: #232528;
+  --hairline-strong: #3a3d42;
+  --muted: #8b8e96;
+  --faint: #54575e;
+  --amber: #f0a030;
+  --badge: #3a2a12;
+  --ghost: #17181b;
+  --shadow: 0 20px 48px -16px rgba(0, 0, 0, 0.8);
 
-  --code-ground: #101210;
-  --code-raised: #1b1e1b;
+  --s-keyword: #ef8f78;
+  --s-string: #e7cf8c;
+  --s-number: #f0a030;
+  --s-function: #9fbbdc;
+  --s-type: #a9bcc2;
+  --s-property: #dcb0a0;
 
   --c-violet: #b4a2d0;
-  --c-blue: #9fb6cf;
-  --c-sky: #a9b8b5;
-  --c-amber: #e7da98;
-  --c-mint: #c2c07a;
-  --c-pink: #d79bb2;
-  --c-red: #e0846f;
+  --c-blue: #9fbbdc;
+  --c-slate: #a9bcc2;
+  --c-amber: #f0a030;
+  --c-red: #ef8f78;
 }
 
 // ---------------------------------------------------------------------------
@@ -78,7 +74,7 @@ html {
 body {
   font-size: 16px;
   font-feature-settings: "ss01" on;
-  caret-color: var(--accent);
+  caret-color: var(--amber);
 }
 
 ::selection {
@@ -92,415 +88,386 @@ body {
 }
 
 :focus-visible {
-  outline: 2px solid var(--focus);
+  outline: 2px solid var(--amber);
   outline-offset: 2px;
   border-radius: 6px;
 }
 
 // ---------------------------------------------------------------------------
-// Frame: hairline-ruled rails on plain ground; the dot grid lives only in the graph.
+// Shared pieces
 
-.page > #quartz-body {
-  & .sidebar {
-    padding-top: 1.5rem;
-    gap: 1rem;
+.tone-2,
+.page-tagline {
+  color: var(--muted);
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  height: 2.5rem;
+  padding: 0 1.125rem;
+  border-radius: 999px;
+  font-size: 0.9375rem;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color 0.2s var(--ease);
+
+  &.is-primary,
+  &.is-primary:hover {
+    background: var(--dark);
+    color: var(--light);
   }
-
-  @media all and not ($mobile) {
-    & .sidebar.left {
-      border-right: 1px solid var(--hairline);
-      padding-left: 1.25rem;
-      padding-right: 1.25rem;
-    }
+  &.is-primary:hover {
+    background: color-mix(in srgb, var(--dark) 84%, var(--light));
   }
-
-  @media all and ($desktop) {
-    & .sidebar.right {
-      border-left: 1px solid var(--hairline);
-      padding-left: 1.25rem;
-      padding-right: 1.25rem;
-    }
-  }
-
-  & .center {
-    box-sizing: border-box;
-    min-width: 0;
-
-    @media all and not ($mobile) {
-      padding-inline: 3rem;
-    }
-  }
-
-  & .page-header {
-    margin-top: 1.5rem;
+  &.is-small {
+    height: 2rem;
+    padding: 0 0.875rem;
+    font-size: 0.875rem;
   }
 }
+
+// an inline action: ink text and a drawn arrow
+.more-link {
+  color: var(--dark);
+  font-weight: 400;
+
+  &::after {
+    content: "";
+    display: inline-block;
+    width: 0.8em;
+    height: 0.8em;
+    margin-left: 0.4em;
+    vertical-align: -0.06em;
+    background: currentColor;
+    mask: var(--arrow) center / contain no-repeat;
+    transition: transform 0.2s var(--ease);
+  }
+  &:hover::after {
+    transform: translateX(3px);
+  }
+}
+
+:root {
+  --arrow: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8h12M9 3l5 5-5 5"/></svg>');
+}
+
+.badge {
+  display: inline-block;
+  padding: 0.125rem 0.5rem;
+  border-radius: 6px;
+  background: var(--badge);
+  color: var(--amber);
+  font-family: var(--bodyFont);
+  font-size: 0.75rem;
+  font-weight: 500;
+  letter-spacing: 0;
+  line-height: 1.5;
+}
+
+// the mark at poster size, sinking into the ground
+.ghost-mark {
+  position: absolute;
+  pointer-events: none;
+  fill: var(--ghost);
+  mask-image: linear-gradient(155deg, #000 35%, transparent 85%);
+}
+
+// ---------------------------------------------------------------------------
+// Site header and footer
+
+.site-nav {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 0.5rem 1.5rem;
+  padding: 1rem 0;
+  border-bottom: 1px solid var(--hairline);
+
+  & ul {
+    display: flex;
+    gap: 0.25rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  & li a,
+  & .site-nav-end > a:not(.btn) {
+    display: block;
+    padding: 0.375rem 0.75rem;
+    font-size: 0.875rem;
+    font-weight: 400;
+    color: var(--muted);
+
+    &:hover,
+    &[aria-current] {
+      color: var(--dark);
+    }
+  }
+
+  @media all and ($mobile) {
+    grid-template-columns: 1fr auto;
+
+    & > nav {
+      grid-column: 1 / -1;
+      grid-row: 2;
+      margin-left: -0.75rem;
+    }
+  }
+}
+
+.site-nav-end {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.site-wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.625rem;
+  justify-self: start;
+  font-size: 1.0625rem;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  color: var(--dark);
+}
+
+.jeg-mark {
+  width: 14px;
+  height: 14px;
+  fill: currentColor;
+}
+
+.site-footer {
+  display: grid;
+  grid-template-columns: 2fr 1fr 1fr 1fr;
+  gap: 2.5rem 1.5rem;
+  margin-top: 6rem;
+  padding: 3.5rem 0 4.5rem;
+  border-top: 1px solid var(--hairline);
+  font-size: 0.875rem;
+  color: var(--muted);
+
+  & .jeg-mark {
+    width: 20px;
+    height: 20px;
+    fill: var(--dark);
+  }
+  & h2 {
+    margin: 0 0 0.75rem;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    letter-spacing: 0;
+    color: var(--dark);
+  }
+  & ul {
+    display: block;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  & li {
+    margin: 0;
+  }
+  & nav a {
+    display: inline-block;
+    padding: 0.25rem 0;
+  }
+  & a {
+    font-weight: 400;
+    color: var(--muted);
+
+    &:hover {
+      color: var(--dark);
+    }
+  }
+  & p {
+    margin: 0.875rem 0 0;
+    line-height: 1.5;
+  }
+  & strong {
+    font-weight: 500;
+    color: var(--dark);
+  }
+  & footer {
+    margin: 0;
+    padding: 0;
+    opacity: 1;
+    color: inherit;
+  }
+
+  @media all and ($mobile) {
+    grid-template-columns: 1fr 1fr;
+    margin-top: 4rem;
+
+    & > .site-footer-brand {
+      grid-column: 1 / -1;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Docs frame
 
 .page {
   max-width: none;
 }
 
-// Reading measure: panels (code, tables) take 39rem, prose about 70 characters
-.page article,
-.page .page-header > .popover-hint {
-  max-width: 39rem;
+.page[data-frame="default"] > #quartz-body {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 0 1.5rem;
+  gap: 0;
+  grid-template-columns: 15rem minmax(0, 1fr) 15rem;
+  grid-template-rows: auto auto auto;
+  grid-template-areas: "nav nav nav" "left center right" "footer footer footer";
+
+  @media all and ($tablet) {
+    grid-template-columns: 15rem minmax(0, 1fr);
+    grid-template-areas: "nav nav" "left center" "left right" "footer footer";
+  }
+  @media all and ($mobile) {
+    padding: 0 1.25rem;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "nav" "left" "center" "right" "footer";
+  }
+
+  & > .site-nav {
+    grid-area: nav;
+  }
+  & > .site-footer {
+    grid-area: footer;
+  }
+
+  & .sidebar {
+    padding: 2rem 0;
+    gap: 1.5rem;
+
+    @media all and ($mobile) {
+      padding: 1rem 0 0;
+      gap: 0.5rem;
+    }
+  }
+  & .sidebar.left {
+    grid-area: left;
+  }
+  & .sidebar.right {
+    grid-area: right;
+
+    @media all and not ($desktop) {
+      padding-inline: 4rem;
+    }
+    @media all and ($mobile) {
+      padding-inline: 0;
+    }
+  }
+
+  & .center {
+    grid-area: center;
+    box-sizing: border-box;
+    min-width: 0;
+    padding-inline: 4rem;
+
+    @media all and ($mobile) {
+      padding-inline: 0;
+    }
+  }
+
+  // the site header carries the wordmark
+  & .page-title {
+    display: none;
+  }
 }
 
-.page article :is(p, ul, ol, blockquote, h1, h2, h3, h4) {
-  max-width: 34rem;
+// Reading measure: panels take 44rem, prose about 72 characters
+.page article,
+.page .page-header > .popover-hint,
+.page-listing {
+  max-width: 44rem;
+}
+.page article :is(p, ul, ol, h1, h2, h3, h4) {
+  max-width: 38rem;
+}
+
+// Quartz's closing rule; the site footer draws its own
+.center > hr {
+  display: none;
 }
 
 // ---------------------------------------------------------------------------
-// Wordmark and toolbar
+// Page header
 
-.page-title {
-  font-size: 1.125rem;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  margin: 0 0 0.25rem;
-  padding: 0 0.25rem;
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
+.page .page-header {
+  position: relative;
+  margin: 0;
+  padding: 4rem 0 3rem;
 
-  & a {
-    color: var(--dark);
-    background: none;
+  @media all and ($mobile) {
+    padding: 2rem 0 1.5rem;
   }
 
-  &::before {
-    content: "";
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
-    flex: none;
-  }
-}
+  & > .ghost-mark {
+    top: 2rem;
+    right: 0;
+    width: 13rem;
 
-.search > .search-button {
-  height: 2.25rem;
-  border-radius: 10px;
-  border: 1px solid var(--hairline);
-  background: var(--panel);
-  color: var(--muted);
-  padding: 0 0.625rem;
-  gap: 0.5rem;
-  transition:
-    border-color 0.2s ease,
-    background-color 0.2s ease;
-
-  & p {
-    color: var(--muted);
-    font-size: 0.875rem;
-    flex: 1;
-    text-align: left;
-    margin: 0;
-  }
-
-  & svg {
-    width: 14px;
-    height: 14px;
-  }
-
-  & .search-path {
-    stroke: var(--muted);
-    stroke-width: 2px;
-  }
-
-  &::after {
-    content: "Ctrl K";
-    font-family: var(--codeFont);
-    font-size: 0.6875rem;
-    color: var(--muted);
-    border: 1px solid var(--hairline);
-    border-radius: 5px;
-    padding: 0.0625rem 0.3125rem;
     @media all and ($mobile) {
       display: none;
     }
   }
 
-  &:hover {
-    border-color: var(--hairline-strong);
-  }
-}
-
-// Theme and reader toggles read as one segmented control
-.flex-component:has(> div > .darkmode) {
-  align-items: center;
-
-  & > div:has(> .darkmode),
-  & > div:has(> .readermode) {
-    display: flex;
-    background: var(--panel);
-    border: 1px solid var(--hairline);
-    height: 2.25rem;
-    box-sizing: border-box;
-    align-items: center;
-    padding: 0 0.1875rem;
-  }
-
-  & > div:has(> .darkmode) {
-    border-radius: 10px 0 0 10px;
-    border-right: none;
-  }
-
-  & > div:has(> .readermode) {
-    border-radius: 0 10px 10px 0;
-    margin-left: -0.5rem;
-  }
-}
-
-.darkmode,
-.readermode {
-  width: 1.875rem;
-  height: 1.75rem;
-  margin: 0;
-  border-radius: 7px;
-  display: grid;
-  place-items: center;
-  transition: background-color 0.2s ease;
-
-  & svg {
-    width: 16px;
-    height: 16px;
-    fill: var(--muted);
-    stroke: var(--muted);
-  }
-
-  &:hover {
-    background: var(--panel-raised);
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Panels: explorer, graph, contents, backlinks
-
-.explorer,
-.graph,
-.toc,
-.backlinks {
-  background: var(--panel);
-  border: 1px solid var(--hairline);
-  border-radius: 14px;
-  padding: 0;
-  box-sizing: border-box;
-  overflow: hidden;
-
-  & h3,
-  & h2 {
-    font-family: var(--bodyFont);
-    font-size: 0.8125rem;
-    font-weight: 500;
-    color: var(--dark);
-    letter-spacing: 0;
-    margin: 0;
-  }
-}
-
-// panel header rows, divided from the body by a hairline
-.explorer > .desktop-explorer,
-.toc > .toc-header,
-.graph > h3,
-.backlinks > h3 {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  width: 100%;
-  padding: 0.75rem 0.875rem;
-  margin: 0;
-  box-sizing: border-box;
-  border-bottom: 1px solid var(--hairline);
-}
-
-.explorer {
-  @media all and ($mobile) {
-    border: none;
-    background: none;
-    border-radius: 0;
-    overflow: visible;
-
-    & > .desktop-explorer {
-      display: none;
-    }
-  }
-
-  & .desktop-explorer .fold,
-  & .explorer-toggle > svg {
-    width: 14px;
-    height: 14px;
-    color: var(--muted);
-    margin-left: auto;
-  }
-
-  & .explorer-content {
-    padding: 0.375rem;
-  }
-
-  & .explorer-ul {
-    padding: 0;
-  }
-
-  & li > a,
-  & .folder-container {
-    border-radius: 8px;
-  }
-
-  & li > a {
-    display: block;
-    padding: 0.3125rem 0.5rem;
-    font-size: 0.875rem;
-    font-weight: 400;
-    color: var(--darkgray);
-    background: none;
-    opacity: 1;
-    transition: background-color 0.15s ease;
-
-    &:hover {
-      background: var(--panel-raised);
-      color: var(--dark);
-    }
-
-    &.active {
-      background: var(--panel-raised);
-      color: var(--dark);
-      font-weight: 500;
-    }
-  }
-
-  & .folder-container .folder-title,
-  & .folder-container button span {
-    font-size: 0.875rem;
-    font-weight: 500;
-    color: var(--dark);
-  }
-}
-
-.graph > .graph-outer {
-  border: none;
-  margin: 0;
-  border-radius: 0;
-  background-image: radial-gradient(var(--dot) 1px, transparent 1.2px);
-  background-size: 12px 12px;
-}
-
-.backlinks > ul.overflow {
-  padding: 0.5rem 0.875rem;
-  margin: 0;
-
-  & > li {
-    margin: 0.25rem 0;
-    & > a {
-      font-size: 0.875rem;
-      font-weight: 400;
-      background: none;
-    }
-  }
-}
-
-// Contents: a dashed timeline of square dots; the current one takes the accent
-.toc {
-  & > .toc-header {
-    & .fold {
-      width: 14px;
-      height: 14px;
-      color: var(--muted);
-      margin-left: auto;
-    }
-  }
-
-  & > ul.toc-content {
+  & > .popover-hint {
     position: relative;
-    padding: 0.625rem 0.875rem 0.625rem 0.875rem;
-    margin: 0;
-    list-style: none;
-
-    &::before {
-      content: "";
-      position: absolute;
-      left: calc(0.875rem + 3.5px);
-      top: 1.1rem;
-      bottom: 1.1rem;
-      border-left: 1px dashed var(--hairline-strong);
-    }
-
-    & > li {
-      position: relative;
-      margin: 0;
-      padding: 0.1875rem 0 0.1875rem 1.25rem;
-
-      &.overflow-end {
-        padding: 0;
-      }
-
-      &:not(.overflow-end)::before {
-        content: "";
-        position: absolute;
-        left: 0;
-        top: 0.6875rem;
-        width: 6px;
-        height: 6px;
-        border-radius: 50%;
-        background: var(--panel);
-        border: 1px solid var(--hairline-strong);
-        transition:
-          background-color 0.25s cubic-bezier(0.22, 1, 0.36, 1),
-          border-color 0.25s cubic-bezier(0.22, 1, 0.36, 1),
-          box-shadow 0.25s cubic-bezier(0.22, 1, 0.36, 1);
-      }
-
-      // Quartz marks every heading scrolled past as in-view; the last one is
-      // the current section and gets the single green dot
-      &:has(> a.in-view)::before {
-        background: var(--accent);
-        border-color: var(--accent);
-        box-shadow: 0 0 0 3px var(--accent-soft);
-      }
-
-      &:has(> a.in-view):has(~ li > a.in-view)::before {
-        background: var(--hairline-strong);
-        border-color: var(--hairline-strong);
-        box-shadow: none;
-      }
-
-      & > a {
-        font-size: 0.8125rem;
-        line-height: 1.25rem;
-        font-weight: 400;
-        color: var(--muted);
-        opacity: 1;
-        background: none;
-        transition: color 0.2s ease;
-
-        &.in-view {
-          color: var(--dark);
-          opacity: 1;
-        }
-
-        &:hover {
-          color: var(--dark);
-        }
-      }
-    }
-
-    @for $i from 1 through 5 {
-      & > li.depth-#{$i} > a {
-        padding-left: #{($i - 1) * 0.75rem};
-      }
-    }
+    display: flex;
+    flex-direction: column;
   }
 }
 
-// ---------------------------------------------------------------------------
-// Page header: mono wayfinding and measurements
+// the meta line follows the title, tagline and lede
+.page-header > .popover-hint {
+  & > .breadcrumb-container {
+    order: -2;
+  }
+  & > .article-title,
+  & > .page-tagline,
+  & > .page-lede {
+    order: -1;
+  }
+}
+
+.page .page-header h1.article-title,
+.page .page-tagline {
+  margin: 0;
+  font-size: clamp(2.5rem, 5vw, 3.75rem);
+  font-weight: 400;
+  line-height: 1.06;
+  letter-spacing: -0.035em;
+  text-wrap: balance;
+}
+
+.page .page-header h1.article-title {
+  margin-top: 1.5rem;
+}
+
+.page .page-tagline {
+  text-wrap: wrap;
+}
+
+.page .page-lede {
+  max-width: 34rem;
+  margin: 1.5rem 0 0;
+  font-size: 1.125rem;
+  line-height: 1.6;
+  color: var(--darkgray);
+}
 
 .breadcrumb-container {
-  font-family: var(--codeFont);
-  font-size: 0.75rem;
-  gap: 0.375rem;
   margin: 0;
+  gap: 0.375rem;
+  font-size: 0.8125rem;
 
   & .breadcrumb-element {
     gap: 0.375rem;
@@ -509,67 +476,264 @@ body {
       color: var(--muted);
       font-weight: 400;
       background: none;
+
       &:hover {
         color: var(--dark);
       }
     }
-
     & p {
-      color: var(--faint);
       margin: 0;
+      color: var(--faint);
     }
   }
 }
 
-.page .page-header h1.article-title {
-  font-size: 2.25rem;
-  line-height: 1.15;
-  font-weight: 600;
-  letter-spacing: -0.03em;
-  text-wrap: balance;
-  margin: 1rem 0 0.5rem;
-}
-
 .content-meta {
+  display: flex;
+  gap: 1.25rem;
+  margin: 1.5rem 0 0;
   font-family: var(--codeFont);
   font-size: 0.75rem;
-  color: var(--muted);
   font-variant-numeric: tabular-nums;
-  margin: 0 0 0.5rem;
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-
-  & > *:not(:first-child)::before {
-    content: "";
-    display: inline-block;
-    width: 3px;
-    height: 3px;
-    border-radius: 50%;
-    background: var(--faint);
-    vertical-align: middle;
-    margin-right: 0.75rem;
-    transform: translateY(-1px);
-  }
+  color: var(--muted);
 }
-
 // the content-meta plugin adds its own comma when show-comma is set
 .content-meta[show-comma="true"] > *:not(:last-child)::after {
   content: none;
 }
 
 details.note-properties {
+  margin: 1rem 0 0;
   border: 1px solid var(--hairline);
   border-radius: 12px;
   background: var(--panel);
-  overflow: hidden;
   font-size: 0.875rem;
-  margin: 0.75rem 0 0.5rem;
+}
 
-  & > summary {
-    font-weight: 500;
+// ---------------------------------------------------------------------------
+// Rails: search, explorer, contents, graph, backlinks. No frames, just labels and rows.
+
+.search > .search-button {
+  height: 2.25rem;
+  padding: 0 0.625rem;
+  gap: 0.5rem;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--muted);
+  transition: border-color 0.2s var(--ease);
+
+  & p {
+    flex: 1;
+    margin: 0;
+    font-size: 0.875rem;
+    text-align: left;
+    color: var(--muted);
+  }
+  & svg {
+    width: 14px;
+    height: 14px;
+  }
+  & .search-path {
+    stroke: var(--muted);
+    stroke-width: 2px;
+  }
+  &::after {
+    content: "Ctrl K";
+    font-family: var(--codeFont);
+    font-size: 0.6875rem;
+    color: var(--muted);
+
+    @media all and ($mobile) {
+      display: none;
+    }
+  }
+  &:hover {
+    border-color: var(--hairline-strong);
+  }
+}
+
+.flex-component:has(> div > .darkmode) {
+  align-items: center;
+  gap: 0.125rem !important;
+
+  @media all and ($mobile) {
+    flex: 1;
+  }
+}
+
+.darkmode,
+.readermode {
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2.25rem;
+  margin: 0;
+  border-radius: 8px;
+
+  & svg {
+    width: 16px;
+    height: 16px;
+    fill: var(--muted);
+    stroke: var(--muted);
+  }
+  &:hover {
+    background: var(--panel-raised);
+  }
+}
+
+.explorer,
+.graph,
+.toc,
+.backlinks {
+  box-sizing: border-box;
+  padding: 0;
+
+  & h2,
+  & h3 {
+    margin: 0;
+    font-family: var(--bodyFont);
     font-size: 0.8125rem;
+    font-weight: 400;
+    letter-spacing: 0;
+    color: var(--muted);
+  }
+}
+
+.explorer > .desktop-explorer,
+.toc > .toc-header {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  margin: 0 0 0.5rem;
+  padding: 0;
+
+  & .fold,
+  & > svg {
+    width: 12px;
+    height: 12px;
+    margin-left: auto;
+    color: var(--muted);
+  }
+}
+
+.graph > h3,
+.backlinks > h3 {
+  margin-bottom: 0.5rem;
+}
+
+.explorer {
+  @media all and ($mobile) {
+    & > .desktop-explorer {
+      display: none;
+    }
+  }
+
+  & .explorer-ul {
+    padding: 0;
+  }
+
+  & li > a,
+  & .folder-container .folder-title,
+  & .folder-container button span {
+    font-size: 0.875rem;
+    font-weight: 400;
+    color: var(--darkgray);
+  }
+  & li > a {
+    display: block;
+    padding: 0.25rem 0.625rem;
+    border-radius: 8px;
+    background: none;
+    opacity: 1;
+    transition: background-color 0.15s var(--ease);
+
+    &:hover,
+    &.active {
+      background: var(--panel-raised);
+      color: var(--dark);
+    }
+  }
+  & .folder-container .folder-title {
     color: var(--dark);
+  }
+  & .folder-container svg {
+    color: var(--muted);
+  }
+  & .folder-outer > ul {
+    border-left-color: var(--hairline);
+  }
+}
+
+.toc > ul.toc-content {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  & > li {
+    margin: 0;
+    padding: 0;
+
+    & > a {
+      display: block;
+      padding: 0.25rem 0 0.25rem 1rem;
+      font-size: 0.8125rem;
+      font-weight: 400;
+      line-height: 1.4;
+      color: var(--muted);
+      background: none;
+      opacity: 1;
+      position: relative;
+      transition: color 0.2s var(--ease);
+
+      // a square that lights amber at the current section
+      &::before {
+        content: "";
+        position: absolute;
+        left: 0;
+        top: 0.6rem;
+        width: 5px;
+        height: 5px;
+        background: transparent;
+        transition: background-color 0.2s var(--ease);
+      }
+      &:hover {
+        color: var(--dark);
+      }
+    }
+  }
+
+  // Quartz marks every heading scrolled past; the last one is the current section
+  & > li:has(> a.in-view):not(:has(~ li > a.in-view)) > a {
+    color: var(--dark);
+
+    &::before {
+      background: var(--amber);
+    }
+  }
+
+  @for $i from 1 through 5 {
+    & > li.depth-#{$i} > a {
+      padding-left: calc(1rem + #{$i * 0.75rem});
+    }
+  }
+}
+
+.graph > .graph-outer {
+  margin: 0;
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  background: var(--panel);
+}
+
+.backlinks > ul.overflow {
+  margin: 0;
+  padding: 0;
+
+  & > li > a {
+    font-size: 0.875rem;
+    font-weight: 400;
+    background: none;
   }
 }
 
@@ -583,7 +747,6 @@ article {
   li {
     line-height: 1.7;
   }
-
   p,
   ul,
   ol {
@@ -595,39 +758,52 @@ h1,
 h2,
 h3,
 h4 {
-  font-weight: 600;
+  font-weight: 400;
   letter-spacing: -0.02em;
   text-wrap: balance;
 }
 
 article {
-  h1 {
-    font-size: 1.875rem;
-    margin: 2.75rem 0 0.875rem;
-    letter-spacing: -0.03em;
+  h1,
+  h2 {
+    font-size: 1.75rem;
+    line-height: 1.2;
   }
   h2 {
-    font-size: 1.375rem;
-    margin: 2.75rem 0 0.75rem;
+    margin: 0 0 1.25rem;
   }
   h3 {
-    font-size: 1.125rem;
-    margin: 2.25rem 0 0.5rem;
+    margin: 2.5rem 0 0.625rem;
+    font-size: 1.25rem;
   }
   h4 {
+    margin: 2rem 0 0.5rem;
     font-size: 1rem;
-    margin: 1.75rem 0 0.5rem;
+    font-weight: 500;
+    letter-spacing: -0.01em;
   }
 
-  // first heading sits close to the title block
-  .markdown-preview-view > div:first-child > :is(h1, h2) {
-    margin-top: 1.5rem;
+  // a section opens on a hairline; its Markdown hashes stay visible
+  .el-h2 {
+    margin-top: 3.5rem;
+    padding-top: 3rem;
+    border-top: 1px solid var(--hairline);
   }
-
-  ul > li::marker {
+  h2::before {
+    content: "##" / "";
+    margin-right: 0.45em;
     color: var(--faint);
   }
 
+  strong,
+  p > strong {
+    font-weight: 500;
+    color: var(--dark);
+  }
+
+  ul > li::marker {
+    color: var(--muted);
+  }
   ol > li::marker {
     font-family: var(--codeFont);
     font-size: 0.8125rem;
@@ -635,7 +811,6 @@ article {
   }
 }
 
-// heading anchors: a mono hash, like a measurement mark
 h1,
 h2,
 h3,
@@ -643,90 +818,85 @@ h4,
 h5,
 h6 {
   &[id] > a[href^="#"] {
-    color: var(--faint);
+    color: var(--muted);
     background: none;
-    font-size: 0.8em;
+    font-size: 0.7em;
   }
 }
 
-a {
-  font-weight: 500;
-  color: var(--accent);
-  transition: color 0.2s ease;
+a,
+a.internal,
+a.external {
+  color: var(--dark);
+  font-weight: 400;
+  background: none;
 
   &:hover {
-    color: var(--tertiary);
+    color: var(--dark);
   }
-
-  &.internal {
-    background: none;
-    padding: 0;
-    border-radius: 0;
-    text-decoration: underline;
-    text-decoration-color: color-mix(in srgb, var(--accent) 35%, transparent);
-    text-decoration-thickness: 1px;
-    text-underline-offset: 3px;
-
-    &:hover {
-      text-decoration-color: currentColor;
-    }
-  }
-
-  &.external {
-    text-decoration: underline;
-    text-decoration-color: color-mix(in srgb, var(--accent) 35%, transparent);
-    text-decoration-thickness: 1px;
-    text-underline-offset: 3px;
-  }
-
-  &.external .external-icon > path {
+  & .external-icon > path {
     fill: currentColor;
   }
 }
 
-strong {
-  font-weight: 600;
+article :is(a.internal, a.external):not([role="anchor"]) {
+  padding: 0;
+  border-radius: 0;
+  text-decoration: underline;
+  text-decoration-color: var(--muted);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+  transition: text-decoration-color 0.2s var(--ease);
+
+  &:hover {
+    text-decoration-color: var(--amber);
+  }
 }
 
-hr {
-  background: none;
-  border-top: 1px dashed var(--hairline-strong);
+article hr {
   height: 0;
+  border: none;
+  border-top: 1px solid var(--hairline);
+  background: none;
 }
 
 blockquote,
-.transclude {
+.transclude,
+.callout {
   border: 1px solid var(--hairline);
   border-radius: 12px;
   background: var(--panel);
-  padding: 0.25rem 1rem;
+}
+blockquote,
+.transclude {
+  padding: 0.75rem 1.25rem;
 }
 
 // ---------------------------------------------------------------------------
-// Code: inline chips, and blocks as panels with a measured header
+// Code
 
 :not(pre) > code {
-  font-size: 0.8125em;
-  background: var(--panel-raised);
-  border: 1px solid var(--hairline);
-  border-radius: 6px;
   padding: 0.0625rem 0.3125rem;
+  border: 1px solid var(--hairline);
+  border-radius: 5px;
+  background: var(--panel);
+  font-size: 0.8125em;
   color: var(--dark);
 }
 
 figure[data-rehype-pretty-code-figure] {
-  margin: 1.25rem 0 1.5rem;
+  margin: 1.5rem 0 1.75rem;
 
   & > [data-rehype-pretty-code-title] {
-    font-size: 0.75rem;
-    color: var(--muted);
+    width: auto;
+    margin: 0;
+    padding: 0.625rem 1rem;
     border: 1px solid var(--hairline);
     border-bottom: none;
     border-radius: 12px 12px 0 0;
     background: var(--panel-raised);
-    width: auto;
-    margin: 0;
-    padding: 0.5rem 0.875rem;
+    font-size: 0.75rem;
+    color: var(--muted);
 
     & + pre {
       border-top-left-radius: 0;
@@ -736,191 +906,178 @@ figure[data-rehype-pretty-code-figure] {
 }
 
 pre {
-  background: var(--panel);
   border: 1px solid var(--hairline);
   border-radius: 12px;
+  background: var(--panel);
+  color: var(--dark);
   font-variant-numeric: tabular-nums;
 
-  &[data-language]::before {
-    content: attr(data-language);
-    display: block;
-    font-family: var(--codeFont);
-    font-size: 0.6875rem;
-    letter-spacing: 0.02em;
-    color: var(--muted);
-    padding: 0.5rem 0.875rem;
-    border-bottom: 1px dashed var(--hairline);
-  }
-
   & > code {
+    padding: 1rem 0;
     font-size: 0.8125rem;
-    line-height: 1.6;
-    padding: 0.75rem 0;
+    line-height: 1.65;
+    color: var(--dark);
 
     & > [data-line] {
-      padding: 0 0.875rem;
+      padding: 0 1rem;
       border-left: none;
 
       &::before {
         color: var(--muted);
       }
-
       &[data-highlighted-line] {
-        background: var(--accent-soft);
         border-left: none;
+        background: color-mix(in srgb, var(--amber) 14%, transparent);
       }
     }
   }
 
+  // a one-line shell command takes the amber prompt in place of its line number; it is
+  // drawn, so copying skips it
+  &:is([data-language="sh"], [data-language="bash"], [data-language="shell"])
+    > code
+    > [data-line]:only-child::before {
+    content: "❯" / "";
+    color: var(--amber);
+  }
+
   & .clipboard-button {
-    top: 0.25rem;
-    right: 0.375rem;
-    background: var(--panel);
-    border: 1px solid var(--hairline);
+    top: 0.5rem;
+    right: 0.5rem;
+    padding: 0.3125rem 0.4375rem;
+    border: 1px solid var(--hairline-strong);
     border-radius: 7px;
-    padding: 0.25rem 0.375rem;
+    background: var(--panel-raised);
 
     & > svg {
       fill: var(--muted);
     }
-
-    &:hover > svg {
+    &:hover > svg,
+    &:focus-visible > svg {
       fill: var(--dark);
     }
   }
 }
 
-// syntax: the categorical series, nothing louder
-pre code {
-  color: var(--darkgray);
-
-  .token {
-    &.comment,
-    &.prolog,
-    &.doctype,
-    &.cdata {
-      color: var(--muted);
-      font-style: italic;
-    }
-    &.punctuation,
-    &.operator {
-      color: var(--muted);
-    }
-    &.keyword,
-    &.module,
-    &.control-flow {
-      color: var(--c-violet);
-    }
-    &.string,
-    &.template-string,
-    &.char,
-    &.attr-value {
-      color: var(--c-mint);
-    }
-    &.number,
-    &.boolean,
-    &.constant {
-      color: var(--c-amber);
-    }
-    &.function,
-    &.method {
-      color: var(--c-blue);
-    }
-    &.class-name,
-    &.maybe-class-name,
-    &.builtin {
-      color: var(--c-sky);
-    }
-    &.property,
-    &.property-access,
-    &.attr-name,
-    &.tag {
-      color: var(--c-pink);
-    }
-    &.interpolation-punctuation {
-      color: var(--c-violet);
-    }
+pre code .token {
+  &.comment,
+  &.prolog,
+  &.doctype,
+  &.cdata {
+    color: var(--muted);
+    font-style: normal;
+  }
+  &.punctuation,
+  &.operator {
+    color: var(--darkgray);
+  }
+  &.keyword,
+  &.module,
+  &.control-flow,
+  &.interpolation-punctuation {
+    color: var(--s-keyword);
+  }
+  &.string,
+  &.template-string,
+  &.char,
+  &.attr-value {
+    color: var(--s-string);
+  }
+  &.number,
+  &.boolean,
+  &.constant {
+    color: var(--s-number);
+  }
+  &.function,
+  &.method {
+    color: var(--s-function);
+  }
+  &.class-name,
+  &.maybe-class-name,
+  &.builtin {
+    color: var(--s-type);
+  }
+  &.property,
+  &.property-access,
+  &.attr-name,
+  &.tag {
+    color: var(--s-property);
+  }
+  &.parameter,
+  &.imports,
+  &.interpolation {
+    color: var(--dark);
   }
 }
 
 // ---------------------------------------------------------------------------
-// Tables: a stat panel
+// Tables: hairline rows, no frame
 
 .table-container {
-  margin: 1.25rem 0 1.5rem;
-  border: 1px solid var(--hairline);
-  border-radius: 12px;
-  background: var(--panel);
+  margin: 1.5rem 0 1.75rem;
 
   & > table {
+    width: 100%;
     margin: 0;
     padding: 0;
-    width: 100%;
-    font-size: 0.875rem;
+    font-size: 0.9375rem;
     font-variant-numeric: tabular-nums;
 
     & > * {
-      line-height: 1.5;
+      line-height: 1.55;
     }
   }
 }
 
-th {
-  font-family: var(--bodyFont);
-  font-size: 0.75rem;
-  font-weight: 500;
-  color: var(--muted);
-  padding: 0.625rem 0.875rem;
-  border-bottom: 1px solid var(--hairline);
-  background: var(--panel-raised);
-}
-
+th,
 td {
-  padding: 0.625rem 0.875rem;
+  padding: 0.75rem 1.5rem 0.75rem 0;
+  text-align: left;
   vertical-align: top;
+}
+th {
+  border-bottom: 1px solid var(--hairline-strong);
+  font-size: 0.8125rem;
+  font-weight: 400;
+  color: var(--muted);
+}
+tr {
+  border-bottom: 1px solid var(--hairline);
+}
+thead tr {
+  border-bottom: none;
+}
+td:first-child {
+  color: var(--dark);
 
-  &:first-child > code {
+  & > code {
     white-space: nowrap;
     overflow-wrap: normal;
   }
 }
 
-tr {
-  border-bottom: 1px solid var(--hairline);
-}
-
-thead tr {
-  border-bottom: none;
-}
-
 // ---------------------------------------------------------------------------
-// Callouts: a panel, a coloured dot, a label
+// Callouts: the kind colours only its icon
 
 .callout {
-  border: 1px solid var(--hairline);
-  background: var(--panel);
-  border-radius: 12px;
-  padding: 0 1rem;
+  padding: 0.25rem 1.25rem;
 
   &[data-callout] {
     --color: var(--c-blue);
   }
-  &[data-callout="abstract"],
-  &[data-callout="info"],
-  &[data-callout="todo"] {
-    --color: var(--c-sky);
+  &:is(
+    [data-callout="abstract"],
+    [data-callout="info"],
+    [data-callout="todo"],
+    [data-callout="tip"],
+    [data-callout="success"]
+  ) {
+    --color: var(--c-slate);
   }
-  &[data-callout="tip"],
-  &[data-callout="success"] {
-    --color: var(--c-mint);
-  }
-  &[data-callout="question"],
-  &[data-callout="warning"] {
+  &:is([data-callout="question"], [data-callout="warning"]) {
     --color: var(--c-amber);
   }
-  &[data-callout="failure"],
-  &[data-callout="danger"],
-  &[data-callout="bug"] {
+  &:is([data-callout="failure"], [data-callout="danger"], [data-callout="bug"]) {
     --color: var(--c-red);
   }
   &[data-callout="example"] {
@@ -931,11 +1088,10 @@ thead tr {
   }
 
   & .callout-title {
-    color: var(--color);
+    font-size: 0.9375rem;
     font-weight: 500;
-    font-size: 0.875rem;
+    color: var(--color);
   }
-
   & .callout-title-inner,
   & .callout-title-inner > p {
     color: var(--dark);
@@ -943,25 +1099,120 @@ thead tr {
 }
 
 // ---------------------------------------------------------------------------
-// Popovers, search results, footer
+// Folder and tag listings: date, title, tags, arrow
+
+.page-listing > p {
+  margin: 3rem 0 1rem;
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+
+.page-listing ul.section-ul {
+  margin: 0;
+  border-top: 1px solid var(--hairline);
+
+  & > li.section-li {
+    position: relative;
+    margin: 0;
+    padding: 1.25rem 2rem 1.25rem 0;
+    border-bottom: 1px solid var(--hairline);
+
+    &::after {
+      content: "";
+      position: absolute;
+      right: 0;
+      top: 1.625rem;
+      width: 14px;
+      height: 14px;
+      background: var(--muted);
+      mask: var(--arrow) center / contain no-repeat;
+      transition:
+        transform 0.2s var(--ease),
+        background-color 0.2s var(--ease);
+    }
+    &:hover::after {
+      background: var(--dark);
+      transform: translateX(3px);
+    }
+  }
+
+  & .section {
+    grid-template-columns: 8.5rem minmax(0, 1fr) auto;
+    align-items: baseline;
+    gap: 0.25rem 1rem;
+
+    @media all and ($mobile) {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  & .meta {
+    margin: 0;
+    opacity: 1;
+    font-family: var(--codeFont);
+    font-size: 0.75rem;
+    color: var(--muted);
+  }
+  & .desc h2 {
+    margin: 0;
+    font-size: 1.25rem;
+    line-height: 1.3;
+
+    // the whole row opens the page
+    & > a::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+    }
+  }
+  & .tags {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    gap: 0.375rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+
+    & > li {
+      margin: 0;
+    }
+  }
+}
+
+a.tag-link,
+a.internal.tag-link {
+  padding: 0.125rem 0.5rem;
+  border-radius: 6px;
+  background: var(--panel-raised);
+  font-size: 0.75rem;
+  color: var(--darkgray);
+  text-decoration: none;
+}
+
+// ---------------------------------------------------------------------------
+// Popovers and search: the only surfaces that float
 
 .popover > .popover-inner,
 .search > .search-container > .search-space {
-  background: var(--panel);
-  border: 1px solid var(--hairline);
+  border: 1px solid var(--hairline-strong);
   border-radius: 14px;
+  background: var(--panel);
   box-shadow: var(--shadow);
 }
 
+.popover .page-tagline,
+.popover h1.article-title {
+  font-size: 1.5rem;
+}
+
 .search > .search-container > .search-space {
-  & > input {
+  & input {
     font-family: var(--bodyFont);
-    border-bottom: 1px solid var(--hairline);
     background: transparent;
   }
-
   & .result-card {
-    border-radius: 10px;
+    border-radius: 8px;
+
     &:hover,
     &:focus,
     &.focus {
@@ -970,327 +1221,14 @@ thead tr {
   }
 }
 
-.center > hr {
-  max-width: 39rem;
-  margin-inline: 0;
-}
-
-footer {
-  @media all and not ($mobile) {
-    padding-inline: 3rem;
-  }
-  font-family: var(--bodyFont);
-  font-size: 0.8125rem;
-  color: var(--muted);
-  margin-bottom: 2rem;
-  opacity: 1;
-
-  & p,
-  & a {
-    color: var(--muted);
-    font-weight: 400;
-  }
-
-  & ul {
-    gap: 1.25rem;
-    margin-top: 0.5rem;
-    padding: 0;
-  }
-
-  & a:hover {
-    color: var(--dark);
-  }
+.search .search-container .highlight {
+  border-radius: 2px;
+  background: var(--textHighlight);
+  color: inherit;
 }
 
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;
   }
-}
-
-// ===========================================================================
-// Paper world: the landing page's material, carried into every document page.
-// The frame (masthead, rails, openers, code) takes the world; the column stays calm.
-
-// Wordmark: a 2x2 pixel mark and dot-matrix type, as on the landing page
-.page-title {
-  font-family: var(--display);
-  font-size: 1.75rem;
-  font-weight: 900;
-  letter-spacing: 0;
-  gap: 0.75rem;
-
-  &::before {
-    width: 4px;
-    height: 4px;
-    border-radius: 0;
-    background: var(--accent);
-    box-shadow:
-      6px 0 0 var(--accent),
-      0 6px 0 var(--accent),
-      6px 6px 0 var(--accent);
-    margin-right: 6px;
-    transform: translateY(-3px);
-  }
-}
-
-// Panels are square-cornered cards, like the landing page's hero and compare cards
-.explorer,
-.graph,
-.toc,
-.backlinks,
-blockquote,
-.transclude,
-.callout,
-.table-container,
-details.note-properties {
-  border-radius: 0;
-}
-
-.search > .search-button,
-.flex-component:has(> div > .darkmode) > div:has(> .darkmode),
-.flex-component:has(> div > .darkmode) > div:has(> .readermode) {
-  border-radius: 0;
-}
-
-// Contents timeline: square pixel dots, oxide (wheat at night) for the current section
-.toc > ul.toc-content > li:not(.overflow-end)::before {
-  border-radius: 0;
-}
-
-// Masthead: the pixel field across the top of the column, the title in a cream card
-.page[data-frame="default"] > #quartz-body .page-header {
-  position: relative;
-  margin-top: 0;
-  padding-top: 8.5rem;
-
-  &::before {
-    content: "";
-    position: absolute;
-    top: 0;
-    left: -3rem;
-    right: -3rem;
-    height: 12rem;
-    background-image: var(--field);
-    background-size: cover;
-    background-position: center 35%;
-    image-rendering: pixelated;
-    animation: jeg-scan 0.9s steps(16, end) both;
-
-    @media all and ($mobile) {
-      left: -1rem;
-      right: -1rem;
-      height: 9rem;
-    }
-  }
-
-  @media all and ($mobile) {
-    padding-top: 6rem;
-  }
-
-  & > .popover-hint {
-    position: relative;
-    background: var(--light);
-    padding: 1.75rem 2rem 0.25rem;
-    margin-inline: -2rem;
-
-    @media all and ($mobile) {
-      padding: 1.25rem 1rem 0.25rem;
-      margin-inline: -1rem;
-    }
-  }
-}
-
-@keyframes jeg-scan {
-  from {
-    clip-path: inset(0 0 100% 0);
-  }
-  to {
-    clip-path: inset(0 0 0 0);
-  }
-}
-
-// Display type: page titles and section openers in dot matrix; h3 and below stay Geist
-.page .page-header h1.article-title {
-  font-family: var(--display);
-  font-weight: 800;
-  font-size: clamp(2.5rem, 5vw, 3.5rem);
-  line-height: 1;
-  letter-spacing: -0.01em;
-  margin: 0.75rem 0 1rem;
-}
-
-article h2 {
-  font-family: var(--display);
-  font-weight: 800;
-  font-size: 2rem;
-  line-height: 1.05;
-  letter-spacing: -0.01em;
-  margin-top: 3.5rem;
-}
-
-// Lists: square pixel bullets
-article ul {
-  list-style-type: square;
-
-  & > li::marker {
-    color: var(--accent);
-  }
-}
-
-// Links in the column: oxide (wheat at night), underlined
-article a.internal,
-article a.external {
-  color: var(--accent);
-}
-
-// Code: ink panels in both themes, the landing page's command block at full size
-pre {
-  background: var(--code-ground);
-  border-color: var(--code-ground);
-  border-radius: 10px;
-  color: var(--code-text);
-
-  &[data-language]::before {
-    color: var(--code-muted);
-    border-bottom-color: rgba(233, 230, 216, 0.12);
-  }
-
-  & > code {
-    color: var(--code-text);
-
-    & > [data-line]::before {
-      color: var(--code-faint);
-    }
-
-    & > [data-line][data-highlighted-line] {
-      background: rgba(231, 218, 152, 0.1);
-    }
-  }
-
-  & .clipboard-button {
-    background: var(--code-raised);
-    border-color: rgba(233, 230, 216, 0.14);
-
-    & > svg {
-      fill: var(--code-muted);
-    }
-
-    &:hover > svg {
-      fill: var(--code-text);
-    }
-  }
-}
-
-pre code {
-  color: var(--code-text);
-
-  .token {
-    &.comment,
-    &.prolog,
-    &.doctype,
-    &.cdata {
-      color: var(--code-faint);
-    }
-    &.punctuation,
-    &.operator {
-      color: var(--code-muted);
-    }
-    &.keyword,
-    &.module,
-    &.control-flow,
-    &.interpolation-punctuation {
-      color: #e8846f;
-    }
-    &.string,
-    &.template-string,
-    &.char,
-    &.attr-value {
-      color: #e7da98;
-    }
-    &.number,
-    &.boolean,
-    &.constant {
-      color: #e7da98;
-    }
-    &.function,
-    &.method {
-      color: #9fb6cf;
-    }
-    &.class-name,
-    &.maybe-class-name,
-    &.builtin {
-      color: #a9b8b5;
-    }
-    &.property,
-    &.property-access,
-    &.attr-name,
-    &.tag {
-      color: #d6b3a3;
-    }
-    &.parameter,
-    &.imports,
-    &.interpolation {
-      color: var(--code-text);
-    }
-  }
-}
-
-figure[data-rehype-pretty-code-figure] > [data-rehype-pretty-code-title] {
-  background: var(--code-raised);
-  border-color: var(--code-ground);
-  color: var(--code-muted);
-  border-radius: 10px 10px 0 0;
-}
-
-// Tables: the landing page's bordered list rows
-.table-container {
-  background: var(--panel);
-}
-
-th {
-  background: var(--panel-raised);
-  color: var(--muted);
-}
-
-// Closing band: the field returns above the footer
-.page[data-frame="default"] footer {
-  position: relative;
-  // same box as .center (39rem article + 3rem padding each side, centred), so the
-  // band lines up with the masthead field
-  box-sizing: border-box;
-
-  @media all and not ($mobile) {
-    min-width: 0;
-    width: 100%;
-    max-width: calc(39rem + 6rem);
-    margin-inline: auto;
-  }
-  padding-top: 6rem;
-
-  &::before {
-    content: "";
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    height: 4rem;
-    background-image: var(--field);
-    background-size: cover;
-    background-position: center 80%;
-    image-rendering: pixelated;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .page[data-frame="default"] .page-header::before {
-    animation: none;
-  }
-}
-
-// Search matches: the wheat text highlight, not a dark ink box under dark text
-.search .search-container .highlight {
-  background: var(--textHighlight);
-  color: inherit;
-  border-radius: 2px;
 }

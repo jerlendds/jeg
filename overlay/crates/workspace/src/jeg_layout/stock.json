@@ -1,0 +1,23 @@
+{
+  "title": "Jeg Workspace",
+  "version": 1,
+  "preview": "Left dock · editor and bottom dock · right dock",
+  "root": {
+    "id": "workspace",
+    "type": "row",
+    "dividers": true,
+    "children": [
+      {"id": "left", "type": "block", "content": {"dock": "left"}, "size": {"px": 280}, "optional": true},
+      {
+        "id": "main",
+        "type": "column",
+        "dividers": true,
+        "children": [
+          {"id": "editor", "title": "Editor", "type": "block", "content": {"tab": "active"}, "min": 80},
+          {"id": "bottom", "type": "block", "content": {"dock": "bottom"}, "size": {"px": 240}, "optional": true}
+        ]
+      },
+      {"id": "right", "type": "block", "content": {"dock": "right"}, "size": {"px": 320}, "optional": true}
+    ]
+  }
+}

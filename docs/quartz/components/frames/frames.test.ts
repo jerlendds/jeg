@@ -62,7 +62,7 @@ describe("sidebar modes", () => {
   }) =>
     renderToString(
       DefaultFrame.render({
-        componentData: {} as never,
+        componentData: { fileData: { slug: "index" }, allFiles: [] } as never,
         head: empty as never,
         header: [],
         beforeBody: [],

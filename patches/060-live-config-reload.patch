@@ -1,0 +1,259 @@
+diff --git a/crates/settings/src/settings_file.rs b/crates/settings/src/settings_file.rs
+index f1c190cb9c3fb2652cde79c14c47f4155450832c..d351e0edc5ab5a26c51e989abab9218f771fa0b4 100644
+--- a/crates/settings/src/settings_file.rs
++++ b/crates/settings/src/settings_file.rs
+@@ -175,7 +175,15 @@ pub fn watch_config_file(
+ ) -> (mpsc::UnboundedReceiver<String>, gpui::Task<()>) {
+     let (tx, rx) = mpsc::unbounded();
+     let task = executor.spawn(async move {
+-        let path = fs.canonicalize(&path).await.unwrap_or_else(|_| path);
++        // Resolve symlinked config directories, but keep the filename so
++        // replacing or removing a symlinked config file is observed too.
++        let path = match (path.parent(), path.file_name()) {
++            (Some(parent), Some(name)) => fs.canonicalize(parent)
++                .await
++                .map(|parent| parent.join(name))
++                .unwrap_or(path),
++            _ => path,
++        };
+         let (events, _) = fs.watch(&path, Duration::from_millis(100)).await;
+         futures::pin_mut!(events);
+ 
+@@ -189,9 +197,12 @@ pub fn watch_config_file(
+                 break;
+             }
+ 
+-            if let Ok(contents) = fs.load(&path).await
+-                && tx.unbounded_send(contents).is_err()
+-            {
++            let contents = match fs.load(&path).await {
++                Ok(contents) => contents,
++                Err(_) if !fs.path_exists(&path) => String::new(),
++                Err(_) => continue,
++            };
++            if tx.unbounded_send(contents).is_err() {
+                 break;
+             }
+         }
+diff --git a/crates/settings/src/settings_store.rs b/crates/settings/src/settings_store.rs
+index 104c7446f6cc6d076039ffb6779b845726b3468b..b7a6b86dc1014b5f5c198728972eb9cc09ab08c5 100644
+--- a/crates/settings/src/settings_store.rs
++++ b/crates/settings/src/settings_store.rs
+@@ -378,9 +378,9 @@ impl SettingsStore {
+             .block_on(user_settings_file_rx.next())
+             .unwrap();
+ 
+-        let result = self.set_user_settings(&user_content, cx);
++        let result = self.set_user_settings_inner(&user_content, true, cx);
+         settings_changed(SettingsFile::User, result, cx);
+-        let result = self.set_global_settings(&global_content, cx);
++        let result = self.set_global_settings_inner(&global_content, true, cx);
+         settings_changed(SettingsFile::Global, result, cx);
+ 
+         self._settings_files_watcher = Some(cx.spawn(async move |cx| {
+@@ -394,8 +394,8 @@ impl SettingsStore {
+             while let Some((settings_file, content)) = settings_streams.next().await {
+                 cx.update_global(|store: &mut SettingsStore, cx| {
+                     let result = match settings_file {
+-                        SettingsFile::User => store.set_user_settings(&content, cx),
+-                        SettingsFile::Global => store.set_global_settings(&content, cx),
++                        SettingsFile::User => store.set_user_settings_inner(&content, true, cx),
++                        SettingsFile::Global => store.set_global_settings_inner(&content, true, cx),
+                         _ => return,
+                     };
+                     settings_changed(settings_file, result, cx);
+@@ -986,8 +986,24 @@ impl SettingsStore {
+         &mut self,
+         user_settings_content: &str,
+         cx: &mut App,
++    ) -> SettingsParseResult {
++        self.set_user_settings_inner(user_settings_content, false, cx)
++    }
++
++    fn set_user_settings_inner(
++        &mut self,
++        user_settings_content: &str,
++        retain_on_error: bool,
++        cx: &mut App,
+     ) -> SettingsParseResult {
+         if self.last_user_settings_content.as_deref() == Some(user_settings_content) {
++            if retain_on_error
++                && let Some(result) = self.file_errors.get(&SettingsFile::User)
++            {
++                // An editor action can apply the new content before the
++                // watcher sees the write. Publish that parse result too.
++                return result.clone();
++            }
+             return SettingsParseResult {
+                 parse_status: ParseStatus::Unchanged,
+                 migration_status: MigrationStatus::NotNeeded,
+@@ -1000,7 +1016,9 @@ impl SettingsStore {
+             SettingsFile::User,
+         );
+ 
+-        if let Some(settings) = settings {
++        if let Some(settings) = settings
++            && (!retain_on_error || parse_result.clone().result().is_ok())
++        {
+             self.user_settings = Some(settings);
+             self.recompute_values(None, cx);
+         }
+@@ -1013,8 +1031,24 @@ impl SettingsStore {
+         &mut self,
+         global_settings_content: &str,
+         cx: &mut App,
++    ) -> SettingsParseResult {
++        self.set_global_settings_inner(global_settings_content, false, cx)
++    }
++
++    fn set_global_settings_inner(
++        &mut self,
++        global_settings_content: &str,
++        retain_on_error: bool,
++        cx: &mut App,
+     ) -> SettingsParseResult {
+         if self.last_global_settings_content.as_deref() == Some(global_settings_content) {
++            if retain_on_error
++                && let Some(result) = self.file_errors.get(&SettingsFile::Global)
++            {
++                // An editor action can apply the new content before the
++                // watcher sees the write. Publish that parse result too.
++                return result.clone();
++            }
+             return SettingsParseResult {
+                 parse_status: ParseStatus::Unchanged,
+                 migration_status: MigrationStatus::NotNeeded,
+@@ -1027,7 +1061,9 @@ impl SettingsStore {
+             SettingsFile::Global,
+         );
+ 
+-        if let Some(settings) = settings {
++        if let Some(settings) = settings
++            && (!retain_on_error || parse_result.clone().result().is_ok())
++        {
+             self.global_settings = Some(Box::new(settings));
+             self.recompute_values(None, cx);
+         }
+@@ -1545,6 +1581,10 @@ impl Default for SettingsParseResult {
+ }
+ 
+ impl SettingsParseResult {
++    pub fn is_unchanged(&self) -> bool {
++        self.parse_status == ParseStatus::Unchanged
++    }
++
+     pub fn unwrap(self) -> bool {
+         self.result().unwrap()
+     }
+diff --git a/crates/zed/src/zed.rs b/crates/zed/src/zed.rs
+index 45dc42bedeacd7b41ce4fe6c11e01b11cf24f036..92b72ceb803f257ce1341a5614cf585441fa9225 100644
+--- a/crates/zed/src/zed.rs
++++ b/crates/zed/src/zed.rs
+@@ -438,7 +438,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
+     init_app_appearance(cx);
+     init_reduce_motion(cx);
+     init_global_config_error_notifications(cx);
+-    mods::init(cx);
++    mods::init(app_state.fs.clone(), cx);
+ 
+     cx.observe_new(|_multi_workspace: &mut MultiWorkspace, window, cx| {
+         let Some(window) = window else {
+@@ -2141,6 +2141,9 @@ pub fn watch_user_agents_md(fs: Arc<dyn fs::Fs>, cx: &mut App) {
+ }
+ 
+ pub fn watch_settings_files(fs: Arc<dyn fs::Fs>, cx: &mut App) {
++    if !fs.is_fake() {
++        mods::enable_config_status(cx);
++    }
+     MigrationNotification::set_global(cx.new(|_| MigrationNotification), cx);
+ 
+     SettingsStore::update_global(cx, move |store, cx| {
+@@ -2148,6 +2151,18 @@ pub fn watch_settings_files(fs: Arc<dyn fs::Fs>, cx: &mut App) {
+             let is_user = matches!(settings_file, SettingsFile::User);
+             let migrating_in_memory =
+                 matches!(&result.migration_status, MigrationStatus::Succeeded);
++            if !result.is_unchanged() {
++                let path = if is_user {
++                    "settings.json"
++                } else {
++                    "global_settings.json"
++                };
++                mods::config_error(
++                    Path::new(path),
++                    result.clone().result().err().map(|error| format!("{error:#}")),
++                    cx,
++                );
++            }
+             notify_settings_errors(result, is_user, cx);
+             if let Some(notifier) = MigrationNotification::try_global(cx) {
+                 notifier.update(cx, |_, cx| {
+@@ -2233,10 +2248,11 @@ pub fn handle_keymap_file_changes(
+         let _user_keymap_watcher = user_keymap_watcher;
+         let mut user_keymap_content = String::new();
+         let mut migrating_in_memory = false;
++        let mut last_good_content = String::new();
+         loop {
+-            select_biased! {
+-                _ = base_keymap_rx.next() => {},
+-                _ = keyboard_layout_rx.next() => {},
++            let rebind_defaults = select_biased! {
++                _ = base_keymap_rx.next() => true,
++                _ = keyboard_layout_rx.next() => true,
+                 content = user_keymap_file_rx.next() => {
+                     if let Some(content) = content {
+                         if let Ok(Some(migrated_content)) = migrate_keymap(&content) {
+@@ -2246,7 +2262,10 @@ pub fn handle_keymap_file_changes(
+                             user_keymap_content = content;
+                             migrating_in_memory = false;
+                         }
++                    } else {
++                        break;
+                     }
++                    false
+                 }
+             };
+             cx.update(|cx| {
+@@ -2258,25 +2277,33 @@ pub fn handle_keymap_file_changes(
+                         });
+                     });
+                 }
+-                let load_result = KeymapFile::load(&user_keymap_content, cx);
+-                match load_result {
++                let path = Path::new("keymap.json");
++                match KeymapFile::load(&user_keymap_content, cx) {
+                     KeymapFileLoadResult::Success { key_bindings } => {
++                        last_good_content.clone_from(&user_keymap_content);
+                         reload_keymaps(cx, key_bindings);
++                        mods::config_error(path, None, cx);
+                         dismiss_app_notification(&notification_id, cx);
++                        return;
+                     }
+-                    KeymapFileLoadResult::SomeFailedToLoad {
+-                        key_bindings,
+-                        error_message,
+-                    } => {
+-                        if !key_bindings.is_empty() {
+-                            reload_keymaps(cx, key_bindings);
+-                        }
++                    KeymapFileLoadResult::SomeFailedToLoad { error_message, .. } => {
++                        mods::config_error(path, Some(error_message.to_string()), cx);
+                         show_keymap_file_load_error(notification_id.clone(), error_message, cx);
+                     }
+                     KeymapFileLoadResult::JsonParseFailure { error } => {
+-                        show_keymap_file_json_error(notification_id.clone(), &error, cx)
++                        mods::config_error(path, Some(error.to_string()), cx);
++                        show_keymap_file_json_error(notification_id.clone(), &error, cx);
+                     }
+                 }
++
++                if rebind_defaults {
++                    let key_bindings = match KeymapFile::load(&last_good_content, cx) {
++                        KeymapFileLoadResult::Success { key_bindings }
++                        | KeymapFileLoadResult::SomeFailedToLoad { key_bindings, .. } => key_bindings,
++                        KeymapFileLoadResult::JsonParseFailure { .. } => Vec::new(),
++                    };
++                    reload_keymaps(cx, key_bindings);
++                }
+             });
+         }
+     })

@@ -1,0 +1,19 @@
+{
+  "name": "Jeg Chrome",
+  "description": "Session navigation, agents and pane controls for custom workspaces.",
+  "focusable": true,
+  "permissions": [
+    "sessions.control",
+    "features.read",
+    "panes.read",
+    "focus.control",
+    "panes.control",
+    "app.control",
+    "terminal.open",
+    "terminal.control",
+    "workspace.open_view",
+    "layout.write",
+    "diagnostics.read"
+  ],
+  "commands": [{ "title": "Jeg Chrome: Welcome and Help", "surface": "modal" }]
+}

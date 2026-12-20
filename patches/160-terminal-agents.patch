@@ -1,0 +1,166 @@
+diff --git a/Cargo.lock b/Cargo.lock
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -18602,6 +18602,7 @@
+  "log",
+  "parking_lot",
+  "percent-encoding",
++ "polling",
+  "rand 0.9.4",
+  "regex",
+  "release_channel",
+diff --git a/crates/terminal/Cargo.toml b/crates/terminal/Cargo.toml
+--- a/crates/terminal/Cargo.toml
++++ b/crates/terminal/Cargo.toml
+@@ -46,6 +46,7 @@
+ vte.workspace = true
+ parking_lot.workspace = true
+ percent-encoding.workspace = true
++polling = "3.8"
+ 
+ [target.'cfg(windows)'.dependencies]
+ windows.workspace = true
+diff --git a/crates/terminal/src/alacritty.rs b/crates/terminal/src/alacritty.rs
+--- a/crates/terminal/src/alacritty.rs
++++ b/crates/terminal/src/alacritty.rs
+@@ -217,6 +217,7 @@
+     pty: AlacrittyPty,
+     drain_on_exit: bool,
+ ) -> Result<PtySender> {
++    let pty = crate::jeg_agents::Observed(pty, Default::default(), events_tx.clone());
+     let event_loop = EventLoop::new(
+         term,
+         ZedListener {
+diff --git a/crates/terminal/src/terminal.rs b/crates/terminal/src/terminal.rs
+--- a/crates/terminal/src/terminal.rs
++++ b/crates/terminal/src/terminal.rs
+@@ -3,6 +3,7 @@
+ mod alacritty;
+ mod pty_info;
+ pub mod terminal_settings;
++pub mod jeg_agents;
+ 
+ #[cfg(not(windows))]
+ use anyhow::Context as _;
+@@ -753,6 +754,7 @@
+ }
+ 
+ enum PtyEvent {
++    Agent(jeg_agents::Report),
+     Event(TerminalBackendEvent, u64),
+ }
+ 
+@@ -1026,6 +1028,7 @@
+             completion_tx: None,
+             term,
+             term_config: config,
++            agent: Default::default(),
+             output_processor: None,
+             output_events_tx: Some(events_tx),
+             output_generation: 0,
+@@ -1316,7 +1319,8 @@
+                 completion_tx,
+                 term,
+                 term_config: config,
+-                output_processor: None,
++                agent: Default::default(),
++                output_processor: None,
+                 output_events_tx: None,
+                 output_generation: 0,
+                 title_override: terminal_title_override,
+@@ -1521,6 +1525,7 @@
+     completion_tx: Option<Sender<Option<ExitStatus>>>,
+     term: Arc<AlacrittyTermLock>,
+     term_config: AlacrittyTermConfig,
++    agent: jeg_agents::State,
+     output_processor: Option<OutputParser>,
+     output_events_tx: Option<futures::channel::mpsc::UnboundedSender<PtyEvent>>,
+     output_generation: u64,
+@@ -1631,8 +1636,27 @@
+ const SELECTION_DRAG_THRESHOLD: f64 = 2.0;
+ 
+ impl Terminal {
++    pub fn agent(&self) -> &jeg_agents::State {
++        &self.agent
++    }
++
++    pub fn agent_focus(&mut self, focused: bool, cx: &mut Context<Self>) {
++        let transition = self.agent.focus(focused);
++        if self.agent.report.is_some() {
++            cx.emit(AgentChanged(transition));
++        }
++    }
++
+     fn process_pty_event(&mut self, event: PtyEvent, cx: &mut Context<Self>) {
+         match event {
++            PtyEvent::Agent(report) => {
++                let now = std::time::SystemTime::now()
++                    .duration_since(std::time::UNIX_EPOCH)
++                    .unwrap_or_default()
++                    .as_millis() as u64;
++                let transition = self.agent.update(report, now);
++                cx.emit(AgentChanged(transition));
++            }
+             PtyEvent::Event(event, generation) => {
+                 if self.output_events_tx.is_none() || generation == self.output_generation {
+                     self.process_event(event, cx);
+@@ -3228,6 +3252,9 @@
+         exit_status: Option<ExitStatus>,
+         cx: &mut Context<Terminal>,
+     ) {
++        if self.agent.report.take().is_some() {
++            cx.emit(AgentChanged(None));
++        }
+         if let Some(tx) = &self.completion_tx {
+             tx.try_send(exit_status).ok();
+         }
+@@ -3437,6 +3464,7 @@
+                 async move {
+                     let Some(mut reader) = reader else { return };
+                     let mut processor = OutputParser::new();
++                    let mut scanner = jeg_agents::Scanner::default();
+                     let mut buffer = [0u8; 8192];
+                     let mut previous_byte_was_cr = false;
+                     loop {
+@@ -3447,6 +3475,9 @@
+                                 return;
+                             }
+                             Ok(count) => {
++                                scanner.feed(&buffer[..count], |report| {
++                                    let _ = events_tx.unbounded_send(PtyEvent::Agent(report));
++                                });
+                                 let converted =
+                                     convert_lf_to_crlf(&buffer[..count], &mut previous_byte_was_cr);
+                                 {
+@@ -3510,6 +3541,8 @@
+     }
+ }
+ 
++pub struct AgentChanged(pub Option<jeg_agents::Attention>);
++impl EventEmitter<AgentChanged> for Terminal {}
+ impl EventEmitter<Event> for Terminal {}
+ 
+ fn normalize_path_command_name(command: &str) -> Option<String> {
+diff --git a/crates/terminal_view/src/terminal_view.rs b/crates/terminal_view/src/terminal_view.rs
+--- a/crates/terminal_view/src/terminal_view.rs
++++ b/crates/terminal_view/src/terminal_view.rs
+@@ -1470,7 +1470,8 @@
+     }
+ 
+     fn focus_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+-        self.terminal.update(cx, |terminal, _| {
++        self.terminal.update(cx, |terminal, cx| {
++            terminal.agent_focus(true, cx);
+             terminal.set_cursor_shape(self.cursor_shape);
+             if !self.read_only {
+                 terminal.focus_in();
+@@ -1493,7 +1494,8 @@
+ 
+     fn focus_out(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+         self.blink_manager.update(cx, BlinkManager::disable);
+-        self.terminal.update(cx, |terminal, _| {
++        self.terminal.update(cx, |terminal, cx| {
++            terminal.agent_focus(false, cx);
+             if !self.read_only {
+                 terminal.focus_out();
+             }

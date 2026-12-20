@@ -1,0 +1,24 @@
+diff --git a/crates/terminal/src/terminal.rs b/crates/terminal/src/terminal.rs
+index 22803f4b707183077ec2db42a9103ff986949848..6c24e741047551b685a324b65000bba30da48e2a 100644
+--- a/crates/terminal/src/terminal.rs
++++ b/crates/terminal/src/terminal.rs
+@@ -3002,6 +3002,19 @@ impl Terminal {
+         }
+     }
+ 
++    /// Resolve local program identity without retaining arguments or identifying
++    /// the local SSH client as the program running on the remote host.
++    pub fn with_foreground_argv<R>(&self, resolve: impl FnOnce(&[String]) -> R) -> Option<R> {
++        if self.is_remote_terminal {
++            return None;
++        }
++        let TerminalType::Pty { info, .. } = &self.terminal_type else {
++            return None;
++        };
++        let current = info.current.read();
++        Some(resolve(&current.as_ref()?.argv))
++    }
++
+     /// Normalizes the command name of the foreground process, if one is known.
+     pub fn foreground_process_command_name(&self) -> Option<String> {
+         match &self.terminal_type {

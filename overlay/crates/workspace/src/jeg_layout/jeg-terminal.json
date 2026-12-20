@@ -1,0 +1,131 @@
+{
+  "title": "Jeg Terminal",
+  "preview": "Sessions and agents \u00b7 terminal first",
+  "root": {
+    "id": "workspace",
+    "type": "column",
+    "children": [
+      {
+        "id": "title",
+        "type": "row",
+        "size": {
+          "px": 38
+        },
+        "children": [
+          {
+            "id": "tabs",
+            "type": "block",
+            "content": {
+              "mod": "tabs"
+            }
+          },
+          {
+            "id": "buttons",
+            "type": "block",
+            "size": {
+              "px": 160
+            },
+            "window_drag": true,
+            "content": {
+              "slot": "window_controls"
+            }
+          }
+        ]
+      },
+      {
+        "id": "body",
+        "type": "row",
+        "children": [
+          {
+            "id": "files",
+            "type": "block",
+            "content": {
+              "slot": "space-files"
+            },
+            "size": {
+              "px": 250
+            },
+            "optional": true
+          },
+          {
+            "id": "shell",
+            "type": "block",
+            "content": {
+              "terminal": "active"
+            },
+            "size": {
+              "weight": 2
+            },
+            "optional": true
+          },
+          {
+            "id": "editor",
+            "type": "block",
+            "content": {
+              "tab": "active",
+              "pane": {
+                "lone": true,
+                "header": {
+                  "content": {
+                    "mod": "pane"
+                  },
+                  "height": 34
+                }
+              }
+            }
+          },
+          {
+            "id": "changes",
+            "type": "block",
+            "content": {
+              "slot": "space-changes"
+            },
+            "size": {
+              "px": 280
+            },
+            "optional": true
+          },
+          {
+            "id": "sidebar",
+            "type": "column",
+            "children": [
+              {
+                "id": "spaces",
+                "type": "block",
+                "content": {
+                  "mod": "spaces"
+                }
+              },
+              {
+                "id": "agents",
+                "type": "block",
+                "content": {
+                  "mod": "agents"
+                }
+              }
+            ],
+            "size": {
+              "px": 220
+            },
+            "dividers": true
+          }
+        ],
+        "dividers": true
+      },
+      {
+        "id": "status",
+        "type": "block",
+        "content": {
+          "mod": "workspace-status"
+        },
+        "size": {
+          "px": 36
+        }
+      }
+    ],
+    "colors": {
+      "accent": "#d19450"
+    },
+    "titlebar": "none"
+  }
+}

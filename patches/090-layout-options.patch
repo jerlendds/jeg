@@ -1,0 +1,256 @@
+diff --git a/assets/settings/default.json b/assets/settings/default.json
+index 8fc36e1dcaefe2ba472007fdf705b8dab005e1ee..8784bc91b8547d2edaace3797413b1b31ce17112 100644
+--- a/assets/settings/default.json
++++ b/assets/settings/default.json
+@@ -3012,6 +3012,14 @@
+   //   "W": "workspace::Save"
+   // }
+   "command_aliases": {},
++  // Choices for the options that workspace layouts declare, by layout name.
++  // Settings > Look shows the active layout's options and writes them here.
++  //
++  // Examples:
++  // {
++  //   "my-layout": { "compact": true, "detail": "full" }
++  // }
++  "layout_options": {},
+   // ssh_connections is an array of ssh connections.
+   // You can configure these from `project: Open Remote` in the command palette.
+   // Zed's ssh support will pull configuration from your ~/.ssh too.
+diff --git a/crates/settings/src/vscode_import.rs b/crates/settings/src/vscode_import.rs
+index 04757dd3989be6d77eb66399914b0bbbddecfc82..fd84a97541d592038d7c1f0a1ddf56d0a231e151 100644
+--- a/crates/settings/src/vscode_import.rs
++++ b/crates/settings/src/vscode_import.rs
+@@ -1076,6 +1076,8 @@ impl VsCodeSettings {
+             close_on_file_delete: None,
+             close_panel_on_toggle: None,
+             command_aliases: Default::default(),
++            layout_options: None,
++            layouts: None,
+             confirm_quit: self.read_enum("window.confirmBeforeClose", |s| match s {
+                 "always" | "keyboardOnly" => Some(true),
+                 "never" => Some(false),
+diff --git a/crates/settings_content/src/workspace.rs b/crates/settings_content/src/workspace.rs
+index ff17532f57d6be3d841c624943e06c09bbe19888..bfe8885c4144c4b1b2cb2caaa4ae730aa4a2b7c7 100644
+--- a/crates/settings_content/src/workspace.rs
++++ b/crates/settings_content/src/workspace.rs
+@@ -1,6 +1,6 @@
+ use std::num::NonZeroUsize;
+ 
+-use collections::HashMap;
++use collections::{BTreeMap, HashMap};
+ use schemars::JsonSchema;
+ use serde::{Deserialize, Serialize};
+ use settings_macros::{MergeFrom, with_fallible_options};
+@@ -108,6 +108,13 @@ pub struct WorkspaceSettingsContent {
+     /// Default: {}
+     #[serde(default)]
+     pub command_aliases: HashMap<String, CommandAliasTarget>,
++    /// Guide preferences, used when a choice is absent from layout_options.
++    pub layouts: Option<BTreeMap<String, BTreeMap<String, serde_json::Value>>>,
++    /// Choices for the options that workspace layouts declare, by layout name
++    /// and then option name. Switches use booleans and choices use strings.
++    ///
++    /// Default: {}
++    pub layout_options: Option<BTreeMap<String, BTreeMap<String, serde_json::Value>>>,
+     /// Maximum open tabs in a pane. Will not close an unsaved
+     /// tab. Set to `None` for unlimited tabs.
+     ///
+diff --git a/crates/settings_ui/src/page_data.rs b/crates/settings_ui/src/page_data.rs
+index f5af877fca052d94920cd3c451789126c7a898be..363230bc77d4400f9ba15b613b19c5e92513cd28 100644
+--- a/crates/settings_ui/src/page_data.rs
++++ b/crates/settings_ui/src/page_data.rs
+@@ -66,6 +66,7 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
+     vec![
+         general_page(cx),
+         appearance_page(),
++        look_page(),
+         keymap_page(),
+         editor_page(),
+         languages_and_tools_page(cx),
+@@ -1688,6 +1689,16 @@ fn appearance_page() -> SettingsPage {
+     }
+ }
+ 
++fn look_page() -> SettingsPage {
++    SettingsPage {
++        title: "Look",
++        items: Box::new([
++            SettingsPageItem::SectionHeader("Workspace Layout"),
++            SettingsPageItem::LayoutOptions,
++        ]),
++    }
++}
++
+ fn keymap_page() -> SettingsPage {
+     fn keybindings_section() -> [SettingsPageItem; 2] {
+         [
+diff --git a/crates/settings_ui/src/pages.rs b/crates/settings_ui/src/pages.rs
+index d1634c964701ebd2e16b8c615fd8543e1c49adbe..976adddf4678cc5122fb24bad360c87f75fd4955 100644
+--- a/crates/settings_ui/src/pages.rs
++++ b/crates/settings_ui/src/pages.rs
+@@ -3,6 +3,7 @@ mod audio_test_window;
+ mod edit_prediction_provider_setup;
+ mod external_agents_page;
+ mod feature_flags;
++mod jeg_layout_options;
+ mod llm_providers_page;
+ mod mcp_servers_page;
+ mod sandbox_settings;
+@@ -19,6 +20,7 @@ pub(crate) use external_agents_page::{
+     CustomAgentForm, render_add_agent_popover, render_external_agents_page,
+ };
+ pub(crate) use feature_flags::render_feature_flags_page;
++pub(crate) use jeg_layout_options::render_layout_options_card;
+ pub(crate) use llm_providers_page::{
+     LlmProviderForm, render_add_llm_provider_popover, render_llm_providers_page,
+ };
+diff --git a/crates/settings_ui/src/settings_ui.rs b/crates/settings_ui/src/settings_ui.rs
+index 86aab95045ec58130f11a2e4f1e56874b7c9f11b..52b28a793c5ac43f6f5e75bb979f364e9aa57838 100644
+--- a/crates/settings_ui/src/settings_ui.rs
++++ b/crates/settings_ui/src/settings_ui.rs
+@@ -1140,6 +1140,8 @@ enum SettingsPageItem {
+     SubPageLink(SubPageLink),
+     DynamicItem(DynamicItem),
+     ActionLink(ActionLink),
++    /// The active layout's options, which are saved outside settings.json.
++    LayoutOptions,
+ }
+ 
+ impl std::fmt::Debug for SettingsPageItem {
+@@ -1158,6 +1160,7 @@ impl std::fmt::Debug for SettingsPageItem {
+             SettingsPageItem::ActionLink(action_link) => {
+                 write!(f, "ActionLink({})", action_link.title)
+             }
++            SettingsPageItem::LayoutOptions => write!(f, "LayoutOptions"),
+         }
+     }
+ }
+@@ -1399,6 +1402,15 @@ impl SettingsPageItem {
+ 
+                 return content.into_any_element();
+             }
++            SettingsPageItem::LayoutOptions => v_flex()
++                .px_8()
++                .child(
++                    div()
++                        .id("layout-options")
++                        .map(apply_padding)
++                        .child(pages::render_layout_options_card(cx)),
++                )
++                .into_any_element(),
+             SettingsPageItem::ActionLink(action_link) => v_flex()
+                 .group("setting-item")
+                 .px_8()
+@@ -1883,6 +1895,11 @@ impl SettingsWindow {
+         })
+         .detach();
+ 
++        workspace::jeg_layout::observe(cx, |this: &mut Self, cx| {
++            this.list_state.remeasure();
++            cx.notify();
++        });
++
+         use feature_flags::FeatureFlagAppExt as _;
+         let mut last_is_staff = cx.is_staff();
+         cx.observe_global_in::<feature_flags::FeatureFlagStore>(window, move |this, window, cx| {
+@@ -2294,6 +2311,13 @@ impl SettingsWindow {
+                             any_found_since_last_header = true;
+                         }
+                     }
++                    SettingsPageItem::LayoutOptions => {
++                        if !USER.contains(current_file) {
++                            page_filter[index] = false;
++                        } else {
++                            any_found_since_last_header = true;
++                        }
++                    }
+                     SettingsPageItem::ActionLink(ActionLink { files, .. }) => {
+                         if !files.contains(current_file) {
+                             page_filter[index] = false;
+@@ -2535,6 +2559,14 @@ impl SettingsWindow {
+                             push_candidates(&mut fuzzy_match_candidates, key_index, alias);
+                         }
+                     }
++                    SettingsPageItem::LayoutOptions => {
++                        let title = "Layout Options";
++                        documents.push(SearchDocument {
++                            id: key_index,
++                            words: split_into_words(&[page.title, header_str, title]),
++                        });
++                        push_candidates(&mut fuzzy_match_candidates, key_index, title);
++                    }
+                     SettingsPageItem::ActionLink(action_link) => {
+                         documents.push(SearchDocument {
+                             id: key_index,
+diff --git a/crates/workspace/src/pane.rs b/crates/workspace/src/pane.rs
+index 27a22bc9ce2aa184c2bf7ceb44e9f9c03398da90..1b080e1947749b7d3b72b51e81553895b21459d0 100644
+--- a/crates/workspace/src/pane.rs
++++ b/crates/workspace/src/pane.rs
+@@ -4430,6 +4430,13 @@ impl Render for Pane {
+         let Some(project) = self.project.upgrade() else {
+             return div().track_focus(&self.focus_handle(cx));
+         };
++        let look = self
++            .workspace
++            .upgrade()
++            .and_then(|workspace| crate::jeg_layout::pane_look(workspace.read(cx), cx.entity_id()))
++            .unwrap_or_default();
++        let display_tab_bar = display_tab_bar && !look.header.hidden;
++        let focused = self.focus_handle.contains_focused(window, cx);
+         // WSL remotes accept dropped host files too, since their paths can be translated with `wslpath`; see `Pane::handle_external_paths_drop`.
+         let accepts_external_paths = {
+             let project = project.read(cx);
+@@ -4442,6 +4449,10 @@ impl Render for Pane {
+             .size_full()
+             .flex_none()
+             .overflow_hidden()
++            .when(
++                look.header.position == crate::jeg_layout::HeaderPosition::Bottom,
++                |pane| pane.flex_col_reverse(),
++            )
+             .on_action(cx.listener(|pane, split: &SplitLeft, window, cx| {
+                 pane.split(SplitDirection::Left, split.mode, window, cx)
+             }))
+@@ -4742,6 +4753,7 @@ impl Render for Pane {
+                     }
+                 }),
+             )
++            .map(|pane| look.frame(focused, pane, cx))
+     }
+ }
+ 
+diff --git a/crates/workspace/src/workspace.rs b/crates/workspace/src/workspace.rs
+index 188aae3727ab3bc7b8c7b16f467dbe43a0598a58..680f5644b3d50c04f27a78a220ce7706f195acae 100644
+--- a/crates/workspace/src/workspace.rs
++++ b/crates/workspace/src/workspace.rs
+@@ -1720,6 +1720,7 @@ pub struct Workspace {
+     pub(crate) floating_layer: Entity<FloatingLayer>,
+     jeg_layout_claims: std::collections::HashSet<EntityId>,
+     jeg_layout_editor_visible: bool,
++    jeg_layout_pane: Option<jeg_layout::PaneLook>,
+     toast_layer: Entity<ToastLayer>,
+     titlebar_item: Option<AnyView>,
+     window_tabs_item: Option<AnyView>,
+@@ -2242,6 +2243,7 @@ impl Workspace {
+             floating_layer,
+             jeg_layout_claims: Default::default(),
+             jeg_layout_editor_visible: true,
++            jeg_layout_pane: None,
+             toast_layer,
+             titlebar_item: None,
+             window_tabs_item: None,
+@@ -10355,7 +10357,12 @@ impl Render for Workspace {
+         let composition = jeg_layout::prepare(self, window, cx);
+         let claims = composition.as_ref().map(|layout| layout.claims.clone()).unwrap_or_default();
+         let shows_editor = composition.as_ref().is_none_or(|layout| layout.shows_editor());
+-        if self.jeg_layout_claims != claims || self.jeg_layout_editor_visible != shows_editor {
++        let pane_look = composition.as_ref().and_then(|layout| layout.pane_look());
++        if self.jeg_layout_claims != claims
++            || self.jeg_layout_editor_visible != shows_editor
++            || self.jeg_layout_pane != pane_look
++        {
++            self.jeg_layout_pane = pane_look;
+             self.jeg_layout_claims = claims;
+             self.jeg_layout_editor_visible = shows_editor;
+             let panes: Vec<_> = self.panes.iter().map(Entity::entity_id).chain(

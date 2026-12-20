@@ -1,0 +1,53 @@
+diff --git a/crates/markdown/src/markdown.rs b/crates/markdown/src/markdown.rs
+--- a/crates/markdown/src/markdown.rs
++++ b/crates/markdown/src/markdown.rs
+@@ -1133,6 +1133,10 @@
+         self.selection.end > self.selection.start
+     }
+ 
++    pub fn selected_source_range(&self) -> Option<Range<usize>> {
++        self.selected_source().map(|_| self.selection.start..self.selection.end)
++    }
++
+     pub fn selected_source(&self) -> Option<&str> {
+         if self.selection.end <= self.selection.start {
+             return None;
+@@ -1903,6 +1907,7 @@
+ }
+ 
+ pub struct MarkdownElement {
++    literal_html: bool,
+     markdown: Entity<Markdown>,
+     style: MarkdownStyle,
+     code_block_renderer: CodeBlockRenderer,
+@@ -1934,6 +1939,7 @@
+                 border: false,
+             },
+             input_focus_handle: None,
++            literal_html: false,
+             on_url_click: None,
+             on_url_hover: None,
+             code_span_link: None,
+@@ -1971,6 +1977,12 @@
+ 
+     pub fn code_block_renderer(mut self, variant: CodeBlockRenderer) -> Self {
+         self.code_block_renderer = variant;
++        self
++    }
++
++    /// Keep even comments and inline code tags visible in untrusted Markdown.
++    pub fn literal_html(mut self, literal: bool) -> Self {
++        self.literal_html = literal;
+         self
+     }
+ 
+@@ -3527,6 +3539,9 @@
+                 }
+                 MarkdownEvent::SubstitutedCode(text) => {
+                     self.push_markdown_code_span(&mut builder, text, range.clone(), cx);
++                }
++                MarkdownEvent::Html | MarkdownEvent::InlineHtml if self.literal_html => {
++                    builder.push_text(&parsed_markdown.source[range.clone()], range.clone());
+                 }
+                 MarkdownEvent::Html => {
+                     let html = &parsed_markdown.source[range.clone()];

@@ -1,0 +1,5 @@
+{
+  "name": "Color Picker",
+  "description": "Click a color swatch in the editor to change its value.",
+  "permissions": ["editor.background", "editor.read", "editor.decorate", "editor.write", "workspace.open_view"]
+}

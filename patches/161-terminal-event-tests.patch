@@ -1,0 +1,31 @@
+diff --git a/crates/terminal/src/terminal.rs b/crates/terminal/src/terminal.rs
+index 6773fe019dec4c48a5b94b5f5a644303677f9e8b..ebf2fbf24d8568a9336481a5fb8933f4ba4cc0e5 100644
+--- a/crates/terminal/src/terminal.rs
++++ b/crates/terminal/src/terminal.rs
+@@ -4513,7 +4513,7 @@ mod tests {
+ 
+         let (event_tx, event_rx) = async_channel::unbounded::<Event>();
+         cx.update(|cx| {
+-            cx.subscribe(&terminal, move |_, e, _| {
++            cx.subscribe(&terminal, move |_, e: &Event, _| {
+                 event_tx.send_blocking(e.clone()).unwrap();
+             })
+         })
+@@ -4579,7 +4579,7 @@ mod tests {
+ 
+         let (event_tx, event_rx) = async_channel::unbounded::<Event>();
+         cx.update(|cx| {
+-            cx.subscribe(&terminal, move |_, e, _| {
++            cx.subscribe(&terminal, move |_, e: &Event, _| {
+                 event_tx.send_blocking(e.clone()).unwrap();
+             })
+         })
+@@ -4646,7 +4646,7 @@ mod tests {
+         cx.update({
+             let all_events = all_events.clone();
+             |cx| {
+-                cx.subscribe(&terminal, move |_, e, _| {
++                cx.subscribe(&terminal, move |_, e: &Event, _| {
+                     all_events.lock().push(e.clone());
+                 })
+             }

@@ -1,0 +1,29 @@
+diff --git a/crates/release_channel/src/lib.rs b/crates/release_channel/src/lib.rs
+--- a/crates/release_channel/src/lib.rs
++++ b/crates/release_channel/src/lib.rs
+@@ -228,8 +228,8 @@
+             // Must match the AppUserModelID on the Windows installer's shortcuts.
+             match self {
+-                ReleaseChannel::Dev => "ZedIndustries.Zed.Dev",
+-                ReleaseChannel::Nightly => "ZedIndustries.Zed.Nightly",
+-                ReleaseChannel::Preview => "ZedIndustries.Zed.Preview",
+-                ReleaseChannel::Stable => "ZedIndustries.Zed",
++                ReleaseChannel::Dev => "Jeg.Jeg.Dev",
++                ReleaseChannel::Nightly => "Jeg.Jeg.Nightly",
++                ReleaseChannel::Preview => "Jeg.Jeg.Preview",
++                ReleaseChannel::Stable => "Jeg.Jeg",
+             }
+         } else {
+@@ -237,8 +237,8 @@
+             // Must also match the macOS bundle identifier.
+             match self {
+-                ReleaseChannel::Dev => "dev.zed.Zed-Dev",
+-                ReleaseChannel::Nightly => "dev.zed.Zed-Nightly",
+-                ReleaseChannel::Preview => "dev.zed.Zed-Preview",
+-                ReleaseChannel::Stable => "dev.zed.Zed",
++                ReleaseChannel::Dev => "dev.jeg.Jeg-Dev",
++                ReleaseChannel::Nightly => "dev.jeg.Jeg-Nightly",
++                ReleaseChannel::Preview => "dev.jeg.Jeg-Preview",
++                ReleaseChannel::Stable => "dev.jeg.Jeg",
+             }
+         }

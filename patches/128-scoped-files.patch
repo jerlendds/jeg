@@ -1,0 +1,58 @@
+diff --git a/crates/zed/Cargo.toml b/crates/zed/Cargo.toml
+--- a/crates/zed/Cargo.toml
++++ b/crates/zed/Cargo.toml
+@@ -32,7 +32,6 @@
+     "gpui_platform/screen-capture",
+     "gpui_platform/test-support",
+     "dep:image",
+-    "dep:tempfile",
+     "dep:action_log",
+     "dep:agent_servers",
+     "dep:env_logger",
+@@ -138,7 +137,7 @@
+ semver.workspace = true
+ system_specs.workspace = true
+ tabular_data_preview.workspace = true
+-tempfile = { workspace = true, optional = true }
++tempfile.workspace = true
+ 
+ edit_prediction.workspace = true
+ edit_prediction_ui.workspace = true
+diff --git a/crates/terminal_view/src/terminal_view.rs b/crates/terminal_view/src/terminal_view.rs
+--- a/crates/terminal_view/src/terminal_view.rs
++++ b/crates/terminal_view/src/terminal_view.rs
+@@ -1,3 +1,4 @@
++mod jeg_drop;
+ mod persistence;
+ pub mod terminal_element;
+ pub mod terminal_panel;
+@@ -1110,10 +1111,16 @@
+         if self.read_only {
+             return;
+         }
+-        let mut text = paths
+-            .iter()
+-            .filter_map(|path| Some(format!(" {}", shlex::try_quote(path.to_str()?).ok()?)))
+-            .collect::<String>();
++        let mut text = String::new();
++        for path in paths {
++            let Some(path) = path.to_str() else { return };
++            if path.chars().any(char::is_control) {
++                return;
++            }
++            let Ok(quoted) = shlex::try_quote(path) else { return };
++            text.push(' ');
++            text.push_str(&quoted);
++        }
+         text.push(' ');
+         window.focus(&self.focus_handle(cx), cx);
+         self.terminal.update(cx, |terminal, _| {
+@@ -1799,7 +1806,7 @@
+                 return true;
+             }
+ 
+-            return false;
++            return self.offer_remote_copy(project, paths.paths(), window, cx);
+         } else if let Some(tab) = dropped.downcast_ref::<DraggedTab>() {
+             let Some(self_handle) = self.self_handle.upgrade() else {
+                 return false;

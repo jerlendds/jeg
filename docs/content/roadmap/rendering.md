@@ -7,24 +7,24 @@ tags:
   - mods
 ---
 
-> [!warning] Not yet implemented
-> The worker-based runtime, the IR primitives, and the performance targets on
-> this page are **planned**. Today's mods run synchronously in an in-process VM
-> with a 20 ms deadline and a 256 KiB output cap.
-
 ## Off the main thread
 
-The current 20 ms VM deadline is a safety ceiling. One frame at 60 Hz lasts
-16.67 ms, and one frame at 120 Hz lasts 8.33 ms, so the ceiling is longer than
-a frame. The plan moves untrusted JavaScript to isolated workers. The UI
-thread keeps only the immutable render IR.
+Each view runs its own QuickJS VM on a dedicated thread within the editor
+process. A worker builds and validates an immutable tree. GPUI paints the
+latest published tree while the next render is running. The worker has a
+100 ms deadline per JavaScript call and a 256 KiB output cap.
 
-- Paint never runs the VM or waits on IPC, the network, file reads, or heavy
-  decoding.
-- Invalidations are scheduled. Dirty keys and subtrees are merged and processed
-  in bounded steps aligned to frames, and high-frequency updates are combined.
-- Full snapshots, with size caps, are the baseline. Incremental diffs come only
-  if profiling shows they are needed.
+A view runs one turn at a time. Repeated invalidations coalesce, and queued
+pointer moves can replace older moves. Mods can reuse subtrees with `memo`
+and virtualize either axis with fixed or variable item sizes. Lists can
+reuse items by key and revision within the visible range plus overscan. See
+[Native UI mods](../ui-mods.md#reusing-unchanged-sections).
+
+## Planned work
+
+The remaining primitives and performance targets below are proposals.
+Workers currently publish full snapshots. Profile serialization and
+validation before adding a protocol for incremental diffs.
 
 ## IR primitives
 

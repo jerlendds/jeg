@@ -1,0 +1,18 @@
+{
+  "title": "Repository review",
+  "root": {
+    "id": "review",
+    "type": "row",
+    "dividers": true,
+    "children": [
+      { "id": "files", "type": "block", "panel_mode": "compact",
+        "content": { "panel": "ProjectPanel" }, "size": { "px": 240 } },
+      { "id": "editor", "type": "block", "content": { "tab": "active" } },
+      { "id": "git", "type": "column", "size": { "px": 360 }, "children": [
+        { "id": "changes", "type": "block", "panel_mode": "bare",
+          "content": { "panel": "GitPanel" } },
+        { "id": "review-tools", "type": "block", "content": { "slot": "worktrees" } }
+      ] }
+    ]
+  }
+}

@@ -1,0 +1,20 @@
+diff --git a/crates/terminal_view/src/terminal_view.rs b/crates/terminal_view/src/terminal_view.rs
+index 6a88a340670c5d1ad8328fab813f81eb1ed326a3..7a9e32c0242370915182238c7852683ac51c59c2 100644
+--- a/crates/terminal_view/src/terminal_view.rs
++++ b/crates/terminal_view/src/terminal_view.rs
+@@ -107,6 +107,15 @@ actions!(
+ pub struct RenameTerminal;
+ 
+ pub fn init(cx: &mut App) {
++    cx.set_global(workspace::jeg_spaces::TerminalReference(|pane, cx| {
++        let view = pane.active_item()?.downcast::<TerminalView>()?;
++        let view = view.read(cx);
++        Some(workspace::jeg_spaces::Content::Terminal {
++            address: view.terminal().read(cx).service_address.clone()?,
++            label: view.custom_title().map(str::to_owned),
++            keep: false,
++        })
++    }));
+     cx.set_global(workspace::jeg_spaces::TerminalInfo(|workspace, cx| {
+         let view = workspace.active_item_as::<TerminalView>(cx)?;
+         let view = view.read(cx);

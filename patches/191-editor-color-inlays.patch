@@ -1,0 +1,53 @@
+diff --git a/crates/editor/src/display_map/inlay_map.rs b/crates/editor/src/display_map/inlay_map.rs
+--- a/crates/editor/src/display_map/inlay_map.rs
++++ b/crates/editor/src/display_map/inlay_map.rs
+@@ -35,6 +35,7 @@
+ pub struct InlayMap {
+     snapshot: InlaySnapshot,
+     inlays: Vec<Inlay>,
++    suppressed_colors: Vec<Inlay>,
+ }
+ 
+ #[derive(Clone)]
+@@ -568,6 +569,7 @@
+             Self {
+                 snapshot: snapshot.clone(),
+                 inlays: Vec::new(),
++                suppressed_colors: Vec::new(),
+             },
+             snapshot,
+         )
+@@ -746,6 +748,33 @@
+             }
+             retain
+         });
++
++        // Keep the provider's original ID and anchor while a clickable widget
++        // occupies its position. Either provider can publish or withdraw first.
++        let mut to_insert = to_insert;
++        if !self.suppressed_colors.is_empty()
++            || to_insert.iter().any(|i| matches!(i.id, InlayId::Color(_)))
++        {
++            let widgets: BTreeSet<_> = self.inlays.iter().chain(&to_insert)
++                .filter(|i| matches!(i.content, InlayContent::Widget(_)))
++                .map(|i| i.position.to_offset(&snapshot.buffer))
++                .collect();
++            self.suppressed_colors.retain(|i| !to_remove.contains(&i.id));
++            to_insert.append(&mut self.suppressed_colors);
++            let mut show = |inlay: &Inlay| {
++                if matches!(inlay.content, InlayContent::Color(_)) {
++                    let offset = inlay.position.to_offset(&snapshot.buffer);
++                    if widgets.contains(&offset) {
++                        edits.insert(offset);
++                        self.suppressed_colors.push(inlay.clone());
++                        return false;
++                    }
++                }
++                true
++            };
++            self.inlays.retain(&mut show);
++            to_insert.retain(show);
++        }
+ 
+         for inlay_to_insert in to_insert {
+             // Avoid inserting empty inlays.

@@ -1,0 +1,107 @@
+--- a/crates/remote/src/remote.rs
++++ b/crates/remote/src/remote.rs
+@@ -1,4 +1,5 @@
+ pub mod command;
++pub mod jeg_machines;
+ pub mod json_log;
+ pub mod protocol;
+ pub mod proxy;
+--- a/crates/remote/src/transport/ssh.rs
++++ b/crates/remote/src/transport/ssh.rs
+@@ -1906,6 +1906,14 @@
+ }
+ 
+ impl SshConnectionOptions {
++    pub fn jeg_address(&self) -> crate::jeg_machines::Address {
++        crate::jeg_machines::Address::Ssh {
++            alias: self.host.to_string(),
++            user: self.username.clone(),
++            port: self.port,
++        }
++    }
++
+     pub fn parse_command_line(input: &str) -> Result<Self> {
+         let mut hostname: Option<String> = None;
+         let mut username: Option<String> = None;
+--- a/crates/recent_projects/src/remote_servers.rs
++++ b/crates/recent_projects/src/remote_servers.rs
+@@ -784,7 +784,7 @@
+     Ssh {
+         connection: SshConnectionOptions,
+         server_index: SshServerIndex,
+-        entries: [NavigableEntry; 4],
++        entries: [NavigableEntry; 5],
+     },
+     Wsl {
+         connection: WslConnectionOptions,
+@@ -2852,6 +2852,36 @@
+                     )
+             })
+             .child({
++                let login = connection.jeg_address().login();
++                let command = login.clone();
++                div()
++                    .id("ssh-options-copy-login")
++                    .track_focus(&entries[2].focus_handle)
++                    .on_action(move |_: &menu::Confirm, _, cx| {
++                        if let Some(command) = &command {
++                            cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
++                        }
++                    })
++                    .child(
++                        ListItem::new("copy-login")
++                            .toggle_state(entries[2].focus_handle.contains_focused(window, cx))
++                            .inset(true)
++                            .spacing(ui::ListItemSpacing::Sparse)
++                            .start_slot(Icon::new(IconName::Copy).color(Color::Muted))
++                            .child(Label::new(if login.is_some() {
++                                "Copy SSH Login Command"
++                            } else {
++                                "SSH Login Command Unavailable"
++                            }))
++                            .disabled(login.is_none())
++                            .on_click(move |_, _, cx| {
++                                if let Some(command) = &login {
++                                    cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
++                                }
++                            }),
++                    )
++            })
++            .child({
+                 fn remove_ssh_server(
+                     remote_servers: Entity<RemoteServerProjects>,
+                     index: SshServerIndex,
+@@ -2884,8 +2914,8 @@
+                     .detach_and_log_err(cx);
+                 }
+                 div()
+-                    .id("ssh-options-copy-server-address")
+-                    .track_focus(&entries[2].focus_handle)
++                    .id("ssh-options-remove-server")
++                    .track_focus(&entries[3].focus_handle)
+                     .on_action(cx.listener({
+                         let connection_string = connection_string.clone();
+                         move |_, _: &menu::Confirm, window, cx| {
+@@ -2900,7 +2930,7 @@
+                     }))
+                     .child(
+                         ListItem::new("remove-server")
+-                            .toggle_state(entries[2].focus_handle.contains_focused(window, cx))
++                            .toggle_state(entries[3].focus_handle.contains_focused(window, cx))
+                             .inset(true)
+                             .spacing(ui::ListItemSpacing::Sparse)
+                             .start_slot(Icon::new(IconName::Trash).color(Color::Error))
+--- a/crates/workspace/src/workspace.rs
++++ b/crates/workspace/src/workspace.rs
+@@ -1706,2 +1706,3 @@
+ pub struct Workspace {
++    jeg_remote: jeg_spaces::RemoteSession,
+     weak_self: WeakEntity<Self>,
+@@ -2284,2 +2285,3 @@
+             pane_history_timestamp,
++            jeg_remote: Default::default(),
+             workspace_actions: Default::default(),
+@@ -8594,2 +8596,3 @@
++            .on_action(cx.listener(Self::connect_jeg_core))
+             .on_action(cx.listener(Self::close_inactive_items_and_panes))
+             .on_action(cx.listener(Self::close_all_items_and_panes))

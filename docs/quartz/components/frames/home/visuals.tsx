@@ -1,139 +1,102 @@
 import { JSX } from "preact"
+import { repoFacts } from "./repo"
 
 /**
- * Feature illustrations for the home frame. Each one is the product's own material
- * (its commands, settings, patch files), drawn as interface rather than as a picture.
- * Patch names and line counts mirror the repository's `patches/` stack.
+ * Illustrations for the home frame, drawn as working HTML from the product's own material:
+ * its commands, settings, mod files and patch stack. None is a screenshot, and the page
+ * says so. All are aria-hidden; the text beside them carries the meaning.
  */
 
-/** Pixel glyphs: one to five squares, the bullet language of the comparison lists. */
-export function PixelGlyph({ n }: { n: number }) {
-  const layouts: [number, number][][] = [
-    [[4, 4]],
-    [
-      [1, 4],
-      [7, 4],
-    ],
-    [
-      [4, 1],
-      [1, 7],
-      [7, 7],
-    ],
-    [
-      [1, 1],
-      [7, 1],
-      [1, 7],
-      [7, 7],
-    ],
-    [
-      [4, 0],
-      [0, 3],
-      [8, 3],
-      [2, 8],
-      [6, 8],
-    ],
-  ]
-  const cells = layouts[Math.min(Math.max(n, 1), 5) - 1]
-  return (
-    <svg class="pixel-glyph" viewBox="0 0 11 11" aria-hidden="true">
-      {cells.map(([x, y]) => (
-        <rect x={x} y={y} width="3" height="3" />
-      ))}
-    </svg>
-  )
+const TOKEN =
+  /(\/\/.*$|#.*$)|("(?:[^"\\]|\\.)*"|`[^`]*`)|\b(import|from|export|default|class|extends|return|const|if)\b|\b(\d+)\b/gm
+
+/** Just enough highlighting for the short snippets below. */
+function Code({ text }: { text: string }) {
+  const out: (string | JSX.Element)[] = []
+  let last = 0
+  for (const m of text.matchAll(TOKEN)) {
+    out.push(text.slice(last, m.index))
+    const kind = m[1] ? "c" : m[2] ? "s" : m[3] ? "k" : "n"
+    out.push(<span class={kind}>{m[0]}</span>)
+    last = m.index + m[0].length
+  }
+  out.push(text.slice(last))
+  return <div class="code">{out}</div>
 }
 
-function ModVisual() {
+const COUNTER = `import { View, div } from "gpui-kit";
+import { v_flex } from "gpui-base";
+
+export default class Counter extends View {
+  init(props) {
+    this.count = props?.start ?? 0;
+  }
+}`
+
+const MANIFEST = `{
+  "name": "Counter",
+  "description": "An independent count in each view.",
+  "commands": [
+    { "title": "Counter: Open Tab",
+      "surface": "tab" }
+  ]
+}`
+
+const KEYMAP = `[{
+  "bindings": {
+    "ctrl-alt-m": [
+      "ui_mods::RunCommand",
+      { "command": "window.maximize" }
+    ]
+  }
+}]`
+
+const CLI = `# read or invoke commands
+jeg --host-command commands.list
+jeg --host-command host.snapshot \\
+  --host-args '{"topic":"window"}'`
+
+const TREE = `mods/
+├── counter/
+│   ├── mod.json
+│   └── main.js
+└── project-health/
+    ├── mod.json
+    └── main.js`
+
+function Health() {
   return (
-    <div class="vis vis-mod" aria-hidden="true">
-      <div class="vis-window">
-        <div class="vis-window-bar">
-          <span class="vis-dots">
-            <i />
-            <i />
-            <i />
-          </span>
-          <span class="vis-window-title">UI Mods · Project Health</span>
-        </div>
-        <div class="vis-mod-body">
-          <div class="vis-stat">
-            <span class="vis-stat-label">Errors</span>
-            <span class="vis-stat-value is-red">3</span>
-          </div>
-          <div class="vis-stat">
-            <span class="vis-stat-label">Warnings</span>
-            <span class="vis-stat-value is-amber">12</span>
-          </div>
-          <div class="vis-mod-actions">
-            <span class="vis-chip is-dark">Open Diagnostics</span>
-            <span class="vis-chip">Open in Split</span>
-          </div>
-        </div>
+    <div class="health">
+      <div>
+        <span>Errors</span>
+        <b class="is-red">3</b>
       </div>
-      <pre class="vis-code">
-        <span class="k">return</span> v_flex().gap(<span class="n">8</span>).child(
-        {"\n"}
-        {"  "}
-        <span class="s">
-          `Errors: ${"{"}summary.errors{"}"}`
-        </span>
-        ){"\n"}
-      </pre>
-      <span class="vis-sample">sample values</span>
+      <div>
+        <span>Warnings</span>
+        <b class="is-amber">12</b>
+      </div>
+      <p>
+        <span class="chip is-on">Open Diagnostics</span>
+        <span class="chip">Open in Split</span>
+      </p>
     </div>
   )
 }
 
-function PrivacyVisual() {
+function Settings() {
   const rows: [string, string, boolean][] = [
     ["Usage metrics", "Off", false],
     ["Diagnostic uploads", "Off", false],
     ["Update feed", "Jeg Releases", true],
   ]
   return (
-    <div class="vis vis-privacy" aria-hidden="true">
-      <div class="vis-settings">
-        {rows.map(([label, value, on]) => (
-          <div class="vis-setting">
-            <span>{label}</span>
-            <span class="vis-setting-value">
-              {value}
-              <span class={`vis-switch ${on ? "is-on" : ""}`}>
-                <i />
-              </span>
-            </span>
-          </div>
-        ))}
-      </div>
-      <span class="vis-caption">Switched off when Jeg is compiled, not in a settings file.</span>
-    </div>
-  )
-}
-
-const PATCHES: [string, number, number][] = [
-  ["010-branding", 20, 27],
-  ["020-disable-telemetry", 13, 7],
-  ["030-jeg-updates", 43, 35],
-  ["040-native-ui-mods", 78, 3],
-]
-
-function PatchVisual() {
-  const max = 80
-  return (
-    <div class="vis vis-patches" aria-hidden="true">
-      <div class="vis-base">
-        <span>zed</span>
-        <span class="vis-base-tag">v1.33.0 · 3b41dc2</span>
-      </div>
-      {PATCHES.map(([name, add, del]) => (
-        <div class="vis-patch">
-          <span class="vis-patch-name">{name}.patch</span>
-          <span class="vis-patch-bars">
-            <span class="vis-del" style={{ width: `${(del / max) * 100}%` }} />
-            <span class="vis-add" style={{ width: `${(add / max) * 100}%` }} />
-          </span>
-          <span class="vis-patch-count">
-            <b>+{add}</b> −{del}
+    <div class="settings">
+      {rows.map(([label, value, on]) => (
+        <div>
+          <span>{label}</span>
+          <span class="value">
+            {value}
+            <i class={on ? "switch is-on" : "switch"} />
           </span>
         </div>
       ))}
@@ -141,37 +104,160 @@ function PatchVisual() {
   )
 }
 
+function Patches({ limit }: { limit: number }) {
+  const { tag, commit, patches } = repoFacts()
+  const shown = patches.slice(0, limit)
+  const max = Math.max(1, ...shown.map((p) => p.added + p.removed))
+  const more = patches.length - shown.length
+  return (
+    <div class="patches">
+      {tag && (
+        <div class="base">
+          <span>zed {tag}</span>
+          <span>{commit}</span>
+        </div>
+      )}
+      {shown.map((p) => (
+        <div>
+          <span class="name">{p.name}</span>
+          <span class="bars">
+            <i class="add" style={{ width: `${(p.added / max) * 100}%` }} />
+            <i class="del" style={{ width: `${(p.removed / max) * 100}%` }} />
+          </span>
+          <span class="count">
+            +{p.added} −{p.removed}
+          </span>
+        </div>
+      ))}
+      {more > 0 && <div class="more">and {more} more, in filename order</div>}
+    </div>
+  )
+}
+
+function Window({
+  title,
+  tone = "",
+  children,
+}: {
+  title: string
+  tone?: string
+  children: JSX.Element
+}) {
+  return (
+    <div class={`win ${tone}`}>
+      <div class="win-bar">{title}</div>
+      {children}
+    </div>
+  )
+}
+
+/** The hero: one editor, many looks. Each window carries real material in its own palette. */
+export function HeroWall() {
+  return (
+    <div class="wall" aria-hidden="true">
+      <div class="wall-plane">
+        <div>
+          <Window title="keymap.json" tone="t-amber">
+            <Code text={KEYMAP} />
+          </Window>
+          <Window title="main.js — counter">
+            <Code text={COUNTER} />
+          </Window>
+          <Window title="Settings" tone="t-paper">
+            <Settings />
+          </Window>
+          <Window title="mod.json" tone="t-blue">
+            <Code text={MANIFEST} />
+          </Window>
+        </div>
+        <div>
+          <Window title="mod.json — counter" tone="t-blue">
+            <Code text={MANIFEST} />
+          </Window>
+          <Window title="UI Mods · Project Health" tone="t-paper">
+            <Health />
+          </Window>
+          <Window title="patches/">
+            <Patches limit={6} />
+          </Window>
+          <Window title="terminal" tone="t-amber">
+            <Code text={CLI} />
+          </Window>
+        </div>
+        <div>
+          <Window title="terminal" tone="t-oxide">
+            <Code text={CLI} />
+          </Window>
+          <Window title="mods" tone="t-white">
+            <Code text={TREE} />
+          </Window>
+          <Window title="main.js — counter" tone="t-violet">
+            <Code text={COUNTER} />
+          </Window>
+          <Window title="UI Mods · Project Health">
+            <Health />
+          </Window>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function ModVisual() {
+  return (
+    <div class="vis vis-mods">
+      <Window title="UI Mods · Project Health">
+        <Health />
+      </Window>
+      <Window title="main.js">
+        <Code text={"return v_flex()\n  .gap(8)\n  .child(`Errors: ${summary.errors}`);"} />
+      </Window>
+      <small>Sample values</small>
+    </div>
+  )
+}
+
 function RemoteVisual() {
   return (
-    <div class="vis vis-remote" aria-hidden="true">
-      <svg class="vis-remote-lines" viewBox="0 0 400 220" preserveAspectRatio="none">
-        <path d="M200 110 L70 50" />
-        <path d="M200 110 L330 50" />
-        <path d="M200 110 L200 190" class="is-dashed" />
+    <div class="vis vis-remote">
+      <svg viewBox="0 0 400 200" preserveAspectRatio="none">
+        <path d="M200 100 L72 46 M200 100 L328 46" />
+        <path d="M200 100 L200 170" class="is-dashed" />
       </svg>
-      <span class="vis-node is-hub">jegd</span>
-      <span class="vis-node is-a">
+      <span class="node is-hub">jegd</span>
+      <span class="node is-a">
         laptop <em>LAN</em>
       </span>
-      <span class="vis-node is-b">
+      <span class="node is-b">
         build-box <em>Tailscale</em>
       </span>
-      <span class="vis-node is-c">
-        Secure Sync <em>$5/mo</em>
+      <span class="node is-c">
+        Secure Sync <em>optional</em>
       </span>
-      <span class="vis-badge">Planned</span>
     </div>
   )
 }
 
 const VISUALS: Record<string, () => JSX.Element> = {
   mods: ModVisual,
-  privacy: PrivacyVisual,
-  patches: PatchVisual,
+  privacy: () => (
+    <div class="vis">
+      <Settings />
+    </div>
+  ),
+  patches: () => (
+    <div class="vis">
+      <Patches limit={8} />
+    </div>
+  ),
   remote: RemoteVisual,
 }
 
 export function FeatureVisual({ name }: { name: string }) {
   const Visual = VISUALS[name]
-  return Visual ? <Visual /> : <div class="vis" aria-hidden="true" />
+  return Visual ? (
+    <div aria-hidden="true">
+      <Visual />
+    </div>
+  ) : null
 }

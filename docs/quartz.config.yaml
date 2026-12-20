@@ -27,25 +27,25 @@ configuration:
         weights: [400, 500]
     colors:
       lightMode:
-        light: "#f3f2e9"
-        lightgray: "#dcd9cb"
-        gray: "#64665d"
-        darkgray: "#3b3d38"
-        dark: "#1c1f1c"
-        secondary: "#9a3b2a"
-        tertiary: "#1c1f1c"
-        highlight: rgba(28, 31, 28, 0.05)
-        textHighlight: rgba(231, 218, 152, 0.7)
+        light: "#fbfbfa"
+        lightgray: "#e4e4e1"
+        gray: "#666970"
+        darkgray: "#484b51"
+        dark: "#111214"
+        secondary: "#111214"
+        tertiary: "#111214"
+        highlight: rgba(17, 18, 20, 0.05)
+        textHighlight: rgba(240, 160, 48, 0.32)
       darkMode:
-        light: "#171a17"
-        lightgray: "#343831"
-        gray: "#a3a093"
-        darkgray: "#cfccbd"
-        dark: "#f1eee0"
-        secondary: "#e7da98"
-        tertiary: "#f1eee0"
-        highlight: rgba(233, 230, 216, 0.05)
-        textHighlight: rgba(231, 218, 152, 0.3)
+        light: "#0e0f11"
+        lightgray: "#232528"
+        gray: "#8b8e96"
+        darkgray: "#a6a9b0"
+        dark: "#f6f6f4"
+        secondary: "#f6f6f4"
+        tertiary: "#f6f6f4"
+        highlight: rgba(246, 246, 244, 0.06)
+        textHighlight: rgba(240, 160, 48, 0.3)
   links:
     markdownLinkResolution: shortest
   contentIndex:
@@ -119,6 +119,8 @@ plugins:
     enabled: true
   - source: "@quartz-community/og-image"
     enabled: true
+    options:
+      colorScheme: darkMode
   - source: "@quartz-community/cname"
     enabled: true
   - source: "@quartz-community/canvas-page"
@@ -203,9 +205,7 @@ plugins:
   - source: "@quartz-community/footer"
     enabled: true
     options:
-      links:
-        Source: https://github.com/jerlendds/jeg
-        Releases: https://github.com/jerlendds/jeg/releases
+      links: {} # the site footer (components/frames/site.tsx) carries the links
     layout:
       position: footer
       priority: 50
