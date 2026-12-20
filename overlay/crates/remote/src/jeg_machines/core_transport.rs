@@ -33,6 +33,20 @@ impl CoreTransport {
         }
     }
 
+    /// Check the identity again on the channel carrying the actual command.
+    pub fn verified_command(
+        &self,
+        identity: &str,
+        script: &str,
+    ) -> Result<Command, Failure> {
+        if !identity.bytes().all(|b| b.is_ascii_hexdigit() || b == b':') {
+            return Err(Failure::Authentication);
+        }
+        (self.command)(&format!(
+            "{IDENTIFY}\ntest \"$id\" = '{identity}' || exit 43\n{script}"
+        ))
+    }
+
     fn run(&self, script: &str, install: bool) -> Result<Vec<u8>, Failure> {
         let mut command = (self.command)(&format!("{IDENTIFY}\n{script}"))?;
         if install {

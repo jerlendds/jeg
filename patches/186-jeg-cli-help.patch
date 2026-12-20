@@ -29,7 +29,7 @@ diff --git a/crates/cli/src/main.rs b/crates/cli/src/main.rs
 +    `jeg -n path-to-file`
            Open file/folder in a new window",
 -    after_help = "Jeg controls: app, commands, mod check, screenshot, terminal. Run jeg app --help for selectors.\nTo read from stdin, append '-', e.g. 'ps axf | zed -'"
-+    after_help = "Jeg controls: app, commands, mod check, screenshot, terminal. Run jeg app --help for selectors.\nTo read from stdin, append '-', e.g. 'ps axf | jeg -'"
++    after_help = "Run jeg --skill for examples. Jeg controls: app, commands, mod check, screenshot, terminal. Run jeg app --help for selectors.\nTo read from stdin, append '-', e.g. 'ps axf | jeg -'"
  )]
  struct Args {
      /// Wait for all of the given paths to be opened/closed before exiting.

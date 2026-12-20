@@ -3,6 +3,7 @@ use ::cli::JegControl;
 use std::path::PathBuf;
 
 mod capture;
+mod target;
 
 // Mirror the empty-workspace snapshot shape without initializing App globals.
 fn fixtures(definition: &Definition) -> Value {
@@ -130,6 +131,23 @@ pub(in crate::zed) async fn handle(
             3,
         );
     }
+    let window = if window.is_none() && !matches!(control, JegControl::List) {
+        let selected = cx.update(|cx| {
+            target::single(cx.windows().into_iter().filter_map(|handle| {
+                let id = handle.window_id().as_u64().to_string();
+                handle
+                    .update(cx, |_, window, cx| Workspace::for_window(window, cx).map(|_| id))
+                    .ok()
+                    .flatten()
+            }))
+        });
+        match selected {
+            Ok(id) => Some(id),
+            Err(message) => return response(Err(anyhow::anyhow!(message))),
+        }
+    } else {
+        window
+    };
     if let JegControl::Screenshot { path } = control {
         return response(capture::save(window, path, cx).await);
     }

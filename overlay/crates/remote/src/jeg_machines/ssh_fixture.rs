@@ -137,6 +137,54 @@ LogLevel ERROR
         Ok(Status::Ready(_))
     ));
     assert_eq!(transport.document.as_deref(), Some(next.as_slice()));
+    // Exercise the installed CLI against the same isolated account. The shim
+    // supplies fixture SSH options and a private remote HOME only.
+    use std::os::unix::fs::PermissionsExt;
+    let shim = home.join("ssh");
+    fs::write(
+        &shim,
+        format!(
+            r#"#!/bin/sh
+set -eu
+while [ "$1" != fixture ]; do shift; done
+shift
+exec /usr/bin/ssh -F /dev/null -T -oBatchMode=yes -oIdentitiesOnly=yes \
+    -oStrictHostKeyChecking=yes -oUserKnownHostsFile={base}/known \
+    -i {base}/client -p {port} 127.0.0.1 "export HOME={base}
+unset XDG_DATA_HOME FLATPAK_XDG_DATA_HOME JEG_CORE_HOME
+$1"
+"#
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(shim, fs::Permissions::from_mode(0o700)).unwrap();
+    let cli = |args: &[&str]| {
+        Command::new(transport.binaries.as_ref().unwrap().join("ja"))
+            .env("PATH", format!("{base}:/usr/bin:/bin"))
+            .env("JEG_CORE_HOME", home.join("local"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let login = cli(&["machine", "login", "fixture"]);
+    assert!(login.status.success(), "{login:?}");
+    assert_eq!(cli(&["machine", "ls"]).stdout, b"local\nfixture\n");
+    let exec = cli(&[
+        "exec",
+        "--on",
+        "fixture",
+        "sh",
+        "-c",
+        r#"printf '%s' "$1"; printf 'error' >&2; exit 37"#,
+        "sh",
+        "a'b $HOME",
+    ]);
+    assert_eq!(exec.stdout, b"a'b $HOME");
+    assert_eq!(exec.stderr, b"error");
+    assert_eq!(exec.status.code(), Some(37));
+    let run = cli(&["run", "--on", "fixture", "--", "true"]);
+    assert!(run.status.success(), "{run:?}");
+    assert!(run.stdout.starts_with(b"fixture/t"));
     fs::write(core.join("ja"), "#!/bin/sh\necho 99\n").unwrap();
     assert_eq!(
         machines.perform(&address, Action::Reconnect, &mut transport),

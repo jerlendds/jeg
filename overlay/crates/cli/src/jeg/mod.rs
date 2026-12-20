@@ -101,6 +101,11 @@ pub(super) fn parse() -> Result<(Args, Option<Control>)> {
     let first = input.next();
     let second = input.next();
     let next = second.as_deref().and_then(|arg| arg.to_str());
+    if first.as_deref() == Some(std::ffi::OsStr::new("--skill")) {
+        anyhow::ensure!(second.is_none(), "usage: jeg --skill");
+        print!("{}", include_str!("skill.md"));
+        exit(0)
+    }
     let control = match first.as_deref().and_then(|s| s.to_str()) {
         Some("--profile" | "--window") => true,
         Some("app") => matches!(

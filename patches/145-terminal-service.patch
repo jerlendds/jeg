@@ -2,7 +2,7 @@ diff --git a/Cargo.lock b/Cargo.lock
 index c70a30c1c0c4d2843b9d778de271e93342911eaa..aa4cf942cfffda65f6fc74f91e2d6b98b5a8e481 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -9160,6 +9160,16 @@ version = "1.0.18"
+@@ -9160,6 +9160,17 @@ version = "1.0.18"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
  
@@ -14,12 +14,13 @@ index c70a30c1c0c4d2843b9d778de271e93342911eaa..aa4cf942cfffda65f6fc74f91e2d6b98
 + "libc",
 + "serde",
 + "serde_json",
++ "tempfile",
 +]
 +
  [[package]]
  name = "jiff"
  version = "0.2.15"
-@@ -18598,6 +18608,7 @@ dependencies = [
+@@ -18598,6 +18609,7 @@ dependencies = [
   "futures-lite 2.6.1",
   "gpui",
   "itertools 0.14.0",

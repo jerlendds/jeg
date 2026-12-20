@@ -15,7 +15,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-fn home() -> Result<PathBuf> {
+pub fn home() -> Result<PathBuf> {
     let dir = match env::var_os("JEG_CORE_HOME") {
         Some(d) => d.into(),
         None => PathBuf::from(env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("no HOME"))?)

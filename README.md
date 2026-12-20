@@ -18,7 +18,9 @@ Run `./zed/target/release/jeg` after a release build or `./zed/target/debug/jeg`
 
 On Linux, run `(cd zed && script/install-linux)` to build and install the bundle. The launcher is `~/.local/bin/jeg`. To install an existing local bundle, set `JEG_BUNDLE_PATH` to its archive and run `zed/script/install.sh`. For a non-stable bundle set `JEG_CHANNEL` to `preview`, `nightly`, or `dev`. Run `sh zed/script/uninstall.sh` with the same channel to remove the bundle and its launcher, keeping settings and data. On macOS, install Jeg.app in Applications and use **Install CLI Binary** to create `/usr/local/bin/jeg`. Windows packages provide `bin\jeg.exe`.
 
-Linux builds also produce `ja` and `jegd` in `zed/target/release/`. Install them beside the editor for [persistent local terminals](docs/content/ui-mods.md#persistent-local-terminals-on-linux). Set `JEG_TERMINAL_SERVICE=0` to use native terminals.
+The Linux installer links `~/.local/bin/ja` unless that name is already taken. Run `jeg --skill` for editor automation and `ja --skill` for terminals and machines. See the [command mapping](docs/content/ui-mods.md#cli-control-and-offline-checks).
+
+Manual Linux builds also produce `ja` and `jegd` in `zed/target/release/`. Install them beside the editor for [persistent local terminals](docs/content/ui-mods.md#persistent-local-terminals-on-linux). Set `JEG_TERMINAL_SERVICE=0` to use native terminals.
 
 To check the service after a Linux release build, run `cargo test --locked --manifest-path zed/Cargo.toml -p jeg_core` and `python3 overlay/crates/jeg_core/tests/live.py zed/target/release`. The live test uses a temporary profile and real PTYs.
 

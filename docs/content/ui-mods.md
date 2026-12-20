@@ -1039,6 +1039,33 @@ cannot independently replace the running service for `app.update_core`.
 
 ### CLI control and offline checks
 
+Run `jeg --skill` for editor examples and `ja --skill` for Linux terminals.
+The Linux aliases invoke the installed `jeg` on PATH.
+
+| Editor command | Linux alias |
+| --- | --- |
+| `jeg commands [ID]` | `ja commands [ID]` |
+| `jeg mod check DIR` | `ja check DIR` |
+| `jeg app do ID [JSON]` | `ja do ID [JSON]` |
+| `jeg app status` | `ja status` |
+| `jeg screenshot FILE.png` | `ja shot FILE.png` |
+
+Use an OpenSSH alias for a Linux host. Login can provision missing binaries
+from the local installation and pins the machine and user IDs under
+`JEG_CORE_HOME`. The CLI lists local and successfully enrolled hosts.
+Subsequent commands require noninteractive SSH authentication.
+
+```sh
+ja machine login vps
+ja machine ls
+ja run --on vps --cwd /tmp -- sleep 30
+ja exec --on vps uname -s
+```
+
+Remote run prints a qualified address such as `vps/t7`. Exec passes literal
+arguments and preserves stdout, stderr and exit status. To inspect that
+terminal, run `ja exec --on vps .local/share/jeg/core/ja read t7`.
+
 ```sh
 jeg commands
 jeg commands host.snapshot
@@ -1061,7 +1088,7 @@ behavior. This command grants no permissions and ignores profile selectors.
 
 For a running editor, pass the same data directory used with
 `--user-data-dir` as `--profile`. Use the window IDs from `app list` within
-that profile. Omitting `--window` targets the active window. Status includes
+that profile. Omit `--window` only for a single workspace. Status includes
 focus, layout, overlays and configuration errors. `app do` uses the same
 user command permissions as `--host-command`. Use `jeg -- app status` to
 open files whose names would otherwise form a command.

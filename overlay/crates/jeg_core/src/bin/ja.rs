@@ -1,4 +1,9 @@
 #[cfg(target_os = "linux")]
+#[path = "../machines_cli.rs"]
+#[allow(dead_code)]
+mod jeg_machines;
+
+#[cfg(target_os = "linux")]
 fn main() -> anyhow::Result<()> {
     cli::run()
 }
@@ -92,13 +97,40 @@ mod cli {
         let op = args.next().unwrap_or_default();
         let mut json = false;
         let req = match op.as_str() {
-            "--help" | "" => {
+            "commands" | "do" | "check" | "shot" | "status" => {
+                use std::os::unix::process::CommandExt;
+                let mut editor = std::process::Command::new("jeg");
+                match op.as_str() {
+                    "check" => editor.args(["mod", "check"]),
+                    "do" | "status" => editor.args(["app", &op]),
+                    "shot" => editor.arg("screenshot"),
+                    _ => editor.arg("commands"),
+                };
+                return Err(editor.args(args).exec()).context("install the jeg CLI on PATH");
+            }
+            "machine" | "exec" => {
+                return super::jeg_machines::dispatch(&op, &args.collect::<Vec<_>>());
+            }
+            "run" if env::args().nth(2).as_deref() == Some("--on") => {
+                return super::jeg_machines::dispatch(&op, &args.collect::<Vec<_>>());
+            }
+            "--help" | "-h" | "--skill" | "" => {
                 println!(
                     "ja ls [--json]
 ja ready | shell [ID]
 ja run [--json] [--cwd DIR] [--keep] [--outlive-parent] [--label KEY=VALUE]... [-- PROGRAM ARG...]
 ja attach ID | read ID [--lines N] | send ID TEXT | wait ID
-ja label ID KEY=VALUE | keep ID | park ID | kill ID"
+ja label ID KEY=VALUE | keep ID | park ID | kill ID
+ja machine ls | machine login HOST
+ja run --on HOST [RUN OPTIONS] -- PROGRAM ARG...
+ja exec --on HOST PROGRAM ARG...
+
+Use an SSH alias for HOST. Login verifies the host and installs a missing Linux core.
+Run returns HOST/ID. Use ja exec --on HOST .local/share/jeg/core/ja read ID
+to read that terminal. Exec passes arguments literally and returns the SSH exit code.
+
+Editor aliases require jeg on PATH. See jeg --skill.
+ja commands [ID] | check DIR | status | do ID [JSON] | shot FILE.png"
                 );
                 return Ok(());
             }

@@ -66,14 +66,10 @@ commands. They're rewritten on every start to match this version.
 
 ## Seeing the window
 
-`ja shot [file.png]` saves the current window frame as a PNG
-and prints its absolute path (default: `jeg-shot.png` in your current
-folder). Use it when debugging mod UIs: inspect spacing, colors, terminal
-images, overlays, popups and floats. It captures the app, not the desktop,
-at the window’s physical pixel size, even when covered or minimized. No
-screen-recording permission is needed. Jeg must be running; before its
-first frame or during GPU recovery it reports an error instead of a PNG.
-`JEG_APP_HOME` selects which running window to ask, as with `status`.
+`ja shot file.png` saves a visible editor window to a new PNG file.
+Use `jeg app list` and pass `--window ID` when multiple workspaces are open.
+Pass `--profile DATA_DIR` to select another running editor profile.
+See `jeg --skill` for the editor command reference.
 
 ## The files
 
@@ -767,7 +763,7 @@ The one way to change anything; keys, mods (`run(name, args)`), menus and
 you use the same list. `ja commands` prints every one with its arguments
 (which are required) and what it does. Unknown argument names are errors and list
 valid names; they never fall back to the current target. For example, closing a
-space uses `ja do space.close --id <id> --confirmed true`, not `--space`.
+space uses `ja do space.close '{"id":"<id>","confirmed":true}'`, not `--space`.
 Target IDs (`id`, `pane`, `space`, `terminal`) must be strings. Other non-null
 types are rejected before a current-target default applies; null means omitted.
 The main ones:
@@ -919,15 +915,14 @@ command says what's missing.
 From a shell:
 
 ```sh
-ja do tab.new --name "fix login" --argv '["claude"]' --task "look at the login bug"
-ja do pane.split:right
-ja ls          # spaces, their tabs and terminals (sub-agents under their parent)
-ja status      # what's on screen: layout, focus, overlays, zoom, errors from files and mods
-ja commands    # every command and its arguments
+ja do host.snapshot '{"topic":"focus"}'
+ja ls          # local terminals
+ja status      # focus, layout, overlays and configuration errors
+ja commands    # command schemas
 ```
 
-`ja do` prints what the command made (`{ "space", "tab",
-"terminal" }`, `{ "pane", "terminal" }`) or `{ "error": "..." }` and exits 1.
+Editor aliases return JSON with `ok` and either `value` or `error`.
+Errors exit nonzero. Pass arguments as a single JSON object.
 
 ## The person: `settings.json`
 
@@ -1214,7 +1209,7 @@ answer. A load or handler error stops the click, shows a toast and appears in
 ### Check before you finish
 
 ```sh
-ja check ~/.config/ja/mods/<name>
+ja check ./my-mod
 ```
 
 Loads and renders the mod's view if it has one. It validates link rules.
@@ -1495,14 +1490,14 @@ Other built-ins: `localStorage` (shared by mod and props), `console.log`, `fetch
 
 ## jeg-core (`ja`)
 
-`ja --skill` prints the manual for driving this window;
-`ja --skill` prints the manual for running and coordinating programs and agents,
-including a small jeg-core skill you can install with the user's permission.
-`ja commands` lists app commands and arguments without needing an open window.
+`jeg --skill` covers editor automation. `ja --skill` covers terminals and
+machines. On Linux, `ja do`, `ja commands`, `ja check`, `ja shot` and
+`ja status` forward to `jeg app do`, `jeg commands`, `jeg mod check`,
+`jeg screenshot` and `jeg app status` respectively. Install `jeg` on PATH.
 
 - `ja ls --json`, `ja read t3 --lines 50`, `ja run --json --cwd <dir> --label k=v -- <cmd>`,
   `ja label t3 k=v`, `ja send t3 "text"`, `ja wait t3`. `ja --help` for all.
-- Other machines: `ja machine ls`; `ja run --on <machine> ...` starts a
+- Other machines: `ja machine login <ssh-alias>`, then `ja machine ls`; `ja run --on <machine> ...` starts a
   terminal there (`vps/t7`), `ja exec --on <machine> git status` runs one
   command there and prints exactly its output.
 
