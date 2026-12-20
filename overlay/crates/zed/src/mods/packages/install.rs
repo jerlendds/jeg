@@ -2,9 +2,56 @@ use super::*;
 
 use super::super::keymap::stroke;
 
-pub(super) fn validate_keys(keys: &Value) -> Result<()> {
+// Accept the archive's flat map and the guide's scoped keys.json.
+pub(super) fn suggestions(
+    mut keys: Value,
+    mods: &Names,
+    layouts: &Names,
+    source: &Files,
+) -> Result<Value> {
+    let map = keys.as_object().context("expected keys object")?;
+    if map.is_empty() {
+        return Ok(keys);
+    }
+    if !map.keys().any(|k| {
+        matches!(k.as_str(), "global" | "terminal")
+            || k.starts_with("mod:")
+            || k.starts_with("layout:")
+    }) {
+        keys = json!({"global":keys});
+    }
+    let mut result = json!({});
+    let mut count = 0;
+    for (section, layer) in keys.as_object_mut().unwrap() {
+        let name = match section.split_once(':') {
+            Some(("mod", id)) => format!("mod:{}", mods.get(id).context("unknown key mod")?),
+            Some(("layout", id)) => {
+                format!("layout:{}", layouts.get(id).context("unknown key layout")?)
+            }
+            None if matches!(section.as_str(), "global" | "terminal") => section.clone(),
+            _ => bail!("invalid key section {section}"),
+        };
+        let bindings = layer.as_object_mut().context("expected keystroke map")?;
+        count += bindings.len();
+        ensure!(count <= 128, "too many suggestions");
+        if bindings.is_empty() {
+            continue;
+        }
+        for target in bindings.values_mut() {
+            if let Some(raw) = target.as_str() {
+                let (id, command) = raw.split_once('.').context("expected mod.command")?;
+                *target = json!({"mod":id,"command":command});
+            }
+        }
+        rewrite(layer, mods, layouts, source)?;
+        validate_keys(layer)?;
+        result[name] = layer.take();
+    }
+    Ok(result)
+}
+
+fn validate_keys(keys: &Value) -> Result<()> {
     let entries = keys.as_object().context("expected keystroke map")?;
-    ensure!(entries.len() <= 128, "too many suggestions");
     let mut seen = std::collections::HashSet::new();
     for (key, target) in entries {
         ensure!(seen.insert(stroke(key)?), "duplicate shortcut {key}");
@@ -46,36 +93,47 @@ fn merge(
     keys: &Value,
     ask: fn(&str) -> Result<bool>,
 ) -> Result<Option<Value>> {
-    if keys == &json!({}) || !ask("Apply suggested global bindings?")? {
+    if keys == &json!({}) || !ask("Apply suggested bindings?")? {
         return Ok(None);
     }
     let mut result = before.clone().unwrap_or_else(|| json!({"defaults":1}));
     if result == json!({"defaults":1}) || result == json!({"defaults":1,"global":{}}) {
         result["global"] = json!({"secondary-shift-f12":"app.palette"});
     }
-    let global = result
-        .as_object_mut()
-        .context("invalid keys")?
-        .entry("global")
-        .or_insert(json!({}))
-        .as_object_mut()
-        .context("invalid global keys")?;
-    for (key, target) in keys.as_object().unwrap() {
-        let incoming = stroke(key)?;
-        let mut matching = Vec::new();
-        for current in global.keys() {
-            if stroke(current)? == incoming {
-                matching.push(current.clone());
-            }
+    for (section, bindings) in keys.as_object().unwrap() {
+        if let Some((kind, id)) = section.split_once(':') {
+            // Never shadow a binding from the alternate nested spelling.
+            ensure!(
+                result[format!("{kind}s")].get(id).is_none(),
+                "nested bindings already exist for {section}"
+            );
         }
-        ensure!(matching.len() <= 1, "ambiguous existing shortcut {key}");
-        let binding = matching.pop().unwrap_or_else(|| key.clone());
-        if let Some(old) = global.get(&binding) {
-            if !ask(&format!("Replace {binding} ({old}) with {target}?"))? {
-                continue;
+        let layer = result
+            .as_object_mut()
+            .context("invalid keys")?
+            .entry(section.as_str())
+            .or_insert(json!({}))
+            .as_object_mut()
+            .context("invalid key section")?;
+        for (key, target) in bindings.as_object().unwrap() {
+            let incoming = stroke(key)?;
+            let mut matching = Vec::new();
+            for current in layer.keys() {
+                if stroke(current)? == incoming {
+                    matching.push(current.clone());
+                }
             }
+            ensure!(matching.len() <= 1, "ambiguous existing shortcut {key}");
+            let binding = matching.pop().unwrap_or_else(|| key.clone());
+            if let Some(old) = layer.get(&binding) {
+                if !ask(&format!(
+                    "Replace {section} {binding} ({old}) with {target}?"
+                ))? {
+                    continue;
+                }
+            }
+            layer.insert(binding, target.clone());
         }
-        global.insert(binding, target.clone());
     }
     ensure!(
         serde_json::to_vec(&result)?.len() <= 1 << 20,

@@ -18,9 +18,21 @@ Run `./zed/target/release/jeg` after a release build or `./zed/target/debug/jeg`
 
 On Linux, run `(cd zed && script/install-linux)` to build and install the bundle. The launcher is `~/.local/bin/jeg`. To install an existing local bundle, set `JEG_BUNDLE_PATH` to its archive and run `zed/script/install.sh`. For a non-stable bundle set `JEG_CHANNEL` to `preview`, `nightly`, or `dev`. Run `sh zed/script/uninstall.sh` with the same channel to remove the bundle and its launcher, keeping settings and data. On macOS, install Jeg.app in Applications and use **Install CLI Binary** to create `/usr/local/bin/jeg`. Windows packages provide `bin\jeg.exe`.
 
+### Installed commands
+
+| Platform | Stable editor and CLI | Local terminals |
+| --- | --- | --- |
+| Linux | `~/.local/bin/jeg` links to `~/.local/jeg.app/bin/jeg`, which starts `libexec/zed-editor` inside the bundle. | `libexec/ja` and `libexec/jegd` ship together beside the editor. |
+| macOS | `/usr/local/bin/jeg` links to `/Applications/Jeg.app/Contents/MacOS/cli`. The editor is its sibling `zed`. | Native terminals |
+| Windows | The installer adds the Jeg installation’s `bin` to PATH when selected. `bin\jeg.exe` and the `bin\jeg` shell wrapper launch the private `Zed.exe` in the installation root. | Native terminals |
+
+The persistent service requires Linux. macOS and Windows omit `ja` and `jegd` and cannot reconnect to local service sessions. Jeg leaves the `zed://` handler with its existing owner. The Windows installer skips Zed’s Windows 11 Explorer extension.
+
 The Linux installer links `~/.local/bin/ja` unless that name is already taken. Run `jeg --skill` for editor automation and `ja --skill` for terminals and machines. See the [command mapping](docs/content/ui-mods.md#cli-control-and-offline-checks).
 
 Manual Linux builds also produce `ja` and `jegd` in `zed/target/release/`. Install them beside the editor for [persistent local terminals](docs/content/ui-mods.md#persistent-local-terminals-on-linux). Set `JEG_TERMINAL_SERVICE=0` to use native terminals.
+
+Run `./dev/test-install.sh` after Linux preparation to check install, upgrade and uninstall for all four channels. For a native smoke test, also build the packaged CLI with `(cd zed && cargo build --locked -p cli)` after a debug build. Run `./dev/test-install.sh zed/target/debug --window` from this repository to stage the binaries in a temporary profile, check help, reconnect a PTY and verify an editor window. Omit `--window` on headless hosts. Debug builds read assets from the checkout.
 
 To check the service after a Linux release build, run `cargo test --locked --manifest-path zed/Cargo.toml -p jeg_core` and `python3 overlay/crates/jeg_core/tests/live.py zed/target/release`. The live test uses a temporary profile and real PTYs.
 

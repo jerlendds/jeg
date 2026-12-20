@@ -18,29 +18,31 @@ use workspace::{
 };
 
 pub(super) fn init(cx: &mut App) {
-    jeg_layout::register_slot(
-        "worktrees",
-        |ws, window, cx| {
-            let owner = ws.weak_handle();
-            let git = ws.project().read(cx).git_store().clone();
-            let key = SharedString::from(format!("worktrees-{}", owner.entity_id()));
-            let view = window.use_keyed_state(key, cx, |_, cx: &mut Context<Controls>| {
-                cx.subscribe(&git, |_, _, _, cx| cx.notify()).detach();
-                Controls {
-                    owner,
-                    preview: None,
-                    loading: None,
-                    error: None,
-                }
-            });
-            Some(Resource {
-                view: view.into(),
-                exclusive: None,
-                focus: None,
-            })
-        },
-        cx,
-    );
+    for name in ["worktree", "worktrees"] {
+        jeg_layout::register_slot(
+            name,
+            |ws, window, cx| {
+                let owner = ws.weak_handle();
+                let git = ws.project().read(cx).git_store().clone();
+                let key = SharedString::from(format!("worktrees-{}", owner.entity_id()));
+                let view = window.use_keyed_state(key, cx, |_, cx: &mut Context<Controls>| {
+                    cx.subscribe(&git, |_, _, _, cx| cx.notify()).detach();
+                    Controls {
+                        owner,
+                        preview: None,
+                        loading: None,
+                        error: None,
+                    }
+                });
+                Some(Resource {
+                    view: view.into(),
+                    exclusive: None,
+                    focus: None,
+                })
+            },
+            cx,
+        );
+    }
 }
 
 struct Controls {

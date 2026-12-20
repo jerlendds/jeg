@@ -24,6 +24,8 @@ export default class Chrome extends View {
   init(props, cx) {
     this.props = props ?? {};
     this.region = this.props.region ?? "welcome";
+    if (this.region === "launch") run("programs.check");
+    this.agentScroll = new ScrollHandle("agents");
     this.scroll = new ScrollHandle("content");
     this.folded = new Set();
     if (this.region === "rename") {
@@ -39,7 +41,7 @@ export default class Chrome extends View {
 
   onKey({ key }) {
     if (key === "escape" && this.region === "header") run("pane.focus", { pane: this.props.pane });
-    if (key === "n" && this.region === "tabs") open("launch");
+    if (key === "n" && ["tabs", "sheet-tabs"].includes(this.region)) open("launch");
     if (key === "s" && this.region === "spaces") open("picker");
   }
 
@@ -54,11 +56,19 @@ export default class Chrome extends View {
   }
 
   render() {
+    if (this.region === "side")
+      return column().child(this.content("spaces").flex_1()).child(this.content("agents").flex_1());
+    return this.content(this.region);
+  }
+
+  content(region) {
     const data = snapshot("features")?.sessions;
-    const spaces = data?.spaces ?? [];
+    const spaces = (data?.spaces ?? []).filter(
+      (s) => !s.temporary && !s.machineTemporary && !(data.temporary && s.machine === data.machine),
+    );
     const current = spaces.find((s) => s.id === data.active);
-    const { region, props } = this;
-    const list = column().p(7).track_scroll(this.scroll);
+    const { props } = this;
+    const list = column().p(7).track_scroll(region === "agents" ? this.agentScroll : this.scroll);
     const close = () => run("view.close");
     const finish = (action) => () => {
       action();
@@ -140,11 +150,11 @@ export default class Chrome extends View {
       );
       this.watchWidth(list);
       if (this.rail) {
-        for (const { address, label, app, focused } of all)
+        for (const { address, label, app, program, focused } of all)
           list.child(
             button(
               "agent-" + address,
-              (label || app).slice(0, 2),
+              (label || program?.name || app).slice(0, 2),
               () => run("agent.focus", { address }),
               focused,
             ),
@@ -170,11 +180,11 @@ export default class Chrome extends View {
         if (!rows) continue;
         list.child(fold(name, name + " · " + rows.length));
         if (this.folded.has(name)) continue;
-        for (const { address, app, label, status, pinned, focused, kind, child, parent } of rows) {
+        for (const { address, app, program, label, status, pinned, focused, kind, child, parent } of rows) {
           const line = row().child(
             button(
               "agent-" + address,
-              (label || app) + " · " + status,
+              (label || program?.name || app) + " · " + status,
               () => run("agent.focus", { address }),
               focused,
             ).flex_1(),
@@ -205,7 +215,20 @@ export default class Chrome extends View {
       return list;
     }
 
-    if (region === "tabs") {
+    if (region === "workspace")
+      return row()
+        .child(button("sidebar", "Sidebar", () => run("layout.toggle", { id: props.sidebar ?? "sidebar" })))
+        .child(button("picker", "Spaces", () => open("picker")))
+        .child(button("help", "Help", () => open("welcome")));
+
+    const panels = (bar) => {
+      if (current)
+        for (const action of ["files", "changes"])
+          bar.child(button(action, action === "files" ? "Files" : "Changes",
+            () => session(action, { id: current.id }), data.panels?.[action]));
+      return bar;
+    };
+    if (region === "tabs" || region === "sheet-tabs") {
       const bar = row()
         .p(4)
         .track_scroll(this.scroll)
@@ -220,6 +243,7 @@ export default class Chrome extends View {
           .child(button("tab-" + tab.id, tab.title, () => select(tab.id), active))
           .child(button("edit-" + tab.id, "…", () => rename(tab)));
       }
+      if (region === "sheet-tabs") panels(bar);
       return bar.child(button("launch", "＋ New", () => open("launch")));
     }
 
@@ -231,7 +255,7 @@ export default class Chrome extends View {
       if (region === "header")
         return row()
           .px(5)
-          .child(button("focus", title, () => run("pane.focus", { pane }), target.focused).flex_1())
+          .child(button("focus", target.branch ? title + " · " + target.branch : title, () => run("pane.focus", { pane }), target.focused).flex_1())
           .child(button("menu", "•••", () => open("menu", { pane, terminal: target.terminal })));
       list.child(title);
       if (props.terminal && target.terminal === props.terminal)
@@ -257,19 +281,15 @@ export default class Chrome extends View {
             finish(() => run("pane.split", { pane, direction: "right" })),
           ),
         )
-        .child(
-          button("rename", "Rename pane", (_, cx) => {
-            this.field = input(title);
-            this.region = "rename";
-            this.field.focus(cx);
-          }),
-        )
-        .child(
-          button("close", "Close pane…", (_, cx) => {
-            this.region = "confirm";
-            cx.notify();
-          }),
-        );
+        .child(button("rename", "Rename pane", () => open("rename", { pane, title })))
+        .child(button("close", "Close pane…", () => open("confirm", { pane })));
+    } else if (region === "toast") {
+      list.child(props.message ?? props.title ?? "");
+    } else if (region === "peek") {
+      const agent = agents().find((a) => a.address === props.address);
+      if (agent) list.child(button("peek", agent.label || agent.program?.name || agent.app,
+        finish(() => run("agent.peek", { address: agent.address }))));
+      else list.child("Agent unavailable");
     } else if (region === "confirm") {
       list.child("Close this pane?").child(
         button(
@@ -324,7 +344,7 @@ export default class Chrome extends View {
           list.child(
             button(
               a.id + "-" + pane,
-              "↳ " + a.id,
+              "↳ " + a.program.name,
               finish(() => run("pane.split", { pane, launcher: a.id })),
             ),
           );
@@ -337,13 +357,7 @@ export default class Chrome extends View {
         .child(
           button("sidebar", "Sidebar", () => run("layout.toggle", { id: props.sidebar ?? "sidebar" })),
         );
-      if (current)
-        for (const action of ["files", "changes"])
-          bar.child(
-            button(action, action === "files" ? "Files" : "Changes", () =>
-              session(action, { id: current.id }),
-            ),
-          );
+      panels(bar);
       const previous = spaces.find((s) => s.id === data?.recent?.[1]);
       if (previous) bar.child(button("recent", "↶ " + previous.title, () => select(previous.id)));
       return bar

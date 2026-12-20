@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub mod agents;
 #[cfg(target_os = "linux")]
 pub mod linux;
 
@@ -39,6 +40,8 @@ impl Status {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Info {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<agents::Snapshot>,
     pub address: String,
     pub cwd: PathBuf,
     pub pid: Option<u32>,
@@ -56,6 +59,7 @@ pub enum Request {
     Run(Run),
     Attach(String),
     Read(String, u64),
+    Viewed(String, u64),
     Send(String, Vec<u8>),
     Label(String, Labels),
     Keep(String),
@@ -105,16 +109,36 @@ pub trait Backend {
 
 #[derive(Default)]
 struct History {
+    scanner: agents::Scanner,
+    agent: agents::State,
+    revision: u64,
     data: VecDeque<u8>,
     end: u64,
 }
 impl History {
     fn push(&mut self, b: &[u8]) {
         self.end += b.len() as u64;
+        self.scanner.feed(b, |report| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            self.agent.update(report, now);
+            self.revision = self.end;
+        });
         self.data.extend(b);
         self.data.drain(..self.data.len().saturating_sub(HISTORY));
     }
-    fn frame(&self, info: Info, cursor: u64) -> Frame {
+    fn snapshot(&self) -> Option<agents::Snapshot> {
+        Some(agents::Snapshot {
+            report: self.agent.report.clone()?,
+            since_ms: self.agent.since_ms,
+            revision: self.revision,
+        })
+    }
+
+    fn frame(&self, mut info: Info, cursor: u64) -> Frame {
+        info.agent = self.snapshot();
         let first = self.end - self.data.len() as u64;
         let offset = cursor.clamp(first, self.end);
         let bytes: Vec<_> = self
@@ -188,7 +212,19 @@ impl Backend for Memory {
         let mut cursor = u64::MAX;
         let id = match req {
             Ready => return Ok(Reply::Ready(std::process::id())),
-            List => return Ok(Reply::List(self.entries.values().cloned().collect())),
+            List => {
+                return Ok(Reply::List(
+                    self.entries
+                        .values()
+                        .cloned()
+                        .map(|mut info| {
+                            info.agent =
+                                self.history.get(&info.address).and_then(History::snapshot);
+                            info
+                        })
+                        .collect(),
+                ));
+            }
             Run(run) => {
                 if let Some(p) = &run.parent {
                     ensure!(
@@ -200,6 +236,7 @@ impl Backend for Memory {
                 self.entries.insert(
                     id.clone(),
                     Info {
+                        agent: None,
                         address: id.clone(),
                         cwd: run.cwd,
                         pid: None,
@@ -215,6 +252,16 @@ impl Backend for Memory {
             }
             Attach(id) => {
                 cursor = 0;
+                id
+            }
+            Viewed(id, revision) => {
+                // A delayed acknowledgement must never clear a later completion.
+                if let Some(history) = self.history.get_mut(&id)
+                    && history.revision == revision
+                {
+                    history.agent.focus(true);
+                    history.agent.focus(false);
+                }
                 id
             }
             Read(id, pos) => {

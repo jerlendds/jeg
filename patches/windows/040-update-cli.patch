@@ -1,0 +1,30 @@
+diff --git a/crates/auto_update_helper/src/updater.rs b/crates/auto_update_helper/src/updater.rs
+--- a/crates/auto_update_helper/src/updater.rs
++++ b/crates/auto_update_helper/src/updater.rs
+@@ -175,6 +175,6 @@
+         Job::move_file(p("Zed.exe"), p("old\\Zed.exe")),
+         Job::mkdir(p("old\\bin")),
+-        Job::move_file(p("bin\\Zed.exe"), p("old\\bin\\Zed.exe")),
+-        Job::move_file(p("bin\\zed"), p("old\\bin\\zed")),
++        Job::move_file(p("bin\\jeg.exe"), p("old\\bin\\jeg.exe")),
++        Job::move_file(p("bin\\jeg"), p("old\\bin\\jeg")),
+         //
+         // TODO: remove after a few weeks once everyone is on the new version and this file never exists
+@@ -191,6 +191,6 @@
+         // Copy new files
+         Job::move_file(p("install\\Zed.exe"), p("Zed.exe")),
+-        Job::move_file(p("install\\bin\\Zed.exe"), p("bin\\Zed.exe")),
+-        Job::move_file(p("install\\bin\\zed"), p("bin\\zed")),
++        Job::move_file(p("install\\bin\\jeg.exe"), p("bin\\jeg.exe")),
++        Job::move_file(p("install\\bin\\jeg"), p("bin\\jeg")),
+         //
+         Job::mkdir_if_exists(p("x64"), p("install\\x64")),
+@@ -281,6 +281,6 @@
+     let files_to_release = [
+         app_dir.join("Zed.exe"),
+-        app_dir.join("bin\\Zed.exe"),
+-        app_dir.join("bin\\zed"),
++        app_dir.join("bin\\jeg.exe"),
++        app_dir.join("bin\\jeg"),
+         app_dir.join("conpty.dll"),
+     ];

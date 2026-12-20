@@ -10,34 +10,14 @@ use workspace::{
 
 pub(super) const ID: &str = "jeg-chrome";
 
-/// Expose the bundled source without installing a second executable mod or any grants.
-pub(super) fn install_template(config: &std::path::Path) -> anyhow::Result<()> {
-    use std::{
-        fs,
-        io::{ErrorKind, Write as _},
-    };
-    let mut path = config.to_owned();
-    for part in ["generated", "jeg-chrome"] {
-        path.push(part);
-        match fs::create_dir(&path) {
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => anyhow::ensure!(
-                path.symlink_metadata()?.is_dir(),
-                "Expected a real template directory"
-            ),
-            result => result?,
-        }
-    }
-    for (name, source) in [
-        ("main.js", include_str!("main.js")),
-        ("mod.json", include_str!("mod.json")),
-    ] {
-        match fs::File::create_new(path.join(name)) {
-            Ok(mut file) => file.write_all(source.as_bytes())?,
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => (),
-            Err(e) => return Err(e.into()),
-        }
-    }
-    Ok(())
+mod slots;
+pub(super) use slots::{Choice, SLOTS, choose};
+
+pub(super) fn stock_props(name: &str, props: &Value) -> Option<Value> {
+    let (_, region) = SLOTS.iter().find(|(slot, _)| *slot == name)?;
+    let mut props = props.as_object().cloned().unwrap_or_default();
+    props.insert("region".into(), Value::from(*region));
+    Some(Value::Object(props))
 }
 
 #[derive(Default)]
@@ -65,7 +45,21 @@ pub(super) fn init(cx: &mut App) {
     cx.default_global::<Panels>();
     register_slot("space-files", |ws, _, cx| panel(ws, true, cx), cx);
     register_slot("space-changes", |ws, _, cx| panel(ws, false, cx), cx);
-    Providers::register("sessions", |ws, _, cx| ws.jeg_chrome_sessions(cx), cx);
+    Providers::register(
+        "sessions",
+        |ws, _, cx| {
+            let mut data = ws.jeg_chrome_sessions(cx);
+            if let Some(id) = ws.jeg_active_space(cx) {
+                let panels = &cx.global::<Panels>().0;
+                data["panels"] = serde_json::json!({
+                    "files": panels.contains(&(id.to_owned(), true)),
+                    "changes": panels.contains(&(id.to_owned(), false)),
+                });
+            }
+            data
+        },
+        cx,
+    );
 }
 
 pub(super) fn change(
@@ -181,6 +175,7 @@ pub(super) fn change(
             if !panels.remove(&key) {
                 panels.insert(key);
             }
+            Providers::changed(cx);
             cx.refresh_windows();
             return Ok(());
         }

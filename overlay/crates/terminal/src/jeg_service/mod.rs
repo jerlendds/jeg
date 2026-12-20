@@ -9,7 +9,7 @@ pub(crate) fn connect(
     argv: Vec<String>,
     cwd: Option<std::path::PathBuf>,
     env: Labels,
-) -> anyhow::Result<(String, String)> {
+) -> anyhow::Result<(String, String, bool)> {
     let relay = std::env::current_exe()?.with_file_name("ja");
     anyhow::ensure!(relay.is_file(), "ja must be installed beside Jeg");
     use std::os::unix::fs::PermissionsExt;
@@ -26,5 +26,14 @@ pub(crate) fn connect(
             ..Default::default()
         },
     )?;
-    Ok((relay.to_string_lossy().into_owned(), frame.info.address))
+    let program = frame
+        .info
+        .labels
+        .get("jeg.right-click")
+        .is_some_and(|to| to == "program");
+    Ok((
+        relay.to_string_lossy().into_owned(),
+        frame.info.address,
+        program,
+    ))
 }

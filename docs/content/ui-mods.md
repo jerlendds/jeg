@@ -223,6 +223,12 @@ use manifest directory IDs.
 }
 ```
 
+The guide spellings `"layout:review": {...}` and `"mod:notes": {...}` work
+alongside the nested maps. Jeg merges each section by keystroke. The prefixed
+entry wins a duplicate regardless of file order. Inside `mod:notes`,
+`"notes.jump"` queues the command `jump`. In `terminal`, `"send:pwd\r"` sends
+text and `"terminal"` passes the key through.
+
 GPUI resolves the deepest focused context first. A focused mod or terminal
 wins over the active layout, which wins over global. At equal depth these
 bindings follow native `keymap.json` entries and win ties. Deeper editor or
@@ -230,7 +236,10 @@ modal bindings still take priority. Terminal passthrough suppresses a matching
 shortcut and leaves the original key to the terminal encoder. Only terminal
 bindings accept `sendText` and `passthrough`.
 
-A string passes everything after the first space as one literal string.
+Separate a command from its first argument with a colon or space.
+For example, `pane.split:right` sets the direction, and `space.select:1`,
+`tab.select:1` and `agent.select:1` pass numeric indexes. Other arguments
+remain literal strings, including braces, spaces and subsequent colons.
 Use the object form for typed host arguments. Jeg validates the entire map
 before replacing bindings and refreshing menus. Check `keys.json.error` for
 rejected edits. The last valid map stays active. An otherwise unbound
@@ -271,15 +280,28 @@ and remembers Files and Changes separately for each space until exit.
 Tab and Enter operate buttons. With the tab strip focused, press **N** for
 New. In Spaces, press **S** for the picker. Escape dismisses a dialog.
 
+To replace just the main tab strip, install and approve a mod named
+`sheet-tabs`. The terminal layout uses `tabs` independently. Removing the
+override, revoking approval or a runtime failure restores the stock strip.
+The replacement runs with its own permissions. Switch to the native layout
+from Help to return to the editor's built-in controls.
+
+In layout content, use `{"mod":"sheet-side"}` for a combined sidebar or
+`spaces` and `agents` separately. Use `sheet-pane` or `pane` for pane headers,
+`workspace-chrome` for navigation and `workspace-status` for status.
+Modal providers include `menu`, `prompt`, `confirm`, `help`, `picker`, `toast`
+and `peek`. The native worktree panel uses `{"slot":"worktree"}`.
+Existing layouts using `jeg-chrome` directly keep their original behavior.
+
 Use **Duplicate Current** before customizing. Move blocks with their
 `content` intact or give a duplicate a unique layout node ID. The
 `jeg-chrome` mod takes `props.region` set to `spaces`, `agents`, `tabs`,
 `header` or `status`. Place `header` in the editor's pane header to receive
 its pane ID. If you rename the sidebar container, pass its ID as
-`props.sidebar` to Spaces and Status. For custom code, copy the generated
-template from `generated/jeg-chrome/` to `mods/my-chrome/`, review and grant
-its requested permissions, then replace the mod ID in the desired blocks.
-Jeg creates missing layout and template files and preserves existing files.
+`props.sidebar` to Spaces and Status. For custom code, create a mod in
+`mods/my-chrome/`, review and grant its requested permissions, then replace
+the mod ID in the desired blocks. Jeg creates missing layout files and
+preserves existing files.
 
 With `features.read`, `snapshot("features").sessions` reports local spaces
 grouped by `machine`, their tabs, active IDs and recent IDs. Remote sessions
@@ -418,6 +440,26 @@ A terminal shown in a block of its own, outside the editor block, isn't a pane.
 It has no grip, and while it has the keyboard, pane commands that don't name a
 pane fail instead of changing the pane it came from.
 
+### Personal settings
+
+Use Jeg’s configuration directory for these files. The guide names below
+describe the equivalent controls. Only `layouts` is also read as a settings
+alias. Existing personal files stay in place.
+
+| Guide | Where to configure it in Jeg |
+| --- | --- |
+| `layouts.<name>.<option>` | Settings → Look writes `layout_options.<name>.<option>`. Each native value wins over its guide counterpart. An omitted choice falls back to the guide value, then the declared default. |
+| `font`, `font_size`, `font_weight` | Use `buffer_font_family`, `buffer_font_size`, `buffer_font_weight` for editors and `terminal.font_family`, `terminal.font_size`, `terminal.font_weight` for terminals. `font_weight_bold` is layout-only. |
+| `ui_font`, `zoom` | Set `ui_font_family` and `ui_font_size`. The three `app.zoom_*` actions adjust UI font size. Whole-app scaling of layout pixels is unsupported. |
+| `theme`, `appearance`, `colors` | Use a native `theme` name or an object with `light`, `dark` and `mode` (`system`, `light` or `dark`). Set `theme_overrides` by theme name using native color keys. |
+| `terminal_line_height`, `terminal_scroll_speed`, `font_ligatures` | Use `terminal.line_height`, `terminal.scroll_multiplier` and `terminal.font_features.liga`. Guide `terminal_cell_width` and `terminal_rtl` are unsupported. |
+| `sounds` and alerts | Mod events use opt-in `done`, `blocked`, `system`, `attention` and `badge` switches in `alerts.json`. Custom sound paths are unsupported. Native agents use `agent.play_sound_when_agent_done` and `agent.notify_when_agent_waiting`. |
+| `updates` | For automatic updates set `auto_update` to true and `jeg_notify_only` to false. For notify mode set both to true. For manual checks set `auto_update` to false. Editor updates use Jeg releases or `JEG_UPDATE_FEED`. |
+| `worktrees.directory`, `core`, `wsl` | Use `git.worktree_directory` for worktrees. The guide’s core and WSL selectors are unsupported. |
+
+Fresh settings omit telemetry. Jeg disables metrics and diagnostic uploads
+even when an imported file requests them.
+
 ### Theme and fonts
 
 Put these fields on a layout's root. They apply to the whole app while the
@@ -486,7 +528,7 @@ These fields also go on the root, except `window_drag`:
   title bar even if `settings.json` hides it.
 - `"window_drag": true` on any node lets you drag it to move the window and
   double-click it to maximize. A control in a mod opts out with
-  `.on_mouse_down("left", (_e, cx) => cx.stop_propagation())`.
+  `.on_mouse_down("left", () => {}).stop_propagation()`.
 - `"traffic_lights": [12, 14]` places the macOS window buttons while the title
   bar is hidden. Leave room for them.
 - `"window_blur": true` blurs what is behind the window on macOS, Windows, and
@@ -806,6 +848,29 @@ When the revision stays the same, only rows entering the viewport call the
 builder. Change it when content, ordering, or captured values change. Omit
 the revision to rebuild every visible row on each render.
 
+For a changing history, pass options after the revision. Use `undefined`
+for the shared revision if each item has its own revision.
+
+```js
+return uniform_list(this.rows, history.length, 80, 400,
+  i => this.renderUsage(history[i]), undefined, {
+    axis: "x",
+    overscan: 2,
+    key: i => String(history[i].id),
+    itemRevision: i => history[i].revision,
+  }).h(48);
+```
+
+Here the item width is 80 and the viewport width is 400 logical pixels.
+The default axis is `"y"`. Overscan defaults to zero and adds up to the
+specified number of items on each side, with a total limit of 256 items.
+Keys default to indices. Supply unique nonempty strings up to 252 UTF-16
+code units to reuse items across reordering. Either revision changing
+rebuilds the item. Include any captured callback state, including the
+index if used, in the revisions. Items leaving the range are evicted.
+The same options work with `virtual_list`. On the horizontal axis,
+`RowHeights` holds item widths.
+
 `virtual_list` accepts the same arguments as
 `uniform_list` or a variable-height index. Import `RowHeights` from
 `gpui-kit` and store `new RowHeights([24, 48, 32])` on the view as
@@ -819,6 +884,19 @@ distinct scroll IDs per view. `handle.metrics()` gives the last render's
 positive offsets x and y, maxX, maxY, width and height, initially zero.
 Call `handle.scrollTo(x, y)` or `handle.scrollToItem(index)` and then
 `cx.notify()` to apply a request on the next render. Indices start at zero.
+
+#### Control method matrix
+
+| Guide operation | Jeg API and behavior |
+| --- | --- |
+| Nested gestures | Use `.on_mouse_down(button, handler)` and `.on_mouse_up(button, handler)` with left, middle, right, back or forward. Chain `.stop_propagation()` on the child to consume its handled events before worker dispatch. |
+| Observe a drag | `.on_window_mouse_move(handler)` and `.on_window_mouse_up(button, handler)` observe capture without consuming events. Read `local_position` and the move's `pressed_button`. |
+| Other listeners | `.on_hover` receives a boolean and context. `.on_key_down`, `.on_key_up`, `.on_mouse_move`, `.on_scroll_wheel`, `.on_pinch`, `.on_drop` and `.on_size_change` receive an event and context. |
+| Keyboard focus | Save `cx.focus_handle()` in init, attach with `.track_focus(handle)` and call `handle.focus()` outside render. Each request applies once while mounted. |
+| Scroll position | `ScrollHandle.new()` is available from either kit. Use `scroll_to(x, y)` or `scroll_to_item(index)`, then notify. Read `offset()`, `content_size()` and `viewport_size()` from the last layout. Up to 64 handles including hidden ones are retained. |
+| Terminal drop | `.id("file").drag_paths([absolutePath], { on: machine })` accepts up to 16 paths totaling 4096 bytes. Omit the machine for local files. A remote project ID such as `remote-17` must match the target. Local-to-remote copies require confirmation. |
+| Text fields | Keep `input`, `textarea` or `editor` state and call `render()` each frame. Selections and Markdown highlights use JavaScript string indices. |
+| Approved images | In a click or job, await `image("logo.png")` or `svg("icon.svg")` from `gpui-kit`, retain the element and notify. Requires `files.read` for the mod's own files. PNGs are limited to 32 × 32 and 64 KiB. Self-contained SVGs up to 4096 bytes rasterize in color at 32 × 32. Failures return a diagnostic element. |
 
 ### Jobs and view lifetime
 
@@ -1194,6 +1272,68 @@ approve local code you trust.
 Context menus, link handlers,
 JavaScript frame callbacks, and batched canvas rendering are not part of this initial API.
 
+## Active source editor
+
+The optional [color picker example](../../overlay/crates/zed/src/mods/color-picker)
+lives in the source repository. To install it manually, copy `main.js`,
+`colors.js` and `mod.json` into a new `mods/color-picker/` directory.
+Review them and run `jeg mod check path/to/mods/color-picker`. After switching
+to a build with editor support, merge this entry into `ui-mod-permissions.json`.
+
+```json
+{
+  "color-picker": [
+    "editor.background", "editor.read", "editor.decorate",
+    "editor.write", "workspace.open_view"
+  ]
+}
+```
+
+Open a source file and click the square or the literal. For example, in a
+Markdown source buffer try this fenced block.
+
+````markdown
+```css
+.a {
+  color: #ffffff;
+}
+```
+````
+
+Adjust saturation and brightness in the square, opacity in the middle bar and
+hue on the right. Apply commits one edit. Escape, Cancel and an outside click
+dismiss the popup. Undo and redo use the editor history. The scanner recognizes
+short and long hex colors with optional alpha and RGB/HSL functions. It works
+on source text across languages, so selectors and ordinary strings can match.
+Only the active single-buffer editor gets decorations. A native document-color
+swatch at the same offset returns when the mod clears its decorations.
+
+### Writing an editor mod
+
+Declare and approve `editor.read`. Add `editor.background` to start a copy
+with `props().editorBackground` in each workspace. From a job or event,
+call `commands.call("editor.visible")`. On success its value contains
+`editor`, `version`, `readOnly`, `start`, `end`, and `text`. Visible source
+spans have a 64 KiB limit. Native source offsets count **UTF-8 bytes** from
+the start of the document. Ranges exclude the end. Embedded native controls
+use UTF-16 code units.
+
+- With `editor.decorate`, send `editor.decorate` with the returned editor ID
+  and version plus `swatches: [{offset, end, color}]`. Supply up to 512
+  entries using #rrggbb or #rrggbbaa. Omit end for widget-only clicks.
+  An empty list clears this copy's decorations.
+- With `editor.write`, send `editor.replace` with editor, version, start,
+  end and text. Treat any stale result as a reason to read again. Never
+  replay old offsets against a newer version.
+- Implement `onCommand({command, args}, cx)` for event-driven updates or
+  consume the standard queue. After a visible read, `editor.changed`
+  reports the editor ID and reason (document, scroll, viewport, focus, file,
+  capability, active or closed). A click sends `editor.swatch` with editor,
+  version, index, offset and window coordinates x and y. A popup needs
+  `workspace.open_view`. Use `openOverlay({kind:"popup", at:[x,y], props})`
+  and `closeOverlay(props().overlay)` from the popup. Element mouse listeners
+  receive localX, localY, width and height in pixels.
+
 ## Native controls
 
 Create a handle once per view. Each call to `render()` places its native widget
@@ -1208,7 +1348,7 @@ export default class Notes extends View {
     this.wrap = true;
     this.field = editor(props.text ?? "", { language: "Rust" });
     this.preview = markdown("**café**", {
-      highlights: [{ start: 2, end: 7 }],
+      highlights: [{ start: 2, end: 6 }],
       onSelectionChange: (range, cx) => {
         this.range = range;
         cx.notify();
@@ -1245,9 +1385,10 @@ export default class Notes extends View {
 - `markdown` keeps HTML literal by default. Set `parseHtml: true` to use
   native Markdown HTML support. Links are inert. Highlights are sorted,
   non-overlapping ranges (up to 1,024). Both highlights and `selection`
-  use half-open UTF-8 byte offsets in the source including markup. A cleared
-  Markdown selection reports `null`. JavaScript string indices count UTF-16
-  units, so they differ for text such as `é`.
+  use half-open UTF-16 code unit offsets in the source including markup.
+  Use `source.slice(start, end)`. An emoji such as 🦀 takes two units.
+  Combining marks count separately. A cleared Markdown selection reports
+  `null`. Highlight endpoints must not split a surrogate pair.
 - Mount each handle at most once, with up to 32 per view. Text counts toward
   the existing 256 KiB serialized tree limit.
 
@@ -1629,7 +1770,7 @@ enabled, set `jeg_notify_only` to true to wait for a download click. The
 default is automatic installation on eligible bundles. Use **Check for Updates**
 to check manually and **View Release Notes Locally** for the current version.
 
-## Sharing layouts and mods locally
+## Sharing layouts and mods
 
 Assemble a clean distribution folder. Include only files you intend to
 share. Export includes every file under the listed mods, including assets.
@@ -1675,8 +1816,8 @@ with the following sections.
 
 Both `preview.png` and `keys.json` are optional. Capture a preview using
 `jeg screenshot ./review-kit/preview.png` where supported. Inspect it
-for sensitive content before sharing. Suggested keys are a flat map of
-single global keystrokes to commands delivered to bundled mods.
+for sensitive content before sharing. Suggest single keystrokes that deliver commands to bundled mods. A flat
+map applies globally.
 
 ```json
 {"f8":{"mod":"notes","command":"jump","args":{"line":12}}}
@@ -1688,6 +1829,15 @@ jeg mod review ./review-kit.jeg
 jeg mod preview ./review-kit.jeg ./inspect.png
 jeg mod install ./review-kit.jeg
 jeg mod uninstall review-kit
+```
+
+A guide-style `keys.json` can group bindings under `global`, `terminal`,
+`layout:<id>` or `mod:<id>`. Use bundled IDs. The importer expands
+`mod.command` strings and updates section names and targets after
+collisions. Host commands and terminal input are unsupported.
+
+```json
+{"global":{"f8":"notes.jump"},"layout:review":{"f9":"notes.show"}}
 ```
 
 Review, preview and install also accept the folder directly. Pass
@@ -1705,7 +1855,7 @@ manifest requests, key suggestions and author-declared effects. Treat the
 recipe and effects as unverified claims. Inspect the scripts before trusting
 them. Installation prompts before running the offline mod checks in QuickJS,
 which provides no OS sandbox. The installer validates layouts, stages and
-checks all mods, and asks separately about keys and each conflicting global
+checks all mods, and asks separately about keys and each conflicting
 binding. Global keys can shadow native shortcuts. Type `yes` to approve.
 
 Collisions receive a numeric suffix, including IDs with leftover grants.
@@ -1722,9 +1872,30 @@ and layouts, and restores prior keys only if the merged file still matches.
 It leaves grants, saved state and stock layouts alone. A second install
 with the same package ID requires uninstalling the first copy.
 
-A single-layout distribution folder can omit `package.json` when it has
-`layout.json` at the top level, a recipe and optional `mods/<id>/`
-directories. The folder name supplies the package and layout ID. Export
-writes an explicit manifest and flags the undeclared effects for review.
-Layouts may also reference the bundled `jeg-chrome` and `project-health`
-mods without shipping copies.
+### Importing a shared recipe
+
+A guide folder can omit `package.json`. Its name supplies the package ID.
+Jeg infers dependencies from `layouts/<id>.json` and `mods/<id>/mod.json`.
+A mod-only folder works too. The older top-level `layout.json` takes the
+folder name as its ID. Export records the inferred manifest and marks
+effects undeclared. Layouts can reference shipped chrome slots,
+`jeg-chrome` and `project-health` without bundling them.
+
+Find public recipes through the GitHub topics [jeg-layout](https://github.com/topics/jeg-layout)
+and [jeg-mod](https://github.com/topics/jeg-mod). Select a repository root
+or a folder under a single-component branch, tag or commit. Review,
+preview, export and install accept the same HTTPS URL. Export once to
+review and install the same snapshot even if the branch changes.
+
+```sh
+jeg mod export https://github.com/OWNER/REPO/tree/main/review-kit ./kit.jeg
+jeg mod review ./kit.jeg
+jeg mod preview ./kit.jeg ./preview.png
+jeg mod install ./kit.jeg
+```
+
+GitHub import requires `curl` on PATH. It requests the public repository
+tree and one blob per selected file without credentials. GitHub rate
+limits, incomplete trees and failed downloads stop the import before
+staging. Review and preview run no mod code. Installation uses the local
+approval prompts and leaves the active layout unchanged.

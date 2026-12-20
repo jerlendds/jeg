@@ -337,6 +337,25 @@ impl MultiWorkspace {
     }
 }
 
+impl Space {
+    fn chrome(&self, machine: &str) -> serde_json::Value {
+        use serde_json::json;
+        let tabs = self
+            .tabs
+            .iter()
+            .map(|tab| {
+                json!({
+                    "id": tab.id, "title": tab.title(), "named": tab.name.is_some(),
+                })
+            })
+            .collect::<Vec<_>>();
+        json!({
+            "id": self.id, "machine": machine, "title": self.title(),
+            "named": self.name.is_some(), "tabs": tabs,
+        })
+    }
+}
+
 mod local;
 pub use local::{Command as SessionAction, SessionCommand, TerminalInfo};
 mod machine;

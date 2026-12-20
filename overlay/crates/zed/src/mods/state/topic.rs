@@ -12,6 +12,8 @@ pub(in super::super) enum Topic {
     Workspace,
     Focus,
     Panes,
+    Terminals,
+    Placement,
     Window,
     Settings,
     Theme,

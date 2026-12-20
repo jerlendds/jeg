@@ -836,3 +836,52 @@ async fn names_come_back_with_their_panes(cx: &mut TestAppContext) {
     assert_eq!(names(cx), [None, None, None]);
     assert_eq!(order(&workspace, cx)[0], left);
 }
+
+#[gpui::test]
+async fn layout_round_trip_keeps_dirty_items_and_terminal_ids(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx).await;
+    let panes = grid(&workspace, cx);
+    let identities = |cx: &mut VisualTestContext| {
+        let facts = read(&workspace, cx);
+        panes.each_ref().map(|pane| {
+            pane.read_with(cx, |pane, cx| {
+                let item = pane.active_item().unwrap();
+                assert!(item.is_dirty(cx));
+                let id = item.item_id().to_string();
+                assert!(
+                    facts
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|fact| fact["terminal"] == id)
+                );
+                id
+            })
+        })
+    };
+    let before = identities(cx);
+    cx.update(|_, cx| {
+        let tree = json!({"id":"root","type":"row","gap":8,
+            "divider":{"width":1,"color":"border","hover":"accent"},
+            "children":[
+                {"id":"tool","type":"block","content":{"slot":"tool"}},
+                {"id":"main","type":"block","content":{"tab":"active","pane":{"gap":6}},
+                 "floating":[{"id":"board","content":{"mod":"board"},"edge":"left","align":"center","peek":52}]}
+            ]});
+        apply(Path::new("layouts/portable.json"), Some(&tree), cx).unwrap();
+        execute("layout.switch", json!({"name":"portable"}), cx).unwrap();
+        execute("layout.resize", json!({"id":"main","weight":3}), cx).unwrap();
+    });
+    let first = bounds(&workspace, &panes[0], cx);
+    assert!((first.left().as_f32() - 257.).abs() < 2.);
+    assert!(workspace.read_with(cx, |workspace, _| workspace.jeg_panes.has_gap()));
+    for name in ["fixture", "native", "portable"] {
+        cx.update(|_, cx| {
+            execute("layout.switch", json!({"name":name}), cx).unwrap();
+        });
+        cx.run_until_parked();
+        assert_eq!(order(&workspace, cx), panes);
+        assert_eq!(identities(cx), before);
+    }
+    assert_eq!(bounds(&workspace, &panes[0], cx), first);
+}

@@ -1,0 +1,75 @@
+diff --git a/crates/editor/src/display_map/inlay_map.rs b/crates/editor/src/display_map/inlay_map.rs
+index 39b941f..2f56662 100644
+--- a/crates/editor/src/display_map/inlay_map.rs
++++ b/crates/editor/src/display_map/inlay_map.rs
+@@ -373,7 +373,9 @@ impl<'a> Iterator for InlayChunks<'a> {
+                         self.highlight_styles.inlay_hint
+                     }
+                     InlayId::Color(_) => {
+-                        if let InlayContent::Color(color) = inlay.content {
++                        if let InlayContent::Widget(widget) = &inlay.content {
++                            renderer = Some(widget.clone());
++                        } else if let InlayContent::Color(color) = inlay.content {
+                             renderer = Some(ChunkRenderer {
+                                 id: ChunkRendererId::Inlay(inlay.id),
+                                 render: Arc::new(move |cx| {
+diff --git a/crates/editor/src/editor.rs b/crates/editor/src/editor.rs
+index eef905f..83d7831 100644
+--- a/crates/editor/src/editor.rs
++++ b/crates/editor/src/editor.rs
+@@ -20,6 +20,7 @@ mod code_lens;
+ mod debugger_hover;
+ pub mod display_map;
+ mod document_colors;
++pub mod mod_extensions;
+ mod document_links;
+ mod document_symbols;
+ mod editor_settings;
+diff --git a/crates/editor/src/element/mouse.rs b/crates/editor/src/element/mouse.rs
+index 2fb46bb..94e991d 100644
+--- a/crates/editor/src/element/mouse.rs
++++ b/crates/editor/src/element/mouse.rs
+@@ -1003,6 +1003,22 @@ impl EditorElement {
+                 return;
+             }
+ 
++            if let ClickEvent::Mouse(mouse) = event
++                && mouse.up.button == MouseButton::Left
++                && mouse.up.click_count == 1
++                && !mouse.down.modifiers.modified()
++                && !mouse.up.modifiers.modified()
++                && let Some(hit) = point.as_valid()
++                && position_map.point_for_position(mouse.down.position).as_valid() == Some(hit)
++            {
++                let snapshot = &position_map.snapshot;
++                cx.emit(crate::mod_extensions::TextClick {
++                    offset: hit.to_offset(snapshot, Bias::Left).0,
++                    version: snapshot.buffer_snapshot().edit_count(),
++                    position: mouse_position,
++                });
++            }
++
+             if hovered_link_modifier && mouse_down_hovered_link_modifier {
+                 editor.handle_click_hovered_link(point, event.modifiers(), window, cx);
+                 editor.selection_drag_state = SelectionDragState::None;
+diff --git a/crates/editor/src/inlays.rs b/crates/editor/src/inlays.rs
+index 14229c7..6ced3d4 100644
+--- a/crates/editor/src/inlays.rs
++++ b/crates/editor/src/inlays.rs
+@@ -54,6 +54,7 @@ pub struct Inlay {
+ pub enum InlayContent {
+     Text(text::Rope),
+     Color(Hsla),
++    Widget(crate::ChunkRenderer),
+ }
+ 
+ impl Inlay {
+@@ -119,7 +120,7 @@ impl Inlay {
+         static COLOR_TEXT: OnceLock<Rope> = OnceLock::new();
+         match &self.content {
+             InlayContent::Text(text) => text,
+-            InlayContent::Color(_) => COLOR_TEXT.get_or_init(|| Rope::from("◼")),
++            InlayContent::Color(_) | InlayContent::Widget(_) => COLOR_TEXT.get_or_init(|| Rope::from("◼")),
+         }
+     }
+ 

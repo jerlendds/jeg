@@ -1,4 +1,9 @@
 mod local;
+
+pub(super) fn program_icon(path: &str, cx: &App) -> std::io::Result<Value> {
+    let path = local::resolve(paths::config_dir(), path)?;
+    local::image(&path, &cx.svg_renderer())
+}
 use super::{CommandError, ModView, Permission, Request};
 use gpui::{App, AppContext as _, Entity, PathPromptOptions, Task};
 use serde_json::{Value, json};
@@ -76,17 +81,39 @@ fn start(view: &ModView, request: Request, cx: &mut App) -> Result<Task<Response
         let folder = args["folder"]
             .as_bool()
             .ok_or_else(CommandError::arguments)?;
+        let multiple = match args.get("multiple") {
+            None => false,
+            Some(Value::Bool(value)) if !folder => *value,
+            _ => return Err(CommandError::arguments()),
+        };
+        let prompt = match args.get("prompt") {
+            None => None,
+            Some(Value::String(text)) if text.len() <= 256 && !text.contains(char::is_control) => {
+                Some(text.clone().into())
+            }
+            _ => return Err(CommandError::arguments()),
+        };
         let dialog = cx.prompt_for_paths(PathPromptOptions {
             files: !folder,
             directories: folder,
-            multiple: false,
-            prompt: None,
+            multiple,
+            prompt,
         });
         return Ok(cx.spawn(async move |_| {
             let selection = dialog
                 .await
                 .map_err(|_| CommandError::target())?
                 .map_err(|_| CommandError::target())?;
+            if multiple {
+                let Some(paths) = selection.filter(|paths| !paths.is_empty()) else {
+                    return Ok(Value::Null);
+                };
+                let paths = paths
+                    .iter()
+                    .map(|path| path.to_str().ok_or_else(CommandError::target))
+                    .collect::<Result<Vec<_>, _>>()?;
+                return Ok(json!(paths));
+            }
             match selection.and_then(|v| v.into_iter().next()) {
                 Some(path) => Ok(json!(path.to_str().ok_or_else(CommandError::target)?)),
                 None => Ok(Value::Null),
@@ -124,6 +151,7 @@ fn start(view: &ModView, request: Request, cx: &mut App) -> Result<Task<Response
             .abs_path()
             .to_path_buf()
     };
+    let renderer = cx.svg_renderer();
     Ok(cx.background_spawn(async move {
         if !definition.still_authorized(paths::config_dir()) {
             return Err(CommandError::denied());
@@ -140,6 +168,9 @@ fn start(view: &ModView, request: Request, cx: &mut App) -> Result<Task<Response
         }
         let path = local::resolve(&root, relative).map_err(io_error)?;
         match permission {
+            ReadFiles if request.command == "files.asset" && args["image"] == true => {
+                local::image(&path, &renderer).map_err(io_error)
+            }
             ReadFiles => Ok(json!(local::read(&path).map_err(io_error)?)),
             WriteFiles => {
                 if !local::replace(&path, string("expected")?, string("text")?).map_err(io_error)? {

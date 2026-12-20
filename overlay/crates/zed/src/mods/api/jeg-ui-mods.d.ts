@@ -1,6 +1,8 @@
 declare module "gpui-kit" {
+  export interface FocusHandle { focus(): void }
   /** Valid only during the synchronous part of the callback that received it. */
   export interface ViewContext {
+    focus_handle(): FocusHandle;
     readonly visible: boolean;
     /** True during `jeg mod check` and reload probes. Jobs and host effects will never dispatch. */
     readonly checking: boolean;
@@ -75,29 +77,48 @@ declare module "gpui-kit" {
   }
   export class ScrollHandle {
     constructor(id: string);
+    static new(): ScrollHandle;
+    scroll_to_item(index: number): void;
+    scroll_to(x: number, y: number): void;
+    offset(): Position;
+    viewport_size(): { width: number; height: number };
+    content_size(): { width: number; height: number };
     metrics(): ScrollMetrics;
     scrollTo(x: number, y: number): void;
     scrollToItem(index: number): void;
   }
   /** Reuse an unchanged subtree by key and Object.is version across adjacent renders. */
   export function memo<T extends Element | string | number>(key: string, version: unknown, build: () => T): T;
+  export interface ListOptions {
+    axis?: "x" | "y";
+    overscan?: number;
+    key?: (index: number) => string;
+    itemRevision?: (index: number) => unknown;
+  }
   export function uniform_list(handle: ScrollHandle, count: number, rowHeight: number,
-    height: number, row: (index: number) => Element | string | number, revision?: unknown): Element;
+    height: number, row: (index: number) => Element | string | number, revision?: unknown, options?: ListOptions): Element;
   export class RowHeights {
     constructor(heights: readonly number[]);
     readonly length: number;
     offset(index: number): number | undefined;
   }
   export function virtual_list(handle: ScrollHandle, heights: RowHeights,
-    height: number, row: (index: number) => Element | string | number, revision?: unknown): Element;
+    height: number, row: (index: number) => Element | string | number, revision?: unknown, options?: ListOptions): Element;
   export function virtual_list(handle: ScrollHandle, count: number, rowHeight: number,
-    height: number, row: (index: number) => Element | string | number, revision?: unknown): Element;
+    height: number, row: (index: number) => Element | string | number, revision?: unknown, options?: ListOptions): Element;
+  export function image(path: string): Promise<Element>;
+  export const svg: typeof image;
   export function asset(width: number, height: number, pixels: readonly Color[]): Element;
   type Position = { x: number; y: number };
+  type PointerPosition = Position & { localX: number; localY: number; width: number; height: number };
+  export type MouseButton = "left" | "middle" | "right" | "back" | "forward";
+  type Listener<K extends keyof ElementEvents> = (event: Readonly<ElementEvents[K] & { type: K }>, cx: ViewContext) => void;
   export interface ElementEvents {
-    mouse_down: Position;
-    mouse_up: Position;
-    mouse_move: Position;
+    mouse_down: PointerPosition;
+    mouse_up: PointerPosition;
+    mouse_move: PointerPosition;
+    window_mouse_move: Position & { local_position: Position; pressed_button: MouseButton | null };
+    window_mouse_up: Position & { local_position: Position; button: MouseButton };
     hover: { inside: boolean };
     key_down: { key: string };
     key_up: { key: string };
@@ -115,6 +136,21 @@ declare module "gpui-kit" {
     active_bg(color: Color): this;
     focus_bg(color: Color): this;
     focusable(): this;
+    track_focus(handle: FocusHandle): this;
+    stop_propagation(): this;
+    drag_paths(paths: readonly string[], options?: { on?: string | null }): this;
+    on_mouse_down(button: MouseButton, handler: Listener<"mouse_down">): this;
+    on_mouse_up(button: MouseButton, handler: Listener<"mouse_up">): this;
+    on_window_mouse_move(handler: Listener<"window_mouse_move">): this;
+    on_window_mouse_up(button: MouseButton, handler: Listener<"window_mouse_up">): this;
+    on_mouse_move(handler: Listener<"mouse_move">): this;
+    on_hover(handler: (inside: boolean, cx: ViewContext) => void): this;
+    on_key_down(handler: Listener<"key_down">): this;
+    on_key_up(handler: Listener<"key_up">): this;
+    on_scroll_wheel(handler: Listener<"wheel">): this;
+    on_pinch(handler: Listener<"pinch">): this;
+    on_size_change(handler: Listener<"size">): this;
+    on_drop(handler: Listener<"drop">): this;
     track_scroll(handle: ScrollHandle): this;
     on<K extends keyof ElementEvents>(type: K,
       handler: (event: Readonly<ElementEvents[K] & { type: K }>, cx: ViewContext) => void): this;
@@ -198,6 +234,8 @@ declare module "gpui-kit" {
    * passed to canvas(); stroke widths, dashes and radii are in pixels.
    */
   export interface Canvas extends Element {
+    /** A linear gradient in degrees, 90 to the right and 180 down. */
+    gradient(x: number, y: number, w: number, h: number, angle: number, from: Color, to: Color): this;
     rect(x: number, y: number, w: number, h: number, color: Color, options?: { radius?: number; hatch?: boolean }): this;
     /** Points are [x, y, x, y, …]. */
     line(points: number[], color: Color, options?: { width?: number; dash?: [on: number, off: number] }): this;
@@ -213,6 +251,8 @@ declare module "gpui-kit" {
     /** Enables title-bar dragging on overlays. Return false to reject a move. */
     onDrag?(event: DragEvent, cx: ViewContext): boolean | void;
     onDragEnd?(event: DragEndEvent, cx: ViewContext): void;
+    /** Handles incoming messages instead of queueing them for nextCommand(). */
+    onCommand?(message: NonNullable<ReturnType<typeof import("jeg").nextCommand>>, cx: ViewContext): void | Promise<void>;
     /** Unmodified keys pressed while the view has focus, except Tab, Enter and Space. */
     onKey?(event: KeyEvent, cx: ViewContext): void | Promise<void>;
   }
@@ -228,10 +268,25 @@ declare module "gpui-kit" {
 }
 
 declare module "gpui-base" {
-  export { v_flex } from "gpui-kit";
+  export { v_flex, ScrollHandle } from "gpui-kit";
 }
 
 declare module "jeg" {
+  export type EffectSuccess = Exclude<import("gpui-kit").EffectResult, { error: string }>;
+  export function exec(profile: string): Promise<EffectSuccess>;
+  export function ja(): Promise<EffectSuccess>;
+  export function pickFolder(options?: { prompt?: string }): Promise<string | null>;
+  export function pickFiles(options?: { prompt?: string; multiple?: boolean }): Promise<string[] | null>;
+  export function readTextFile(path: string, options?: { on?: "local" | "remote" }): Promise<string>;
+  export function writeTextFile(path: string, text: string, expected: string): Promise<null>;
+  export function watchFolder(path: string): Promise<string[]> & { cancel(): void };
+  export function setWindowTitle(title: string | null): Promise<{ accepted: true }>;
+  type NotifyOptions<T> = T extends unknown ? Omit<T, "action"> & {
+    action?: "diagnostics.open" | { name: "diagnostics.open"; args?: Record<string, never> };
+    timeout?: number;
+  } : never;
+  export function notify(options: NotifyOptions<HostCommandArgs["notification.show"]>): Promise<{ accepted: true }>;
+
   export type FolderSnapshot = Record<string, [number, { secs_since_epoch: number; nanos_since_epoch: number } | null, boolean]>;
   export const files: {
     read(path: string): Promise<CommandResult<string>>;
@@ -263,12 +318,31 @@ declare module "jeg" {
   export function setShared(key: string, value: Json): void;
   export function removeShared(key: string): void;
 
-  export type OverlayOptions =
-    | { kind?: "overlay" }
-    | { kind: "popup"; anchor: [number, number] }
-    | { kind: "dialog"; frameless?: boolean }
-    | { kind: "window"; key?: undefined; reopen?: false }
-    | { kind: "window"; key: string; reopen?: boolean };
+  export type WindowBlock = {
+    id?: string;
+    size?: { px: number } | { weight: number };
+    [appearance: string]: unknown;
+  } & (
+    | { type: "row" | "column"; children: WindowBlock[] }
+    | { type: "block"; content: { mod: string; props?: Json } | { terminal: string } }
+  );
+  export type OverlayOptions = {
+    width?: number;
+    height?: number;
+    frame?: "default" | "none";
+    frameless?: boolean;
+    at?: [number, number];
+    anchor?: [number, number];
+  } & (
+    | { kind?: "overlay" | "dialog" }
+    | ({ kind: "popup" } & ({ anchor: [number, number] } | { at: [number, number] }))
+    | ({ kind: "window"; layout?: WindowBlock } & (
+        | { key?: undefined; keep?: false; reopen?: false }
+        | { key: string; keep?: boolean; reopen?: boolean }
+      ))
+  );
+  export function openOverlay(options?: ViewArgs & OverlayOptions): Promise<string>;
+  export function closeOverlay(id?: string | Promise<string>): Promise<void>;
 
   export interface ViewArgs {
     mod?: string;
@@ -314,7 +388,7 @@ declare module "jeg" {
     child?: boolean;
     label?: string | null;
   };
-  export function knownAgents(): Programs["knownAgents"];
+  export function knownAgents(options?: { on?: string }): Programs["knownAgents"];
   export function agents(): AgentInfo[];
   export function setAgentOrder(addresses: string[]): void;
 
@@ -385,20 +459,53 @@ declare module "jeg" {
     string
   >;
 
+  type SessionItem = { id: string; title: string; named: boolean };
+  type SessionSpace = SessionItem & { machine: string; tabs: SessionItem[] };
+  type LiveItem = SessionItem & { name: string; active: boolean };
+  export type SpaceInfo = LiveItem & {
+    machine: string | null; tabs: LiveItem[];
+    folder: string | null; branch: string | null; status: AgentInfo["status"] | null;
+  };
+  export type MachineInfo = { id: string | null; name: string | null; layout: "loading" | "ready" | "unavailable" };
+  type CellPosition = { row: number; col: number };
+  export type TerminalInfo = {
+    address: string; view: string | null; cwd: string | null; focused: boolean; block: boolean;
+    selection: { start: CellPosition; end: CellPosition } | null;
+  };
+  /** Unique capture number for a live turn. Zero during preflight. */
+  export function revision(): number;
+  export function placement(): { key: string | null; position: [number, number] } | null;
+  export function spaces(): SpaceInfo[];
+  export function machines(): MachineInfo[];
+  export function terminals(): TerminalInfo[];
+  /** Requires panes.read. Session and agent IDs are null without features.read. */
+  export function focused(): {
+    space: string | null; tab: string | null; pane: string | null; shown: PaneInfo | null;
+    terminal: string | null; cwd: string | null; agent: string | null; selection: TerminalInfo["selection"];
+  };
+  export function theme(): ThemeColors;
+  export function settings(): HostSnapshots["settings"];
+  export function keys(): HostSnapshots["keys"];
+  export function layouts(): string[];
+
   export interface HostSnapshots {
     diagnostics: { errors: number; warnings: number };
     project: { remote: boolean; roots: { name: string }[] } | null;
     workspace: { projectId: string; paneCount: number } | null;
     focus: { paneId: string | null; active: boolean } | null;
     panes: PaneInfo[];
+    terminals: TerminalInfo[];
     window: { id: string; visible: boolean; maximized: boolean; fullscreen: boolean } | null;
-    settings: { uiFontSize: number; bufferFontSize: number };
+    settings: { dark: boolean; uiFontSize: number; bufferFontSize: number };
     theme: { name: string; appearance: "light" | "dark"; colors: ThemeColors };
-    layouts: { paneIds: string[]; activeLayout: string | null; authored: Json; options: LayoutOptions } | null;
+    layouts: { names: string[]; paneIds: string[]; activeLayout: string | null; authored: Json; options: LayoutOptions } | null;
     keys: { bindingCount: number; revision: number };
     features: { [provider: string]: Json } & { updates?: UpdateStatus | null;
       sessions?: {
-        spaces: { id: string; title: string; machine: string; tabs: { id: string; title: string }[] }[];
+        spaces: SessionSpace[];
+        machine?: string | null;
+        name?: string | null;
+        status?: MachineInfo["layout"];
         active?: string | null;
         tab?: string | null;
         recent?: string[] | null;
@@ -420,6 +527,7 @@ declare module "jeg" {
 
   export type TerminalPoint = [row: number, column: number];
   export type TerminalColor = [h: number, s: number, l: number, a: number];
+  export function terminalRows(terminal: string, from: number, count: number): Promise<TerminalSnapshot["rows"] | null>;
   export interface TerminalSnapshot {
     columns: number;
     rows: { line: number; wrap: boolean; cells: [column: number, width: number, text: string][] }[];
@@ -445,6 +553,8 @@ declare module "jeg" {
     ligatures?: boolean;
   }
   export interface HostCommandArgs {
+    "terminal.rows": { terminal: string; from: number; count: number };
+    "terminal.right_click": { terminal?: string; to: "menu" | "program" };
     "terminal.snapshot": { terminal: string };
     "terminal.scroll": { terminal?: string } & ({ lines: number } | { pages: number } | { to: "top" | "bottom" });
     "terminal.select": { terminal?: string; at?: "cursor" | { row: number; col: number }; to?: { row: number; col: number }; mode?: "cell" | "word" | "line" } | undefined | { terminal?: string; anchor: TerminalPoint; head: TerminalPoint; unit?: "cell" | "word" | "line" };
@@ -544,6 +654,11 @@ declare module "jeg" {
     /** Reports "unsupported" for the only pane. */
     "pane.zoom": PaneTarget | undefined;
     "pane.swap": PaneTarget & ({ direction: Direction } | { target: string });
+    /** Returns { editor, version, start, end, text, readOnly }. All offsets are absolute UTF-8 bytes. */
+    "editor.visible": undefined;
+    "editor.replace": { editor: string; version: number; start: number; end: number; text: string };
+    /** Replaces this copy's swatches. An optional exclusive end makes the literal clickable. Clicks enqueue editor.swatch with index, offset, editor, version, x and y. Changes enqueue editor.changed. */
+    "editor.decorate": { editor: string; version: number; swatches: { offset: number; end?: number; color: string }[] };
     /** An empty name clears it. Up to 80 characters. */
     "pane.rename": PaneTarget & { name: string };
     /** Moves the nearest border along that axis. The default is 40. */
@@ -594,6 +709,8 @@ declare module "jeg" {
     (): CommandSchema[];
     readonly run: typeof run;
     /** Queue from a click or job; the result arrives after the callback returns. */
+    call(command: "terminal.rows", args: HostCommandArgs["terminal.rows"]): Promise<CommandResult<TerminalSnapshot["rows"] | null>>;
+    call(command: "editor.visible"): Promise<CommandResult<{ editor: string; version: number; start: number; end: number; text: string; readOnly: boolean }>>;
     call(command: "terminal.snapshot", ...args: CommandArguments<"terminal.snapshot">): Promise<CommandResult<TerminalSnapshot>>;
     call(command: "overlay.open", ...args: CommandArguments<"overlay.open">): Promise<CommandResult<{ accepted: true; id: string }>>;
     call(command: "layout.list"): Promise<CommandResult<{
@@ -604,7 +721,7 @@ declare module "jeg" {
     call<T extends SnapshotTopic>(command: "host.snapshot", args: { topic: T }, windowId?: string): Promise<CommandResult<HostSnapshots[T]>>;
     call(command: "host.snapshot", args?: { topic?: undefined }, windowId?: string): Promise<CommandResult<Partial<HostSnapshots>>>;
     call(command: "privacy.status"): Promise<CommandResult<{ usageMetrics: false; diagnosticUploads: false }>>;
-    call<C extends Exclude<keyof HostCommandArgs, "privacy.status" | "commands.list" | "host.snapshot" | "terminal.snapshot" | "layout.list">>(
+    call<C extends Exclude<keyof HostCommandArgs, "privacy.status" | "commands.list" | "host.snapshot" | "terminal.rows" | "terminal.snapshot" | "editor.visible" | "layout.list">>(
       command: C, ...args: CommandArguments<C>
     ): Promise<CommandResult<{ accepted: true }>>;
   };
@@ -629,7 +746,7 @@ declare module "jeg" {
 declare const localStorage: import("jeg").LocalStorage;
 
 declare module "gpui-kit" {
-  /** Half-open UTF-8 byte offsets in the original source. */
+  /** Half-open UTF-16 code unit offsets in the original source. */
   export interface SourceRange { readonly start: number; readonly end: number }
   export interface ControlSettings {
     wrap?: boolean;

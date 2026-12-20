@@ -6,12 +6,14 @@ use saved::{Entry, Kind, Stack};
 
 struct Card {
     card: Entity<FloatingMod>,
+    children: Vec<EntityId>,
     focus: FocusHandle,
     previous: Option<FocusHandle>,
 }
 
 #[derive(Default)]
 pub(super) struct Layer {
+    background: Vec<Entity<ModView>>,
     entries: Stack<EntityId, Card>,
     layout: Option<String>,
     generation: Option<u64>,
@@ -19,6 +21,59 @@ pub(super) struct Layer {
 
 pub(super) fn layer(workspace: &Workspace, cx: &App) -> Option<Entity<Layer>> {
     Some(workspace.panel::<ModsPanel>(cx)?.read(cx).overlays.clone())
+}
+
+/// Reserve each live terminal once, before pane and layout rendering. Re-resolve
+/// on workspace redraw so a kept window can precede its terminal at startup.
+pub(super) fn window_claims(
+    workspace: &Workspace,
+    window: &mut Window,
+    cx: &mut App,
+) -> std::collections::HashSet<EntityId> {
+    use workspace::jeg_layout::{Content, Node};
+    fn terminals<'a>(node: &'a Node, output: &mut Vec<&'a Node>) {
+        if node.hidden {
+            return;
+        }
+        if matches!(node.content, Some(Content::Terminal { .. })) {
+            output.push(node);
+        }
+        for child in &node.children {
+            terminals(child, output);
+        }
+    }
+    let mut claims = std::collections::HashSet::new();
+    let Some(layer) = layer(workspace, cx) else {
+        return claims;
+    };
+    let cards = layer
+        .read(cx)
+        .entries
+        .scene()
+        .map(|e| e.node.card.clone())
+        .collect::<Vec<_>>();
+    for card in cards.into_iter().rev() {
+        let Some(root) = card.read(cx).root.clone() else {
+            continue;
+        };
+        let mut blocks = Vec::new();
+        terminals(&root, &mut blocks);
+        let mut slots = std::collections::HashMap::new();
+        for block in blocks {
+            if let Some(resource) = layout::resolve(
+                workspace,
+                &block.id,
+                block.content.as_ref().unwrap(),
+                window,
+                cx,
+            ) && claims.insert(resource.view.entity_id())
+            {
+                slots.insert(block.id.clone(), resource);
+            }
+        }
+        card.read(cx).terminals.replace(slots);
+    }
+    claims
 }
 
 pub(super) fn register(
@@ -61,8 +116,52 @@ fn reconcile(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wo
             }
             layer.layout = scope;
         }
+        // A popup holds transient props from the version that opened it.
+        for i in (0..layer.entries.nodes.len()).rev() {
+            let entry = &layer.entries.nodes[i];
+            if entry.kind == Kind::Popup && entry.node.card.read(cx).views.values().any(|view| {
+                let old = &view.read(cx).definition;
+                registry.read(cx).mods.get(&old.id) != Some(old)
+            }) {
+                layer.remove(i, false, window, cx);
+            }
+        }
         layer.generation = Some(generation);
     });
+    // Background copies own their worker and subscriptions, never a floating card.
+    let definitions: Vec<_> = registry
+        .read(cx)
+        .mods
+        .values()
+        .filter(|d| d.allows(Permission::EditorBackground) && d.allows(Permission::ReadEditor))
+        .cloned()
+        .collect();
+    layer.update(cx, |layer, cx| {
+        layer
+            .background
+            .retain(|v| definitions.iter().any(|d| d.id == v.read(cx).definition.id));
+    });
+    for definition in definitions {
+        if layer
+            .read(cx)
+            .background
+            .iter()
+            .any(|v| v.read(cx).definition.id == definition.id)
+        {
+            continue;
+        }
+        let props = serde_json::json!({"editorBackground":true});
+        let Ok(key) = LocalKey::new(&definition.id, &props) else {
+            continue;
+        };
+        let view = layout::mount(workspace, definition, props, key, Surface::Overlay, window, cx);
+        if let Some(view) = view {
+            layer.update(cx, |layer, cx| {
+                layer.background.push(view);
+                cx.notify();
+            });
+        }
+    }
     for placement in saved::placements(cx)
         .to_vec()
         .into_iter()
@@ -81,14 +180,7 @@ fn reconcile(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wo
         {
             continue;
         }
-        let options = Options {
-            kind: Kind::Window,
-            key: Some(placement.key),
-            reopen: true,
-            restoring: true,
-            ..Default::default()
-        };
-        if options.valid() {
+        if let Some((options, props)) = placement.restore() {
             let action = OpenContribution {
                 id: placement.owner,
                 surface: Surface::Overlay,
@@ -96,7 +188,7 @@ fn reconcile(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wo
             };
             if let Err(error) = open_view(
                 action,
-                Value::Null,
+                props,
                 SplitDirection::Right,
                 None,
                 options,
@@ -112,7 +204,8 @@ fn reconcile(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wo
 
 impl Layer {
     pub(super) fn visible(&self, id: EntityId) -> bool {
-        self.entries.visible(id)
+        self.background.iter().any(|view| view.entity_id() == id) ||
+        self.entries.scene().any(|e| e.node.children.contains(&id))
     }
 
     fn remove(
@@ -131,6 +224,7 @@ impl Layer {
                 .cloned()
         {
             record.reopen = false;
+            record.content = None;
             if let Err(error) = saved::remember(layout, record, cx) {
                 log::warn!("{error:#}");
             }
@@ -158,10 +252,17 @@ impl Layer {
         &mut self,
         owner: &str,
         id: &str,
+        origin: Option<EntityId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(index) = self.entries.owned(owner, id) else {
+        let Some(index) = self.entries.owned(owner, id).or_else(|| {
+            let origin = origin?;
+            self.entries.nodes.iter().position(|e| {
+                e.node.children.contains(&origin)
+                    && (id == e.id.to_string() || id == origin.to_string())
+            })
+        }) else {
             return false;
         };
         self.remove(index, true, window, cx);
@@ -174,6 +275,13 @@ impl Render for Layer {
         div()
             .size_full()
             .relative()
+            .children(self.background.iter().map(|view| {
+                div()
+                    .absolute()
+                    .size(gpui::px(0.))
+                    .overflow_hidden()
+                    .child(view.clone())
+            }))
             .children(self.entries.scene().map(|entry| {
                 div()
                     .absolute()
@@ -195,62 +303,119 @@ impl Render for Layer {
 }
 
 pub(super) fn mount(
-    view: Entity<ModView>,
+    definition: Arc<Definition>,
+    props: Value,
     options: Options,
     workspace: &Workspace,
     window: &mut Window,
     cx: &mut Context<Workspace>,
-) -> Result<()> {
+) -> Result<EntityId> {
+    use workspace::jeg_layout::{Content, ModSlot, Node};
+    fn collect(node: &Node, slots: &mut Vec<(String, ModSlot)>) {
+        if let Some(Content::Mod(slot)) = &node.content {
+            slots.push((node.id.clone(), slot.clone()));
+        }
+        for child in &node.children {
+            collect(child, slots);
+        }
+    }
     let layer = layer(workspace, cx).context("No overlay layer")?;
-    let owner = view.read(cx).definition.id.clone();
-    let id = view.entity_id();
+    let owner = definition.id.clone();
+    let reservation = cx.reserve_entity::<FloatingMod>();
+    let id = reservation.entity_id();
+    let root = options.layout.as_ref().map(saved::embedded).transpose()?;
+    let mut slots = Vec::new();
+    if let Some(root) = &root {
+        collect(root, &mut slots);
+    } else {
+        slots.push((
+            String::new(),
+            ModSlot {
+                name: options.target.clone().unwrap_or_else(|| owner.clone()),
+                props: props.clone(),
+            },
+        ));
+    }
+    let mut views = std::collections::HashMap::new();
+    for (slot, spec) in slots {
+        let target = cx
+            .global::<Mods>()
+            .0
+            .read(cx)
+            .mods
+            .get(&spec.name)
+            .cloned()
+            .context("Unknown overlay mod")?;
+        ensure!(target.source.is_some(), "Overlay mod is not approved");
+        let key = LocalKey::new(&spec.name, &spec.props)?;
+        let mut input = spec.props;
+        if input.is_null() {
+            input = json!({});
+        }
+        if let Some(object) = input.as_object_mut() {
+            object.insert("overlay".into(), json!(id.to_string()));
+        }
+        let view = layout::mount(workspace, target, input, key, Surface::Overlay, window, cx)
+            .context("Unable to mount overlay mod")?;
+        views.insert(slot, view);
+    }
     let mut position = options.anchor;
     let mut persistent = None;
     if let Some(key) = &options.key {
         let layout = saved::scope(cx).context("A saved window needs an active layout")?;
-        ensure!(
-            layer.read(cx).entries.keyed(&owner, key).is_none(),
-            "Window key already open"
-        );
         position = saved::placements(cx)
             .iter()
             .find(|p| p.owner == owner && &p.key == key)
-            .and_then(|p| p.position);
-        let record = Placement {
-            owner: owner.clone(),
-            key: key.clone(),
-            position,
-            reopen: options.reopen,
-        };
+            .and_then(|p| p.position)
+            .or(position);
+        let record = Placement::window(owner.clone(), &options, &props, position)
+            .context("Missing window key")?;
         if !options.restoring {
             saved::remember(&layout, record.clone(), cx)?;
         }
-        persistent = Some((layout, record));
+        persistent = Some((layout, record.key));
     }
-    if options.kind == Kind::Window && position.is_none() {
-        let index = layer
-            .read(cx)
-            .entries
-            .nodes
-            .iter()
-            .filter(|e| e.kind == Kind::Window)
-            .count();
-        let offset = (index % 8) as f32 * 28.;
-        position = Some([32. + offset, 48. + offset]);
+    if options.kind == Kind::Window {
+        for view in views.values() {
+            view.update(cx, |view, cx| {
+                view.placement = json!({"key":options.key,"position":position});
+                view.invalidate(Topic::Placement, cx);
+            });
+        }
     }
-    let previous = window.focused(cx);
-    let card = cx.new(|cx| FloatingMod {
-        _title: cx.observe(&view, |_, _, cx| cx.notify()),
-        view,
+    let children = views.values().map(|view| view.entity_id()).collect();
+    let card = cx.insert_entity(reservation, |cx| FloatingMod {
+        workspace: workspace.weak_handle(),
+        title: views
+            .get("")
+            .map(|view| view.read(cx).definition.manifest.name.clone())
+            .unwrap_or_else(|| definition.manifest.name.clone())
+            .into(),
+        owner: owner.clone(),
+        width: options.width,
+        height: options.height,
+        root,
+        terminals: Default::default(),
+        views,
         focus: cx.focus_handle(),
         layer: layer.downgrade(),
         position: position.map(|[x, y]| gpui::point(px(x), px(y))),
         kind: options.kind,
-        frameless: options.frameless,
+        frameless: options.frameless || matches!(options.frame, Some(saved::Frame::None)),
         persistent,
     });
     let focus = card.read(cx).focus.clone();
     layer.update(cx, |layer, cx| {
+        if let Some(key) = &options.key
+            && let Some(index) = layer
+                .entries
+                .nodes
+                .iter()
+                .position(|e| e.owner == owner && e.key.as_ref() == Some(key))
+        {
+            layer.remove(index, false, window, cx);
+        }
+        let previous = window.focused(cx);
         if !options.restoring && (options.kind != Kind::Window || layer.entries.top().is_none()) {
             window.focus(&focus, cx);
         }
@@ -259,6 +424,7 @@ pub(super) fn mount(
             owner,
             node: Card {
                 card,
+                children,
                 focus,
                 previous,
             },
@@ -268,23 +434,30 @@ pub(super) fn mount(
         cx.notify();
     });
     cx.notify();
-    Ok(())
+    Ok(id)
 }
 
 struct FloatingMod {
-    view: Entity<ModView>,
+    workspace: WeakEntity<Workspace>,
+    owner: String,
+    title: SharedString,
+    width: Option<f32>,
+    height: Option<f32>,
+    root: Option<workspace::jeg_layout::Node>,
+    terminals:
+        std::cell::RefCell<std::collections::HashMap<String, workspace::jeg_layout::Resource>>,
+    views: std::collections::HashMap<String, Entity<ModView>>,
     focus: FocusHandle,
     layer: WeakEntity<Layer>,
     kind: Kind,
     frameless: bool,
-    persistent: Option<(String, Placement)>,
+    persistent: Option<(String, String)>,
     position: Option<Point<Pixels>>,
-    _title: Subscription,
 }
 
 impl FloatingMod {
     fn close(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let id = self.view.entity_id();
+        let id = cx.entity_id();
         let _ = self.layer.update(cx, |layer, cx| {
             if let Some(index) = layer.entries.nodes.iter().position(|e| e.id == id) {
                 layer.remove(index, true, window, cx);
@@ -292,7 +465,7 @@ impl FloatingMod {
         });
     }
     fn raise(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let id = self.view.entity_id();
+        let id = cx.entity_id();
         let _ = self.layer.update(cx, |layer, cx| {
             if layer.entries.raise(id) {
                 cx.notify();
@@ -306,32 +479,69 @@ impl FloatingMod {
 impl FloatingMod {
     fn move_to(&mut self, point: Point<Pixels>, cx: &mut Context<Self>) {
         self.position = Some(point);
-        if let Some((layout, record)) = &mut self.persistent {
-            record.position = Some([point.x.as_f32(), point.y.as_f32()]);
-            if let Err(error) = saved::remember(layout, record.clone(), cx) {
-                log::warn!("{error:#}");
-            }
+        // A drag callback may still be updating the mod itself.
+        for view in self.views.values() {
+            let view = view.downgrade();
+            cx.defer(move |cx| {
+                let _ = view.update(cx, |view, cx| {
+                    view.placement["position"] = json!([point.x.as_f32(), point.y.as_f32()]);
+                    view.invalidate(Topic::Placement, cx);
+                });
+            });
+        }
+        if let Some((layout, key)) = &self.persistent {
+            saved::moved(
+                layout,
+                &self.owner,
+                key,
+                [point.x.as_f32(), point.y.as_f32()],
+                cx,
+            );
         }
         cx.notify();
     }
 }
 impl Render for FloatingMod {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let view = self.view.read(cx);
-        let title = view.definition.manifest.name.clone();
-        let generation = view.snapshot_generation;
-        let callback = view
-            .script
-            .as_ref()
+        let main = self.views.get("");
+        let title = self.title.clone();
+        let generation = main.map_or(0, |v| v.read(cx).snapshot_generation);
+        let callback = main
+            .and_then(|v| v.read(cx).script.as_ref())
             .is_some_and(|script| script.titlebar_drag);
+        let body = if let Some(root) = &self.root {
+            let mut slots: std::collections::HashMap<_, _> = self
+                .views
+                .iter()
+                .map(|(id, view)| {
+                    (
+                        id.clone(),
+                        workspace::jeg_layout::Resource {
+                            view: view.clone().into(),
+                            exclusive: None,
+                            focus: None,
+                        },
+                    )
+                })
+                .collect();
+            slots.extend(self.terminals.borrow().clone());
+            self.workspace
+                .update(cx, |workspace, cx| {
+                    saved::render_window(root, slots, workspace, window, cx)
+                })
+                .unwrap_or_else(|_| div().into_any_element())
+        } else {
+            main.unwrap().clone().into_any_element()
+        };
         let draggable = callback || self.kind == Kind::Window;
         let card = v_flex()
             .id("floating-ui-mod")
-            .key_context(super::keymap::context("UiModOverlay", &view.definition.id))
+            .key_context(super::keymap::context("UiModOverlay", &self.owner))
             .track_focus(&self.focus)
-            .w(gpui::rems(28.))
-            .max_w(window.viewport_size().width * 0.9)
-            .max_h(window.viewport_size().height * 0.8)
+            .when_some(self.width, |card, w| card.w(px(w)))
+            .when_some(self.height, |card, h| card.h(px(h)))
+            .max_w(window.viewport_size().width)
+            .max_h(window.viewport_size().height)
             .overflow_hidden()
             .occlude()
             .when(!self.frameless, |card| {
@@ -376,7 +586,7 @@ impl Render for FloatingMod {
                         let point = origin + delta;
                         if callback {
                             let weak = cx.weak_entity();
-                            overlay.view.update(cx, |view, cx| {
+                            overlay.views[""].update(cx, |view, cx| {
                                 view.drag(
                                     event.event.position,
                                     delta,
@@ -407,12 +617,18 @@ impl Render for FloatingMod {
                                 .self_stretch()
                                 .child(Label::new(title).truncate())
                                 .when(draggable, |titlebar| {
-                                    let view = self.view.downgrade();
+                                    let view = main.map(|v| v.downgrade());
                                     titlebar.cursor_grab().on_drag(
                                         ModDrag::new(cx.entity_id()),
                                         move |drag, _, window, cx| {
                                             if callback {
-                                                drag.start(&view, None, generation, window, cx)
+                                                drag.start(
+                                                    view.as_ref().unwrap(),
+                                                    None,
+                                                    generation,
+                                                    window,
+                                                    cx,
+                                                )
                                             } else {
                                                 drag.pointer_start
                                                     .set(Some(window.mouse_position()));
@@ -431,7 +647,19 @@ impl Render for FloatingMod {
                         ),
                 )
             })
-            .child(self.view.clone())
+            .child(
+                div()
+                    .id("window-body")
+                    .min_h_0()
+                    .when(self.height.is_some(), |d| d.flex_1())
+                    .child(body)
+                    .when(self.kind == Kind::Window, |body| {
+                        body.on_drag(ModDrag::new(cx.entity_id()), |drag, _, window, cx| {
+                            drag.pointer_start.set(Some(window.mouse_position()));
+                            cx.new(|_| gpui::Empty)
+                        })
+                    }),
+            )
             .when(self.kind == Kind::Window, |card| {
                 // Observe presses above occluding controls without consuming them.
                 card.child(div().absolute().inset_0().capture_any_mouse_down(

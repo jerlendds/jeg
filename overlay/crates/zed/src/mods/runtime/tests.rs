@@ -454,7 +454,7 @@ fn next_command_is_bounded_typed_and_per_copy() -> Result<()> {
     let first = script(source, &Value::Null, "{}")?;
     let other = script(source, &Value::Null, "{}")?;
     for i in 0..33 {
-        first.enqueue(&json!({"command":"jump","args":[i,false,null]}).to_string())?;
+        first.enqueue(&json!({"command":"jump","args":[i,false,null]}).to_string(), "{}")?;
     }
     assert_text(&other, "null")?;
     for i in 1..33 {
@@ -512,5 +512,17 @@ fn text_frames_validate_utf8_and_snapshot_input() -> Result<()> {
         "{}",
     )?;
     script.render("{}")?;
+    Ok(())
+}
+
+#[test]
+fn color_picker_popup_renders_in_quickjs() -> Result<()> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/mods/color-picker");
+    let sources = Arc::new(Sources::read(&root)?);
+    let props = json!({"editor":"1","version":1,
+        "match":{"raw":"#fff","color":[1,1,1,1],"start":0,"end":4}});
+    let picker = Script::new(sources, &props, "{}", Mode::Live)?;
+    picker.render("{}")?;
+    assert_eq!(picker.click(3, "{}")?[0].command, "overlay.close");
     Ok(())
 }

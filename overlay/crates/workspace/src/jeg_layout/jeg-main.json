@@ -16,10 +16,7 @@
             "id": "tabs",
             "type": "block",
             "content": {
-              "mod": "jeg-chrome",
-              "props": {
-                "region": "tabs"
-              }
+              "mod": "sheet-tabs"
             }
           },
           {
@@ -47,20 +44,14 @@
                 "id": "spaces",
                 "type": "block",
                 "content": {
-                  "mod": "jeg-chrome",
-                  "props": {
-                    "region": "spaces"
-                  }
+                  "mod": "spaces"
                 }
               },
               {
                 "id": "agents",
                 "type": "block",
                 "content": {
-                  "mod": "jeg-chrome",
-                  "props": {
-                    "region": "agents"
-                  }
+                  "mod": "agents"
                 }
               }
             ],
@@ -89,10 +80,7 @@
                 "lone": true,
                 "header": {
                   "content": {
-                    "mod": "jeg-chrome",
-                    "props": {
-                      "region": "header"
-                    }
+                    "mod": "sheet-pane"
                   },
                   "height": 34
                 }
@@ -117,10 +105,7 @@
         "id": "status",
         "type": "block",
         "content": {
-          "mod": "jeg-chrome",
-          "props": {
-            "region": "status"
-          }
+          "mod": "workspace-status"
         },
         "size": {
           "px": 36

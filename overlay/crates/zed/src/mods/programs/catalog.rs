@@ -16,6 +16,8 @@ struct Settings {
 struct Entry {
     name: Option<String>,
     icon: Option<String>,
+    #[serde(skip)]
+    image: Option<Value>,
     tint: Option<bool>,
     tile: Option<String>,
     color: Option<String>,
@@ -67,6 +69,117 @@ impl Catalog {
             ("gemini", "Gemini", "ai_gemini", "gemini"),
             ("opencode", "OpenCode", "ai_open_code", "opencode"),
             ("kiro", "Kiro", "terminal", "kiro-cli chat"),
+            ("vim", "Vim", "code", ""),
+            ("nano", "Nano", "code", ""),
+            ("emacs", "Emacs", "code", ""),
+            ("hx", "Helix", "code", ""),
+            ("micro", "Micro", "code", ""),
+            ("code", "VS Code", "code", ""),
+            ("zed", "Zed", "code", ""),
+            ("jeg", "Jeg", "code", ""),
+            ("kak", "Kakoune", "code", ""),
+            ("vi", "Vi", "code", ""),
+            ("node", "Node.js", "code", ""),
+            ("python", "Python", "code", ""),
+            ("ruby", "Ruby", "code", ""),
+            ("perl", "Perl", "code", ""),
+            ("bun", "Bun", "code", ""),
+            ("deno", "Deno", "code", ""),
+            ("php", "PHP", "code", ""),
+            ("lua", "Lua", "code", ""),
+            ("java", "Java", "code", ""),
+            ("go", "Go", "code", ""),
+            ("rustc", "Rust", "code", ""),
+            ("dotnet", ".NET", "code", ""),
+            ("julia", "Julia", "code", ""),
+            ("elixir", "Elixir", "code", ""),
+            ("scala", "Scala", "code", ""),
+            ("swift", "Swift", "code", ""),
+            ("npm", "npm", "code", ""),
+            ("yarn", "Yarn", "code", ""),
+            ("pnpm", "pnpm", "code", ""),
+            ("npx", "npx", "code", ""),
+            ("pip", "pip", "code", ""),
+            ("uv", "uv", "code", ""),
+            ("poetry", "Poetry", "code", ""),
+            ("cargo", "Cargo", "code", ""),
+            ("rustup", "rustup", "code", ""),
+            ("gradle", "Gradle", "code", ""),
+            ("mvn", "Maven", "code", ""),
+            ("make", "Make", "code", ""),
+            ("cmake", "CMake", "code", ""),
+            ("ninja", "Ninja", "code", ""),
+            ("bazel", "Bazel", "code", ""),
+            ("git", "Git", "code", ""),
+            ("gh", "GitHub CLI", "code", ""),
+            ("glab", "GitLab CLI", "code", ""),
+            ("tig", "Tig", "code", ""),
+            ("jj", "Jujutsu", "code", ""),
+            ("rg", "ripgrep", "code", ""),
+            ("fd", "fd", "code", ""),
+            ("fzf", "fzf", "code", ""),
+            ("bat", "bat", "code", ""),
+            ("eza", "eza", "code", ""),
+            ("jq", "jq", "code", ""),
+            ("yq", "yq", "code", ""),
+            ("curl", "curl", "code", ""),
+            ("wget", "Wget", "code", ""),
+            ("rsync", "rsync", "code", ""),
+            ("ssh", "SSH", "code", ""),
+            ("scp", "SCP", "code", ""),
+            ("sftp", "SFTP", "code", ""),
+            ("tmux", "tmux", "code", ""),
+            ("screen", "Screen", "code", ""),
+            ("zellij", "Zellij", "code", ""),
+            ("htop", "htop", "code", ""),
+            ("btop", "btop", "code", ""),
+            ("top", "top", "code", ""),
+            ("watch", "watch", "code", ""),
+            ("less", "less", "code", ""),
+            ("man", "man", "code", ""),
+            ("ranger", "Ranger", "code", ""),
+            ("yazi", "Yazi", "code", ""),
+            ("psql", "PostgreSQL", "code", ""),
+            ("mysql", "MySQL", "code", ""),
+            ("sqlite3", "SQLite", "code", ""),
+            ("redis-cli", "Redis", "code", ""),
+            ("mongosh", "MongoDB", "code", ""),
+            ("mariadb", "MariaDB", "code", ""),
+            ("duckdb", "DuckDB", "code", ""),
+            ("docker", "Docker", "code", ""),
+            ("podman", "Podman", "code", ""),
+            ("kubectl", "Kubernetes", "code", ""),
+            ("helm", "Helm", "code", ""),
+            ("k9s", "K9s", "code", ""),
+            ("terraform", "Terraform", "code", ""),
+            ("tofu", "OpenTofu", "code", ""),
+            ("ansible", "Ansible", "code", ""),
+            ("aws", "AWS", "code", ""),
+            ("gcloud", "Google Cloud", "code", ""),
+            ("az", "Azure", "code", ""),
+            ("fly", "Fly.io", "code", ""),
+            ("vercel", "Vercel", "code", ""),
+            ("minikube", "Minikube", "code", ""),
+            ("kind", "kind", "code", ""),
+            ("vagrant", "Vagrant", "code", ""),
+            ("pytest", "pytest", "code", ""),
+            ("jest", "Jest", "code", ""),
+            ("eslint", "ESLint", "code", ""),
+            ("prettier", "Prettier", "code", ""),
+            ("tsc", "TypeScript", "code", ""),
+            ("webpack", "Webpack", "code", ""),
+            ("next", "Next.js", "code", ""),
+            ("rails", "Rails", "code", ""),
+            ("flask", "Flask", "code", ""),
+            ("django", "Django", "code", ""),
+            ("ruff", "Ruff", "code", ""),
+            ("gcc", "GCC", "code", ""),
+            ("clang", "Clang", "code", ""),
+            ("gdb", "GDB", "code", ""),
+            ("lldb", "LLDB", "code", ""),
+            ("aider", "Aider", "code", "aider"),
+            ("goose", "Goose", "code", "goose"),
+            ("copilot", "Copilot", "code", "copilot"),
         ] {
             let entry = settings.programs.entry(id.into()).or_default();
             entry.name.get_or_insert_with(|| label.into());
@@ -111,16 +224,42 @@ impl Catalog {
                 ensure!(run.len() <= 256, "Too many arguments for {id}");
             }
         }
-        for (alias, id) in [("agent", "cursor"), ("kiro-cli", "kiro")] {
+        for (alias, id) in [
+            ("agent", "cursor"),
+            ("kiro-cli", "kiro"),
+            ("python3", "python"),
+            ("pip3", "pip"),
+            ("helix", "hx"),
+        ] {
             aliases.entry(alias.into()).or_insert_with(|| id.into());
         }
         Ok(Self { settings, aliases })
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.settings.programs.len()
+    }
+
+    pub(super) fn load_images(
+        &mut self,
+        mut read: impl FnMut(&str) -> std::io::Result<Value>,
+    ) -> Result<()> {
+        for entry in self.settings.programs.values_mut() {
+            if let Some(path) = &entry.icon
+                && (path.contains('/') || path.contains('.'))
+            {
+                entry.image = Some(read(path)?);
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn icons(&self) -> impl Iterator<Item = &str> {
         self.settings
             .programs
             .values()
+            .filter(|entry| entry.image.is_none())
             .filter_map(|entry| entry.icon.as_deref())
     }
 
@@ -184,14 +323,41 @@ impl Catalog {
         let hash = key
             .bytes()
             .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b.into()));
-        json!({
+        let mut identity = json!({
             "id": if known.is_some() { key } else { "program" },
             "name": if known.is_some() { entry.name.as_deref().unwrap_or(key) } else { key },
             "icon":entry.icon.as_deref().unwrap_or("terminal"),
             "tint":entry.tint.unwrap_or(true),
             "tile":entry.tile.clone().unwrap_or_else(||format!("#{:06x}",(hash & 0x7f7f7f) | 0x303030)),
             "color":entry.color.as_deref().unwrap_or("#ffffff"),
-        })
+        });
+        if let Some(image) = &entry.image {
+            identity["image"] = image.clone();
+        }
+        identity
+    }
+
+    pub(super) fn known_agents(
+        &self,
+        installed: Option<&[bool]>,
+        picks: Option<&std::collections::HashMap<String, u64>>,
+    ) -> Vec<Value> {
+        // Keep each result paired with the original probe slot before ranking.
+        let mut agents = self.launchers().enumerate().collect::<Vec<_>>();
+        if let Some(picks) = picks {
+            agents.sort_by_key(|(_, (id, _))| {
+                std::cmp::Reverse(picks.get(*id).copied().unwrap_or_default())
+            });
+        }
+        agents
+            .into_iter()
+            .map(|(index, (id, run))| {
+                json!({
+                    "id":id, "program":self.identity(Some(id),None,None),
+                    "run":run,"installed":installed.and_then(|bits|bits.get(index))
+                })
+            })
+            .collect()
     }
 
     pub(super) fn launchers(&self) -> impl Iterator<Item = (&str, &[String])> {

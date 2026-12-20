@@ -1,3 +1,4 @@
+pub(super) mod editor_api;
 mod schema;
 pub(super) mod snapshots;
 
@@ -301,6 +302,19 @@ fn run(
     }
     let workspace = owner.read(cx);
     match command {
+        Command::Editor(action, args) => {
+            if !caller.allows(Permission::ReadEditor) {
+                return Err(CommandError::denied());
+            }
+            return editor_api::execute(
+                action,
+                args,
+                origin.ok_or_else(CommandError::target)?.0,
+                owner,
+                window,
+                cx,
+            );
+        }
         Command::Session(args) => super::chrome::change(owner, args, window, cx)?,
         Command::List => return Ok(describe(caller)),
         Command::CheckPrograms => super::programs::check(&workspace.project().clone(), cx)?,
@@ -474,15 +488,26 @@ fn run(
         }
         Command::SetTitle(title) => window.set_window_title(&title),
         Command::Terminal(command, args) => {
-            let view = if let Some(id) = args["terminal"].as_str() {
-                panes::terminal_target(owner, id, cx)?.1
-            } else {
-                workspace
-                    .active_pane()
-                    .read(cx)
-                    .active_item()
-                    .and_then(|item| item.downcast::<terminal_view::TerminalView>())
-                    .ok_or_else(CommandError::target)?
+            let views = panes::terminal_views(workspace, cx);
+            let target = args["terminal"].as_str();
+            let matches = |view: &Entity<terminal_view::TerminalView>| {
+                target.is_none_or(|id| {
+                    view.entity_id().to_string() == id
+                        || id.strip_prefix("local/").is_some_and(|key| {
+                            view.read(cx).terminal().read(cx).service_address.as_deref()
+                                == Some(key)
+                        })
+                })
+            };
+            let view = views
+                .iter()
+                .find(|view| matches(view) && view.focus_handle(cx).is_focused(window))
+                .or_else(|| target.and_then(|_| views.iter().find(|view| matches(view))));
+            let Some(view) = view else {
+                if command == "terminal.rows" {
+                    return Ok(Value::Null);
+                }
+                return Err(CommandError::target());
             };
             return view
                 .update(cx, |view, cx| view.jeg_command(command, &args, window, cx))
@@ -530,15 +555,30 @@ fn run(
                 })
                 .ok_or_else(CommandError::target)?;
             let layer = super::overlays::layer(workspace, cx).ok_or_else(CommandError::target)?;
-            if !layer.update(cx, |layer, cx| layer.close(&definition.id, &id, window, cx)) {
+            if !layer.update(cx, |layer, cx| {
+                layer.close(&definition.id, &id, origin.map(|o| o.0), window, cx)
+            }) {
                 return Err(CommandError::target());
             }
         }
-        Command::OpenView(surface, args, direction) => {
+        Command::OpenView(surface, mut args, direction) => {
+            if surface == Surface::Overlay {
+                // User commands name the owner. In a mod the owner is implicit,
+                // so an explicit mod and a layout would specify two bodies.
+                if args.options.layout.is_some()
+                    && (!args.props.is_null()
+                        || (matches!(caller, Caller::Mod(_)) && args.mod_id.is_some()))
+                {
+                    return Err(CommandError::arguments());
+                }
+                if matches!(caller, Caller::Mod(_)) {
+                    args.options.target = args.mod_id.take();
+                }
+            }
             if !args.options.valid() {
                 return Err(CommandError::arguments());
             }
-            let mod_id = match caller {
+            let mut mod_id = match caller {
                 Caller::Mod(definition) => {
                     if args.mod_id.is_some_and(|id| id != definition.id) {
                         return Err(CommandError::denied());
@@ -547,6 +587,31 @@ fn run(
                 }
                 Caller::User => args.mod_id.ok_or_else(CommandError::arguments)?,
             };
+            // Only the bundled shell and explicit user requests can select a
+            // different modal provider. Ordinary mods remain self-only.
+            if surface == Surface::Modal {
+                let requested = if mod_id == super::chrome::ID {
+                    super::chrome::SLOTS.iter().find_map(|(name, region)| {
+                        (args.props["region"] == *region).then_some(*name)
+                    })
+                } else if matches!(caller, Caller::User) {
+                    Some(mod_id.as_str())
+                } else {
+                    None
+                };
+                if let Some(name) = requested
+                    && let Some(stock) = super::chrome::stock_props(name, &args.props)
+                {
+                    if cx.global::<Mods>().0.read(cx).mods.get(name)
+                        .is_some_and(|d| d.source.is_some() && d.still_authorized(paths::config_dir()))
+                    {
+                        mod_id = name.to_owned();
+                    } else {
+                        mod_id = super::chrome::ID.to_owned();
+                        args.props = stock;
+                    }
+                }
+            }
             let pane = if matches!(surface, Surface::Split | Surface::Tab) {
                 // A composition copy targets its own center pane, even if focus
                 // changed while queued. A detached copy never targets another pane.

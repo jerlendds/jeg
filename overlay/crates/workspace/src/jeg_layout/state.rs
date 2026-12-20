@@ -75,6 +75,23 @@ pub(super) struct Composition {
 }
 
 impl Composition {
+    pub(super) fn embedded(root: Node) -> Self {
+        let authored = Arc::new(Layout {
+            title: "Window".into(),
+            root,
+            version: 0,
+            preview: None,
+            options: Default::default(),
+            cloned_from: None,
+        });
+        Self {
+            name: String::new(),
+            resolved: Resolved::new(&authored, &Preferences::new(), &None),
+            authored,
+            clicks: Default::default(),
+        }
+    }
+
     pub fn layout(&self) -> &Layout {
         &self.resolved.layout
     }
@@ -221,7 +238,7 @@ impl Layouts {
         Ok(())
     }
 
-    fn persist(&self, state: &Saved) -> Result<()> {
+    pub(super) fn persist(&self, state: &Saved) -> Result<()> {
         if let Some(files) = &self.files {
             files.save_state(state)?;
         }
@@ -555,10 +572,42 @@ pub(super) fn filepath(name: &str) -> PathBuf {
     Path::new("layouts").join(format!("{name}.json"))
 }
 
-/// Run on any layout, click or option change.
+struct Authored(Arc<Layout>);
+
+impl PartialEq for Authored {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+// Saving a choice also changes the pending write queue and the settings
+// snapshot. Neither should trigger another render of the same layout.
+fn visible_state(cx: &App) -> Option<impl PartialEq + use<>> {
+    let layouts = cx.try_global::<Layouts>()?;
+    let name = layouts.saved.active.as_ref()?;
+    let layout = layouts.entries.get(name)?;
+    Some((
+        name.clone(),
+        Authored(layout.clone()),
+        layouts.saved.clicks.get(name).cloned(),
+        layouts.mods.clone(),
+        options::values(cx),
+        layouts.choice_error.clone().filter(|(id, _)| id == name),
+    ))
+}
+
+/// Run when the active layout, its controls or its selected choices change.
 pub fn observe<T: 'static>(
     cx: &mut Context<T>,
-    changed: impl FnMut(&mut T, &mut Context<T>) + 'static,
+    mut changed: impl FnMut(&mut T, &mut Context<T>) + 'static,
 ) {
-    cx.observe_global::<Layouts>(changed).detach();
+    let mut previous = visible_state(cx);
+    cx.observe_global::<Layouts>(move |view, cx| {
+        let next = visible_state(cx);
+        if previous != next {
+            previous = next;
+            changed(view, cx);
+        }
+    })
+    .detach();
 }

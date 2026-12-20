@@ -3,9 +3,8 @@ use super::{
     ModView, Mods, ModsPanel, Permission,
     catalog::Surface,
     commands::{CommandError, id, snapshots::Providers},
-    layout::mount,
+    layout::mount_slot,
     show_error,
-    state::LocalKey,
 };
 use anyhow::{Context as _, Result, anyhow};
 use gpui::{
@@ -79,8 +78,7 @@ fn describe(item: &dyn ItemHandle, cx: &App) -> Item {
         folder: terminal.working_directory(),
         scroll: scroll(terminal),
         program: super::programs::identity(terminal, cx),
-        agent: terminal
-            .agent()
+        agent: super::agents::state(terminal, cx)
             .report
             .as_ref()
             .map(|report| workspace::jeg_panes::Agent {
@@ -187,24 +185,24 @@ fn header(
     window: &Window,
     cx: &mut App,
 ) -> Option<Entity<ModView>> {
-    let registry = cx.global::<Mods>().0.read(cx);
-    let definition = registry.mods.get(&slot.name)?.clone();
-    definition.source.as_ref()?;
-    if let Some(header) = panel.read(cx).headers.get(&pane.pane) {
-        return Some(header.view.clone());
-    }
-    // IDs last for one session. Keep them out of the key of saved state.
-    let key = LocalKey::new(&definition.id, &slot.props).ok()?;
-    let props = header_props(&slot.props, pane.pane, pane.terminal.clone());
-    let view = mount(
+    let cached = panel
+        .read(cx)
+        .headers
+        .get(&pane.pane)
+        .map(|h| h.view.clone());
+    // Pane and terminal IDs last for one session. Keep them out of saved state.
+    let view = mount_slot(
         workspace,
-        definition,
-        props,
-        key,
+        slot,
+        cached.as_ref(),
         Surface::Header,
+        |props| header_props(&props, pane.pane, pane.terminal.clone()),
         window,
         cx,
     )?;
+    if cached.as_ref() == Some(&view) {
+        return Some(view);
+    }
     panel.update(cx, |panel, _| {
         let header = Header {
             slot: slot.clone(),
@@ -223,6 +221,61 @@ fn header_props(authored: &Value, pane: EntityId, terminal: Option<String>) -> V
     Value::Object(props)
 }
 
+pub(super) fn terminal_views(workspace: &Workspace, cx: &App) -> Vec<Entity<TerminalView>> {
+    let panel = workspace.panel::<TerminalPanel>(cx);
+    let dock = panel
+        .as_ref()
+        .map(|panel| panel.read(cx).panes())
+        .unwrap_or_default();
+    let mut views = workspace
+        .center_panes()
+        .into_iter()
+        .chain(dock)
+        .flat_map(|pane| pane.read(cx).items_of_type::<TerminalView>())
+        .collect::<Vec<_>>();
+    if let Some(panel) = workspace.panel::<agent_ui::AgentPanel>(cx)
+        && let Some(view) = panel.read(cx).visible_terminal_view()
+        && !views.contains(view)
+    {
+        views.push(view.clone());
+    }
+    views
+}
+
+pub(super) fn terminals(workspace: &Workspace, window: &Window, cx: &App) -> Value {
+    let mut rows = terminal_views(workspace, cx)
+        .into_iter()
+        .map(|view| {
+            let terminal = view.read(cx).terminal().read(cx);
+            let view_id = id(view.entity_id());
+            let address = terminal
+                .service_address
+                .as_ref()
+                .map(|key| format!("local/{key}"))
+                .unwrap_or_else(|| view_id.clone());
+            let content = terminal.last_content();
+            let selection = content.selection.map(|range| {
+                let history = content.total_lines.saturating_sub(content.screen_lines);
+                let point = |p: terminal::Point| {
+                    serde_json::json!({
+                        "row":history.saturating_add_signed(p.line as isize), "col":p.column
+                    })
+                };
+                serde_json::json!({"start":point(range.start),"end":point(range.end)})
+            });
+            serde_json::json!({
+                "selection":selection,
+                "address":address, "view":view_id, "cwd":terminal.working_directory(),
+                "focused":view.focus_handle(cx).contains_focused(window,cx),
+                "block":jeg_layout::contains_view(workspace,view.entity_id()),
+            })
+        })
+        .collect::<Vec<_>>();
+    #[cfg(target_os = "linux")]
+    super::agents::service::append_terminals(&mut rows, cx);
+    Value::Array(rows)
+}
+
 /// Focus a terminal where a layout shows it, or else in its pane.
 pub(super) fn terminal_target(
     owner: &Entity<Workspace>,
@@ -232,7 +285,12 @@ pub(super) fn terminal_target(
     let workspace = owner.read(cx);
     let find = |pane: &Entity<Pane>| {
         let mut views = pane.read(cx).items_of_type::<TerminalView>();
-        let view = views.find(|view| id(view.entity_id()) == terminal)?;
+        let view = views.find(|view| {
+            id(view.entity_id()) == terminal
+                || terminal.strip_prefix("local/").is_some_and(|key| {
+                    view.read(cx).terminal().read(cx).service_address.as_deref() == Some(key)
+                })
+        })?;
         Some((pane.clone(), view))
     };
     let center = workspace.center_panes().into_iter().find_map(find);
@@ -313,7 +371,7 @@ pub(super) fn open_terminal(
                 .and_then(|item| describe(item.as_ref(), cx).folder)
         })
         .or_else(|| terminal_view::default_working_directory(workspace, cx));
-    let task = if let Some(id) = launcher {
+    let task = if let Some(id) = launcher.clone() {
         let argv = super::programs::launch(project.read(cx), &id, cx)?;
         let mut task = spawn(argv, project.read(cx).first_project_directory(cx))
             .ok_or_else(CommandError::arguments)?;
@@ -337,6 +395,11 @@ pub(super) fn open_terminal(
                     let opened = terminal.and_then(|terminal| {
                         add_terminal(workspace, terminal, pane, direction, name, window, cx)
                     });
+                    if opened.is_ok()
+                        && let Some(id) = launcher
+                    {
+                        super::programs::picked(&project, id, cx);
+                    }
                     if let Err(error) = opened.context("Couldn't open a terminal") {
                         show_error(workspace, error, cx);
                     }

@@ -2,9 +2,9 @@ export { memo } from "@jeg/elements";
 import { list, RowHeights, ScrollHandle } from "@jeg/elements";
 export { RowHeights, ScrollHandle };
 export function uniform_list(...args) { return list(div, ...args); }
-export function virtual_list(handle, count, rowHeight, height, row, revision) {
-  if (count instanceof RowHeights) return list(div, handle, count.length, count, rowHeight, height, row);
-  return uniform_list(handle, count, rowHeight, height, row, revision);
+export function virtual_list(handle, count, ...args) {
+  if (count instanceof RowHeights) return list(div, handle, count.length, count, ...args);
+  return uniform_list(handle, count, ...args);
 }
 
 export class View {}
@@ -38,6 +38,19 @@ function points(value, name) {
   return value.map(item => number(item, name));
 }
 
+// The embedded QuickJS runtime has no RegExp support.
+function validDragPath(path) {
+  if (typeof path !== "string" || !path || path.length > 4096) return false;
+  const drive = path.charCodeAt(0) | 32;
+  if (!path.startsWith("/") && !(drive >= 97 && drive <= 122 && path[1] === ":" &&
+      (path[2] === "/" || path[2] === "\\"))) return false;
+  for (const ch of path) {
+    const code = ch.codePointAt(0);
+    if (code < 32 || (code >= 127 && code <= 159)) return false;
+  }
+  return true;
+}
+
 class Element {
   constructor(column = false) {
     this.column = column;
@@ -51,6 +64,30 @@ class Element {
   child(value) { this.items.push(value); return this; }
   children(values) { for (const value of values) this.child(value); return this; }
   when(condition, build) { return condition ? build(this) ?? this : this; }
+  track_focus(handle) {
+    if (!Number.isSafeInteger(handle?.id) || !Number.isSafeInteger(handle.revision))
+      throw new TypeError("Expected a focus handle");
+    this.focusHandle = handle;
+    this.key ??= "focus-" + handle.id;
+    return this.focusable();
+  }
+  stop_propagation() { this.stop = true; return this; }
+  drag_paths(paths, { on = null } = {}) {
+    if (on != null && on !== "local" && (typeof on !== "string" ||
+        !on.startsWith("remote-") || on.length <= 7 || on.length > 27 ||
+        [...on.slice(7)].some(c => c < "0" || c > "9")))
+      throw new Error("Expected a project machine id");
+    this.machine = on === "local" ? null : on;
+    if (!Array.isArray(paths) || !paths.length || paths.length > 16 || !paths.every(validDragPath))
+      throw new TypeError("Expected absolute paths without control characters");
+    this.paths = [...paths];
+    return this;
+  }
+  on_window_mouse_move(handler) { return this.on("window_mouse_move", handler); }
+  on_window_mouse_up(button, handler) { this.windowUp = button; return this.on("window_mouse_up", handler); }
+  on_mouse_down(button, handler) { this.down = button; return this.on("mouse_down", handler); }
+  on_mouse_up(button, handler) { this.up = button; return this.on("mouse_up", handler); }
+  on_hover(handler) { return this.on("hover", (e, cx) => handler(e.inside, cx)); }
   focusable() { this.focusTarget = true; return this; }
   track_scroll(handle) {
     if (!(handle instanceof ScrollHandle)) throw new TypeError("Expected a ScrollHandle");
@@ -152,6 +189,12 @@ class Canvas extends Element {
 
   draw(op) { this.drawing.ops.push(op); return this; }
 
+  gradient(x, y, w, h, angle, from, to) {
+    return this.draw({
+      op: "gradient", at: points([x, y, w, h], "gradient"), angle: number(angle, "gradient"),
+      from: color(from, "gradient"), to: color(to, "gradient"),
+    });
+  }
   rect(x, y, w, h, fill, { radius = 0, hatch = false } = {}) {
     return this.draw({
       op: "rect", at: points([x, y, w, h], "rect"), color: color(fill, "rect"),
@@ -172,6 +215,12 @@ class Canvas extends Element {
   }
 }
 
+for (const type of ["mouse_move", "key_down", "key_up", "drop", "pinch", "scroll_wheel", "size_change"]) {
+  Element.prototype["on_" + type] = function(handler) {
+    return this.on(({ scroll_wheel: "wheel", size_change: "size" })[type] ?? type, handler);
+  };
+}
+
 export function div() { return new Element(); }
 export function h_flex() { return new Element().items_center(); }
 export function v_flex() { return new Element(true); }
@@ -184,7 +233,21 @@ export function icon(name) {
   return element;
 }
 
-// Raw pixels only. No file paths, remote URLs or compressed image decoders.
+import * as host from "@jeg/host";
+
+// Load from a command-capable callback and retain the resulting element.
+export async function image(path) {
+  try {
+    const result = await host.call("files.asset", { path, image: true });
+    if (!result.ok) throw new Error(result.error.message);
+    const { width, height, pixels } = result.value;
+    return asset(width, height, pixels);
+  } catch (error) {
+    return div().child("Image unavailable: " + String(error.message).slice(0, 160));
+  }
+}
+export const svg = image;
+
 export function asset(width, height, pixels) {
   if (![width, height].every(n => Number.isInteger(n) && n > 0 && n <= 64) ||
       !Array.isArray(pixels) || pixels.length !== width * height) throw new RangeError("Invalid pixel asset");
@@ -199,6 +262,13 @@ export { button, checkbox, toggle, input, textarea, markdown, code, editor } fro
 
 export function programIcon(program) {
   // The embedded QuickJS runtime has no RegExp intrinsic.
+  if (program.image) {
+    const { width, height, pixels } = program.image;
+    const colors = program.tint
+      ? pixels.map(pixel => program.color.slice(0, 7) + pixel.slice(7))
+      : pixels;
+    return div().bg(program.tile).child(asset(width, height, colors));
+  }
   const name = program.icon;
   const named = typeof name === "string" && name.length > 0 &&
     [...name].every((ch, i) => (ch >= "a" && ch <= "z") ||

@@ -274,9 +274,8 @@ impl Script {
         serde_json::from_str(&json).context("Invalid UI output")
     }
 
-    pub fn enqueue(&self, payload: &str) -> Result<()> {
-        self.vm
-            .call(|cx| self.enqueue.clone().restore(&cx)?.call((payload,)))
+    pub fn enqueue(&self, payload: &str, snapshot: &str) -> Result<Vec<Request>> {
+        self.requests(|cx| self.enqueue.clone().restore(&cx)?.call((payload, snapshot)))
     }
 
     pub fn render(&self, snapshot: &str) -> Result<Node> {

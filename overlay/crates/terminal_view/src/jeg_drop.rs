@@ -3,7 +3,40 @@ use util::rel_path::RelPath;
 
 mod upload;
 
+// Separate from OS drops so releasing over a non-terminal cannot open a file.
+pub struct ModPaths {
+    pub paths: Vec<PathBuf>,
+    pub machine: Option<String>,
+}
+
 impl TerminalView {
+    pub(crate) fn drop_mod_paths(
+        &mut self,
+        drag: &ModPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(project) = self.project.upgrade() else {
+            return;
+        };
+        if self.read_only {
+            return;
+        }
+        let remote = project.read(cx).is_via_remote_server();
+        match drag.machine.as_deref() {
+            None if remote => {
+                self.offer_remote_copy(project, &drag.paths, window, cx);
+            }
+            None if project.read(cx).is_local() => {
+                self.add_paths_to_terminal(&drag.paths, window, cx);
+            }
+            Some(id) if remote && id == format!("remote-{}", project.entity_id().as_u64()) => {
+                self.add_paths_to_terminal(&drag.paths, window, cx);
+            }
+            _ => {}
+        }
+    }
+
     pub(crate) fn offer_remote_copy(
         &self,
         project: Entity<Project>,

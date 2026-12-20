@@ -1,6 +1,7 @@
 use super::{
     appearance::{
-        Border, Corners, Fill, FocusLook, Frame, Padding, Shadow, ThemeChoice, Titlebar, within,
+        Border, Corners, Fill, FocusLook, Frame, Padding, Paint, Shadow, ThemeChoice, Titlebar,
+        within,
     },
     options::Declarations,
 };
@@ -20,6 +21,7 @@ pub struct Layout {
     pub version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<String>,
+    #[serde(deserialize_with = "read_root")]
     pub root: Node,
     #[serde(default, skip_serializing_if = "Declarations::is_empty")]
     pub options: Declarations,
@@ -44,7 +46,18 @@ pub enum Kind {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Divider {
+    pub width: f32,
+    pub color: Paint,
+    pub hover: Option<Paint>,
+    pub active: Option<Paint>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Node {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overlays: Vec<Node>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub floating: Option<super::overlays::Float>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -66,6 +79,10 @@ pub struct Node {
     pub optional: bool,
     #[serde(default)]
     pub dividers: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub divider: Option<Divider>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resizable: Option<bool>,
     #[serde(default)]
     pub active: Option<String>,
     #[serde(default)]
@@ -236,7 +253,87 @@ pub(super) fn valid_id(id: &str) -> bool {
         })
 }
 
+// Decode each node separately so errors in untagged content retain the
+// author's path, including indices in shorthand floating lists.
+fn read_root<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Node, D::Error> {
+    read_node(Value::deserialize(input)?, "$.root", 0).map_err(serde::de::Error::custom)
+}
+
+fn read_node(mut value: Value, path: &str, depth: usize) -> Result<Node> {
+    ensure!(depth <= 12, "{path}: layout tree is too deep");
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("{path}: expected a node"))?;
+    let children = object.remove("children");
+    let overlays = if object.get("floating").is_some_and(Value::is_array) {
+        ensure!(
+            !object.contains_key("overlays"),
+            "{path}: duplicate floating lists"
+        );
+        object.remove("floating")
+    } else {
+        object.remove("overlays")
+    };
+    if let Some(kind) = object.get("type") {
+        serde_json::from_value::<Kind>(kind.clone())
+            .map_err(|error| anyhow::anyhow!("{path}.type: {error}"))?;
+    }
+    let mut node: Node =
+        serde_json::from_value(value).map_err(|error| anyhow::anyhow!("{path}: {error}"))?;
+    for (key, list, target) in [
+        ("children", children, &mut node.children),
+        ("floating", overlays, &mut node.overlays),
+    ] {
+        let Some(list) = list else { continue };
+        let Value::Array(list) = list else {
+            anyhow::bail!("{path}.{key}: expected an array")
+        };
+        for (index, mut item) in list.into_iter().enumerate() {
+            let location = format!("{path}.{key}[{index}]");
+            if key == "floating"
+                && let Some(block) = item.as_object_mut()
+            {
+                block.entry("type").or_insert_with(|| Value::from("block"));
+                if !block.contains_key("floating") {
+                    let mut spec = serde_json::Map::new();
+                    for field in ["edge", "align", "peek", "offset", "width", "height"] {
+                        if let Some(value) = block.remove(field) {
+                            spec.insert(field.into(), value);
+                        }
+                    }
+                    block.insert("floating".into(), Value::Object(spec));
+                }
+            }
+            target.push(read_node(item, &location, depth + 1)?);
+        }
+    }
+    Ok(node)
+}
+
 impl Layout {
+    /// Guide examples are root nodes. Keep metadata and options at file scope.
+    pub fn parse(mut value: Value, name: &str) -> Result<Self> {
+        if value.get("type").is_some() && value.get("root").is_none() {
+            let options = value
+                .as_object_mut()
+                .and_then(|object| object.remove("options"));
+            // Report paths relative to the actual input, before wrapping it.
+            let root = read_node(value, "$", 0)?;
+            return Ok(Self {
+                title: name.to_owned(),
+                version: 0,
+                preview: None,
+                root,
+                options: options
+                    .map(serde_json::from_value)
+                    .transpose()?
+                    .unwrap_or_default(),
+                cloned_from: None,
+            });
+        }
+        Ok(serde_json::from_value(value)?)
+    }
+
     pub fn validate(&self) -> Result<()> {
         ensure!(
             !self.title.trim().is_empty() && self.title.len() <= 100,
@@ -281,7 +378,7 @@ impl Layout {
 }
 
 impl Node {
-    fn validate<'a>(
+    pub(super) fn validate<'a>(
         &'a self,
         depth: usize,
         ids: &mut BTreeSet<&'a str>,
@@ -301,11 +398,11 @@ impl Node {
         self.validate_window(depth == 0)?;
         if let Some(float) = self.floating {
             ensure!(
-                depth == 1
+                depth > 0
                     && self.kind == Kind::Block
                     && !matches!(self.content, Some(Content::Editor { .. }))
                     && !self.window_drag,
-                "only non-editor blocks directly under the root axis can float"
+                "only non-editor blocks without window_drag can float"
             );
             float.validate()?;
         }
@@ -321,6 +418,14 @@ impl Node {
                 self.content.as_ref().is_some_and(Content::is_project_panel),
                 "panel_mode requires Files or Changes"
             );
+        }
+        for overlay in &self.overlays {
+            ensure!(
+                overlay.floating.is_some() && overlay.overlays.is_empty(),
+                "invalid floating block {}",
+                overlay.id
+            );
+            overlay.validate(depth + 1, ids, editors)?;
         }
         if self.kind == Kind::Block {
             ensure!(
@@ -359,6 +464,10 @@ impl Node {
                 self.id
             );
             for child in &self.children {
+                ensure!(
+                    child.floating.is_none() || (depth == 0 && self.kind != Kind::Stack),
+                    "floating children require a root axis"
+                );
                 child.validate(depth + 1, ids, editors)?;
             }
         }
@@ -374,6 +483,14 @@ impl Node {
             self.id
         );
         self.size.validate()?;
+        ensure!(
+            matches!(self.kind, Kind::Row | Kind::Column)
+                || (self.divider.is_none() && self.resizable.is_none()),
+            "divider and resizable require an axis"
+        );
+        if let Some(divider) = &self.divider {
+            within("divider width", Some(divider.width), 256.)?;
+        }
         ensure!(
             self.gap.is_none() || matches!(self.kind, Kind::Row | Kind::Column),
             "only rows and columns accept gap"
@@ -417,7 +534,7 @@ impl Node {
 
     pub(super) fn visit(&self, visit: &mut impl FnMut(&Self)) {
         visit(self);
-        for child in &self.children {
+        for child in self.children.iter().chain(&self.overlays) {
             child.visit(visit);
         }
     }
@@ -437,7 +554,10 @@ impl Node {
         if self.id == id {
             Some(self)
         } else {
-            self.children.iter().find_map(|child| child.find(id))
+            self.children
+                .iter()
+                .chain(&self.overlays)
+                .find_map(|child| child.find(id))
         }
     }
 
@@ -447,6 +567,7 @@ impl Node {
         } else {
             self.children
                 .iter_mut()
+                .chain(&mut self.overlays)
                 .find_map(|child| child.find_mut(id))
         }
     }

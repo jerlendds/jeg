@@ -1,4 +1,4 @@
-import { begin, observe, statePending, subscribe } from "@jeg/host";
+import { begin, call, observe, statePending, subscribe } from "@jeg/host";
 import { waitCommand, cancelWait } from "@jeg/queue";
 
 // Capture the operations that enforce scope and queue lifetime before mod code runs.
@@ -19,6 +19,22 @@ const jobs = new Map();
 let count = 0;
 let nextId = 0;
 let dirty = false;
+let nextFocus = 0;
+function focus_handle() {
+  const id = ++nextFocus;
+  let revision = 0;
+  return freeze({
+    id,
+    get revision() { return revision; },
+    focus() {
+      if (rendering) throw new Error("Request focus outside render");
+      revision++;
+      dirty = true;
+    }
+  });
+}
+let initialized = false;
+let rendering = false;
 let checking = false;
 let closing = false;
 let closed = false;
@@ -98,6 +114,7 @@ function spawn(callback) {
 export function setChecking(value) { checking = value; }
 
 export function scope(context, phase, invoke, requests) {
+  if (phase === "init") initialized = true;
   let active = true;
   const current = () => {
     if (!active) throw new Error("Mod callback context has expired");
@@ -105,6 +122,7 @@ export function scope(context, phase, invoke, requests) {
   const data = parse(context);
   const maySchedule = phase === "event" || phase === "init" || phase === "job";
   const cx = freeze({
+    focus_handle() { current(); return focus_handle(); },
     get visible() { current(); observe("visibility"); return data.visible === true; },
     get now() { current(); return data.now ?? 0; },
     subscribe(topic) { current(); subscribe(topic); },
@@ -142,10 +160,12 @@ export function scope(context, phase, invoke, requests) {
 
   let result;
   begin(data, requests, phase);
+  rendering = phase === "render";
   try {
     result = invoke(cx);
   } finally {
     active = false;
+    rendering = false;
     begin(undefined, undefined);
   }
   if (maySchedule && result !== undefined) track(result, undefined);
@@ -163,6 +183,7 @@ export function fireJob(id, context, requests) {
 
 export function close(view) {
   closing = true;
+  mapEach(folders, group => mapEach(group.listeners, listener => listener.cancel()));
   mapEach(tasks, (_, id) => cancelTask(id));
   mapClear(jobs);
   count = 0;
@@ -193,4 +214,83 @@ export function pending(consume) {
   const result = stringify({ jobs: queue, dirty, closed, writes, topics, toJSON: undefined });
   if (consume) dirty = false;
   return result;
+}
+
+// Only named profiles can reach the native effect runner.
+export function execute(name, ...extra) {
+  return new NativePromise((done, reject) => {
+    if (checking || closing || rendering || !initialized) throw new Error("effect-disabled");
+    if (extra.length || typeof name !== "string" || !name.length || name.length > 128)
+      throw new TypeError("Expected one approved effect name");
+    schedule(0, (_, result) => {
+      if (result.error) reject(new Error(result.error));
+      else done(result);
+    }, name);
+  });
+}
+
+const folders = new Map();
+let subscribers = 0;
+
+function changes(path, before, after) {
+  const paths = [];
+  for (const name of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    if (stringify(before[name]) === stringify(after[name])) continue;
+    if (paths.length === 32) return [path];
+    paths.push(path ? path + "/" + name : name);
+  }
+  return paths;
+}
+
+export function watchFolder(path) {
+  let cancel = () => {};
+  const promise = new NativePromise((done, reject) => {
+    if (checking || closing || rendering || !initialized) throw new Error("watch-disabled");
+    if (typeof path !== "string") throw new TypeError("Expected a project folder");
+    if (subscribers >= 64) throw new Error("Folder subscriber limit exceeded");
+    let group = mapGet(folders, path);
+    if (!group) {
+      group = { listeners: new Map() };
+      const poll = async () => {
+        const result = await call("files.watch", { path });
+        if (mapGet(folders, path) !== group) return;
+        if (!result.ok) {
+          mapEach(group.listeners, listener => listener.fail(result.error));
+          return;
+        }
+        if (group.previous) {
+          const paths = changes(path, group.previous, result.value);
+          if (paths.length) {
+            mapEach(group.listeners, listener => listener.finish([...paths]));
+            return;
+          }
+        }
+        group.previous = result.value;
+        try {
+          group.job = schedule(1000, poll);
+        } catch (error) {
+          mapEach(group.listeners, listener => listener.fail(error));
+        }
+      };
+      group.job = schedule(0, poll);
+      mapSet(folders, path, group);
+    }
+    function release() {
+      if (!mapDelete(group.listeners, done)) return false;
+      subscribers--;
+      if (!group.listeners.size) {
+        remove(group.job);
+        mapDelete(folders, path);
+      }
+      return true;
+    }
+    function finish(paths) { if (release()) done(paths); }
+    cancel = () => finish([]);
+    mapSet(group.listeners, done, {
+      cancel, finish, fail(error) { if (release()) reject(error); },
+    });
+    subscribers++;
+  });
+  promise.cancel = cancel;
+  return promise;
 }

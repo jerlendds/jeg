@@ -308,6 +308,9 @@ fn open_view(
         definition.still_authorized(paths::config_dir()),
         "UI mod is no longer approved or installed"
     );
+    if action.surface == Surface::Overlay {
+        return overlays::mount(definition, props, options, workspace, window, cx);
+    }
     let local_key = LocalKey::new(&definition.id, &props)?;
     let project = workspace.project().downgrade();
     let owner = cx.entity().downgrade();
@@ -405,7 +408,7 @@ fn open_view(
                 focus: cx.focus_handle(),
             });
         }
-        Surface::Overlay => overlays::mount(view, options, workspace, window, cx)?,
+        Surface::Overlay => unreachable!(),
         Surface::Layout | Surface::Header => {
             bail!("Layout views must be opened by a composition")
         }
@@ -598,6 +601,8 @@ impl Render for ModsPanel {
 }
 
 struct ModView {
+    decorations: commands::editor_api::Session,
+    failed_override: Option<Arc<Definition>>,
     focus: FocusHandle,
     definition: Arc<Definition>,
     workspace: WeakEntity<Workspace>,
@@ -609,6 +614,7 @@ struct ModView {
     visibility_subscriptions: Vec<Subscription>,
     pane_focus_subscriptions: Vec<Subscription>,
     subscribed_panes: Vec<EntityId>,
+    placement: Value,
     host_snapshots: serde_json::Map<String, Value>,
     surface: Surface,
     window: AnyWindowHandle,
@@ -713,6 +719,7 @@ impl ModView {
             }
         });
         let release = cx.on_release(|view, cx| {
+            view.decorations.clear(cx);
             if let Some((script, definition)) = view.take_script() {
                 cx.spawn(async move |_| finish_script(script, definition).await)
                     .detach();
@@ -738,11 +745,13 @@ impl ModView {
             visibility_subscriptions: Vec::new(),
             pane_focus_subscriptions: Vec::new(),
             subscribed_panes: Vec::new(),
+            placement: Value::Null,
             host_snapshots: Default::default(),
             surface,
             window,
             visible: false,
             jobs: Queue::new(),
+            decorations: Default::default(),
             runtime_generation: 0,
             elements: Default::default(),
             active_drag: false,
@@ -751,6 +760,7 @@ impl ModView {
             controls: Default::default(),
             tree: None,
             dirty: false,
+            failed_override: None,
             error: None,
             _project_subscription: None,
             _release: release,
@@ -803,6 +813,7 @@ impl ModView {
         self.tree = Some(tree);
         self.error = None;
         self.dirty = true; // The staged render did not have a live window.
+        self.decorations.clear(cx);
         self.runtime_generation += 1;
         self.snapshot_generation += 1;
         self.active_drag = false;
@@ -854,9 +865,18 @@ impl ModView {
         )
     }
 
-    fn snapshot(&self, visible: bool, window: &Window, cx: &App) -> (String, Option<Value>) {
+    fn snapshot(
+        &self,
+        visible: bool,
+        window: &Window,
+        cx: &App,
+    ) -> (String, serde_json::Map<String, Value>) {
+        // Each turn owns one immutable capture, even while another window renders.
+        static REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let mut snapshot = json!({
             "visible": visible,
+            "revision": REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            "placement": self.placement,
             "now": now_ms(),
             "host": self.host_data(Some(window), cx, |_| true),
             "commands": commands::describe(Caller::Mod(&self.definition)),
@@ -870,9 +890,7 @@ impl ModView {
         let serialized = snapshot.to_string();
         (
             serialized,
-            snapshot["host"]
-                .as_object_mut()
-                .and_then(|host| host.remove("panes")),
+            std::mem::take(snapshot["host"].as_object_mut().unwrap()),
         )
     }
 
@@ -901,7 +919,12 @@ impl ModView {
             cx.subscribe_in(
                 &owner,
                 window,
-                |view, _, event: &workspace::Event, window, cx| {
+                |view, owner, event: &workspace::Event, window, cx| {
+                    match event {
+                        workspace::Event::ActiveItemChanged | workspace::Event::PaneRemoved => view.active_editor_changed(&owner, cx),
+                        workspace::Event::ItemRemoved { item_id } => view.editor_event("closed", Some(*item_id), cx),
+                        _ => {}
+                    }
                     if matches!(
                         event,
                         workspace::Event::ActiveItemChanged
@@ -953,15 +976,25 @@ impl ModView {
         let visible = self.is_visible(window, cx);
         if self.visible != visible {
             self.visible = visible;
+            if visible && let Some(owner) = self.workspace.upgrade() {
+                self.active_editor_changed(&owner, cx);
+            }
             self.invalidate(Topic::Visibility, cx);
         }
-        if self.topics.contains(Topic::Focus) {
+        if self.watches_focus() {
             self.observe_pane_focus(window, cx);
         }
         let current = self.host_data(Some(window), cx, |topic| {
             topic != Topic::Diagnostics && self.topics.contains(topic)
         });
-        let is_changed = |name: &str, value: &Value| {
+        if self.host_changed(&current) && self.authorized(cx) {
+            self.dirty = true;
+            cx.notify();
+        }
+    }
+
+    fn host_changed(&self, current: &serde_json::Map<String, Value>) -> bool {
+        current.iter().any(|(name, value)| {
             let previous = self.host_snapshots.get(name);
             if name != "panes" || previous == Some(value) {
                 return previous != Some(value);
@@ -969,11 +1002,18 @@ impl ModView {
             // Scroll positions change with each row of output.
             let settled = workspace::jeg_panes::settled;
             previous.cloned().map(settled) != Some(settled(value.clone()))
-        };
-        if current.iter().any(|(name, value)| is_changed(name, value)) && self.authorized(cx) {
-            self.dirty = true;
-            cx.notify();
-        }
+        })
+    }
+
+    fn watches_focus(&self) -> bool {
+        [
+            Topic::Focus,
+            Topic::Panes,
+            Topic::Terminals,
+            Topic::Features,
+        ]
+        .into_iter()
+        .any(|topic| self.topics.contains(topic))
     }
 
     fn observe_pane_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -981,9 +1021,11 @@ impl ModView {
             return;
         };
         let panes = owner.read(cx).center_panes();
+        let terminals = panes::terminal_views(owner.read(cx), cx);
         let ids = panes
             .iter()
             .map(|pane| pane.entity_id())
+            .chain(terminals.iter().map(|view| view.entity_id()))
             .collect::<Vec<_>>();
         if self.subscribed_panes == ids {
             return;
@@ -991,9 +1033,28 @@ impl ModView {
         let handles = panes
             .iter()
             .map(|pane| pane.focus_handle(cx))
+            .chain(terminals.iter().map(|view| view.focus_handle(cx)))
             .collect::<Vec<_>>();
         self.subscribed_panes = ids;
         self.pane_focus_subscriptions.clear();
+        for view in terminals {
+            let terminal = view.read(cx).terminal().clone();
+            self.pane_focus_subscriptions.push(cx.subscribe_in(
+                &terminal,
+                window,
+                |view, _, event: &terminal::Event, window, cx| {
+                    if matches!(
+                        event,
+                        terminal::Event::TitleChanged
+                            | terminal::Event::SelectionsChanged
+                            | terminal::Event::BreadcrumbsChanged
+                            | terminal::Event::CloseTerminal
+                    ) {
+                        view.editor_changed(window, cx);
+                    }
+                },
+            ));
+        }
         for handle in handles {
             self.pane_focus_subscriptions.push(cx.on_focus_in(
                 &handle,
@@ -1142,6 +1203,7 @@ impl ModView {
     }
 
     fn unload(&mut self, cx: &mut Context<Self>) {
+        self.decorations.clear(cx);
         self.runtime_generation += 1;
         self.snapshot_generation += 1;
         self.active_drag = false;
@@ -1150,6 +1212,9 @@ impl ModView {
         self.controls = Default::default();
         self.tree = None;
         self._project_subscription = None;
+        if matches!(self.surface, Surface::Layout | Surface::Header) {
+            cx.refresh_windows();
+        }
         self.error = Some("Mod unloaded: its files or approval are unavailable.".into());
         cx.notify();
     }
@@ -1339,7 +1404,7 @@ impl ModView {
     ) -> Result<()> {
         self.mount_controls(&tree, window, cx)?;
         self.snapshot_generation += 1;
-        self.elements.reconcile(&tree);
+        self.elements.reconcile(&tree, window, cx);
         if self.elements.has_scroll() {
             let generation = self.snapshot_generation;
             cx.on_next_frame(window, move |view, _, cx| {
@@ -1386,6 +1451,7 @@ impl ModView {
                 children,
             } => {
                 let generation = self.snapshot_generation;
+                let stop = bindings.stop;
                 let playback = motion::Playback {
                     motion: motion.as_ref(),
                     active: self.visible && !cx.reduce_motion(),
@@ -1438,6 +1504,7 @@ impl ModView {
                         ui::ToggleState::Unselected
                     };
                     let handler = cx.listener(move |view, _: &ui::ToggleState, window, cx| {
+                        if stop { cx.stop_propagation(); }
                         view.element_event(index, generation, json!({"type":"click"}), window, cx);
                     });
                     let id = SharedString::from(key.clone());
@@ -1489,6 +1556,7 @@ impl ModView {
                                     .hover(|style| style.bg(cx.theme().colors().element_hover))
                             })
                             .on_click(cx.listener(move |view, _, window, cx| {
+                                if stop { cx.stop_propagation(); }
                                 view.element_event(
                                     index,
                                     generation,

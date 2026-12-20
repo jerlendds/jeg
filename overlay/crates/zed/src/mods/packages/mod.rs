@@ -1,4 +1,4 @@
-//! Explicit, offline sharing. Package metadata never enters the script loader.
+//! Explicit sharing. Package metadata never enters the script loader.
 use super::{catalog, cli, config};
 use anyhow::{Context as _, Result, bail, ensure};
 use archive::Files;
@@ -13,6 +13,7 @@ use std::{
 };
 
 mod archive;
+mod github;
 mod install;
 #[cfg(test)]
 mod tests;
@@ -104,6 +105,31 @@ fn rewrite(value: &mut Value, mods: &Names, layouts: &Names, source: &Files) -> 
     Ok(())
 }
 
+// Freeze inferred IDs before export so moving an archive cannot change its identity.
+fn normalize(files: &mut Files, id: &str) -> Result<()> {
+    archive::component(id)?;
+    if let Some(layout) = files.remove("layout.json") {
+        ensure!(
+            !files.keys().any(|p| p.starts_with("layouts/")),
+            "ambiguous layout"
+        );
+        files.insert(format!("layouts/{id}.json"), layout);
+    }
+    let mods: Vec<_> = files
+        .keys()
+        .filter_map(|p| p.strip_prefix("mods/")?.strip_suffix("/mod.json"))
+        .collect();
+    let layouts: Vec<_> = files
+        .keys()
+        .filter_map(|p| p.strip_prefix("layouts/")?.strip_suffix(".json"))
+        .collect();
+    let manifest = json!({"version":1,"id":id,"mods":mods,"layouts":layouts,
+        "effects":["Undeclared. Inspect the recipe and scripts before installing."]});
+    files.insert("package.json".into(), serde_json::to_vec(&manifest)?);
+    ensure!(files.len() <= 512, "too many files");
+    Ok(())
+}
+
 struct Plan {
     files: Files,
     review: Value,
@@ -130,6 +156,11 @@ fn plan(root: &Path, mut source: Files) -> Result<Plan> {
     let mut grants: BTreeSet<_> = catalog::grants(root)?.into_keys().collect();
     grants.insert(catalog::BUILTIN_ID.into());
     grants.insert(super::chrome::ID.into());
+    grants.extend(
+        super::chrome::SLOTS
+            .iter()
+            .map(|&(name, _)| name.to_owned()),
+    );
     ensure!(
         catalog::mod_dirs(root)?.len() + package.mods.len() <= catalog::MAX_DISK_MODS,
         "mod catalog capacity exceeded"
@@ -167,7 +198,10 @@ fn plan(root: &Path, mut source: Files) -> Result<Plan> {
         requests.insert(new, request);
     }
     let mut slots = mods.clone();
-    for builtin in [catalog::BUILTIN_ID, super::chrome::ID] {
+    for builtin in [catalog::BUILTIN_ID, super::chrome::ID]
+        .into_iter()
+        .chain(super::chrome::SLOTS.iter().map(|&(name, _)| name))
+    {
         slots
             .entry(builtin.into())
             .or_insert_with(|| builtin.into());
@@ -179,15 +213,14 @@ fn plan(root: &Path, mut source: Files) -> Result<Plan> {
                 .context("missing layout")?,
         )?;
         rewrite(&mut layout, &slots, &layouts, &source)?;
-        serde_json::from_value::<workspace::jeg_layout::Layout>(layout.clone())?.validate()?;
+        workspace::jeg_layout::Layout::parse(layout.clone(), new)?.validate()?;
         let data = serde_json::to_vec_pretty(&layout)?;
         ensure!(data.len() <= 1 << 20, "oversized layout");
         files.insert(format!("layouts/{new}.json"), data);
     }
-    let mut keys: Value =
+    let keys: Value =
         serde_json::from_slice(&source.remove("keys.json").unwrap_or_else(|| b"{}".to_vec()))?;
-    rewrite(&mut keys, &mods, &layouts, &source)?;
-    install::validate_keys(&keys)?;
+    let keys = install::suggestions(keys, &mods, &layouts, &source)?;
     let preview = source.remove("preview.png");
     if let Some(png) = &preview {
         ensure!(
@@ -205,7 +238,7 @@ fn plan(root: &Path, mut source: Files) -> Result<Plan> {
     }
     let review = json!({"package":package.id,"mods":mods,"layouts":layouts,"requests":requests,
         "hostEffects":effects,"authorDeclaredEffects":package.effects,"recipe":recipe,"previewBytes":preview.as_ref().map(Vec::len),
-        "suggestions":keys,"files":files.keys().collect::<Vec<_>>(),
+        "suggestions":keys.get("global").cloned().unwrap_or_else(|| json!({})),"suggestedSections":keys,"files":files.keys().collect::<Vec<_>>(),
         "warning":"Checks execute untrusted JavaScript in QuickJS. No OS sandbox. No grants or layout activation. Keys may override native shortcuts."});
     Ok(Plan {
         files,
@@ -248,31 +281,21 @@ pub(super) fn run(args: impl Iterator<Item = OsString>, root: &Path) -> Result<V
     if action == "uninstall" {
         return install::remove(root, input.to_str().context("invalid ID")?);
     }
-    let mut source = archive::load(&input)?;
-    // Older distribution folders may carry a single unnamed layout.
-    // Normalize before export so renaming the downloaded file is harmless.
-    if input.is_dir() && !source.contains_key("package.json") && source.contains_key("layout.json")
-    {
-        let id = input
-            .file_name()
-            .and_then(|s| s.to_str())
-            .context("missing folder ID")?;
-        archive::component(id)?;
-        let mods: BTreeSet<_> = source
-            .keys()
-            .filter_map(|name| name.strip_prefix("mods/")?.strip_suffix("/mod.json"))
-            .collect();
-        let manifest = json!({"version":1,"id":id,"mods":mods,"layouts":[id],
-            "effects":["Undeclared in legacy folder. Inspect the recipe and scripts before installing."]});
-        let layout = source.remove("layout.json").context("missing layout")?;
-        ensure!(
-            source
-                .insert(format!("layouts/{id}.json"), layout)
-                .is_none(),
-            "ambiguous layout"
-        );
-        source.insert("package.json".into(), serde_json::to_vec(&manifest)?);
-    }
+    let source = if let Some(url) = input.to_str().filter(|s| s.starts_with("https://")) {
+        github::load(url, github::get)?
+    } else {
+        let mut files = archive::load(&input)?;
+        if input.is_dir() && !files.contains_key("package.json") {
+            let path = input.canonicalize()?;
+            normalize(
+                &mut files,
+                path.file_name()
+                    .and_then(|s| s.to_str())
+                    .context("missing folder ID")?,
+            )?;
+        }
+        files
+    };
     let plan = plan(root, source.clone())?;
     match action.to_str() {
         Some("review") => Ok(plan.review),

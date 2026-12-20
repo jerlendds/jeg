@@ -96,6 +96,16 @@ fn terminal_grants_are_independent() {
             "terminal.scroll",
             json!({"terminal":"1","lines":-4}),
         ),
+        (
+            ReadTerminal,
+            "terminal.rows",
+            json!({"terminal":"1","from":0,"count":129}),
+        ),
+        (
+            ControlTerminal,
+            "terminal.right_click",
+            json!({"to":"menu"}),
+        ),
         (ReadTerminal, "terminal.snapshot", json!({"terminal":"1"})),
         (TerminalCopy, "terminal.copy", json!({"terminal":"1"})),
         (
@@ -232,6 +242,65 @@ async fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut Vis
 }
 
 #[gpui::test]
+async fn floating_selection_uses_keyboard_focus(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx).await;
+    let (_, floating) = add_item(&workspace, cx);
+    floating.update(cx, |view, cx| {
+        view.set_custom_title(Some("drawer".into()), cx)
+    });
+    let (_, active) = add_item(&workspace, cx);
+    let address = id(floating.entity_id());
+    let execute_user = |command: &str, args: Value, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            execute(
+                Caller::User,
+                request(command, args),
+                &workspace,
+                window,
+                cx,
+                None,
+            )
+        })
+        .unwrap()
+    };
+    cx.update(|_, cx| {
+        let layout = json!({"title":"Fixture","root":{"type":"row","id":"root","children":[
+            {"id":"editor","type":"block","content":{"tab":"active"}},
+            {"id":"drawer","type":"block","content":{"terminal":"drawer"},
+             "floating":{"width":320,"height":180,"edge":"bottom","peek":12}}
+        ]}});
+        jeg_layout::apply(Path::new("layouts/float.json"), Some(&layout), cx).unwrap();
+        jeg_layout::execute("layout.switch", json!({"name":"float"}), cx).unwrap();
+    });
+    cx.run_until_parked();
+    execute_user("pane.focus", json!({"terminal":address}), cx);
+    cx.run_until_parked();
+    execute_user(
+        "terminal.select",
+        json!({"at":{"row":0,"col":0},"to":{"row":0,"col":2}}),
+        cx,
+    );
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        for (view, selected) in [(&floating, true), (&active, false)] {
+            let terminal = view.read(cx).terminal().clone();
+            terminal.update(cx, |t, cx| {
+                t.sync(terminal::MouseInputMode::ReportToTerminal, window, cx);
+                assert_eq!(t.last_content().selection.is_some(), selected);
+            });
+        }
+    });
+    assert_eq!(
+        execute_user(
+            "terminal.rows",
+            json!({"terminal":"local/gone","from":0,"count":1}),
+            cx
+        ),
+        Value::Null
+    );
+}
+
+#[gpui::test]
 async fn terminal_blocks_and_headers_target_the_right_pane(cx: &mut TestAppContext) {
     let (workspace, cx) = open_workspace(cx).await;
     let (left, shell) = add_item(&workspace, cx);
@@ -308,6 +377,19 @@ async fn terminal_blocks_and_headers_target_the_right_pane(cx: &mut TestAppConte
     run("pane.focus", terminal, cx).unwrap();
     cx.update(|window, cx| {
         assert!(other.focus_handle(cx).contains_focused(window, cx));
+        let rows = terminals(workspace.read(cx), window, cx);
+        let focused = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["focused"] == true)
+            .unwrap();
+        assert_eq!(focused["address"], id(other.entity_id()));
+        assert_eq!(focused["block"], true);
+        assert_eq!(
+            focused["cwd"],
+            json!(other.read(cx).terminal().read(cx).working_directory())
+        );
     });
     let facts = panes(cx);
     assert_eq!([&facts[0]["focused"], &facts[1]["focused"]], [false, false]);
@@ -338,6 +420,13 @@ async fn terminal_blocks_and_headers_target_the_right_pane(cx: &mut TestAppConte
     let terminal = json!({ "terminal": id(shell.entity_id()) });
     run("pane.focus", terminal, cx).unwrap();
     assert_eq!(panes(cx)[0]["focused"], true);
+    cx.update(|window, cx| {
+        let rows = terminals(workspace.read(cx), window, cx);
+        assert_eq!(rows[0]["address"], id(shell.entity_id()));
+        assert_eq!(rows[0]["focused"], true);
+        assert_eq!(rows[0]["block"], false);
+        assert_eq!(rows[1]["focused"], false);
+    });
 }
 
 #[test]
@@ -366,6 +455,7 @@ fn launcher_commands_require_terminal_access() {
 
 #[gpui::test]
 async fn split_mod_can_read_its_own_pane(cx: &mut TestAppContext) {
+    use crate::zed::mods::{layout::mount, state::LocalKey};
     let (workspace, cx) = open_workspace(cx).await;
     let (left, _shell) = add_item(&workspace, cx);
     // Use the bundled identity so the fixture needs no user grants on disk.
@@ -457,4 +547,62 @@ fn guide_aliases_respect_grants() {
         check(&[TerminalInput], "terminal.paste", json!({})),
         Err(CommandError::arguments())
     );
+}
+
+#[gpui::test]
+async fn slow_link_handler_resumes_default_navigation(cx: &mut TestAppContext) {
+    use crate::zed::mods::{catalog::BUILTIN_ID, links};
+    use terminal::MaybeNavigationTarget;
+
+    let (workspace, cx) = open_workspace(cx).await;
+    let (_, view) = add_item(&workspace, cx);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("link.js"),
+        "export function handleLink() { while (true) {} }",
+    )
+    .unwrap();
+    let mut sources = Sources::single(include_str!("../project-health/main.js"));
+    sources.load_link(dir.path()).unwrap();
+    let url = "https://example.org/slow";
+    cx.update(|window, cx| {
+        let layout = json!({"title":"Links","root":{"type":"row","id":"root","children":[
+            {"id":"side","type":"block","content":{"mod":BUILTIN_ID},"size":{"px":200}},
+            {"id":"editor","type":"block","content":{"tab":"active"}}
+        ]}});
+        jeg_layout::apply(Path::new("layouts/links.json"), Some(&layout), cx).unwrap();
+        jeg_layout::execute("layout.switch", json!({"name":"links"}), cx).unwrap();
+        let registry = cx.global::<Mods>().0.clone();
+        registry.update(cx, |registry, _| {
+            let mut manifest = crate::zed::mods::catalog::parse_manifest(
+                BUILTIN_ID,
+                include_str!("../project-health/mod.json"),
+            )
+            .unwrap();
+            manifest.permissions.push(Permission::TerminalLinks);
+            manifest.links =
+                serde_json::from_value(json!([{"kind":"url","pattern":"slow"}])).unwrap();
+            registry.mods.insert(
+                BUILTIN_ID.into(),
+                Arc::new(Definition {
+                    id: BUILTIN_ID.into(),
+                    manifest,
+                    source: Some(Arc::new(sources)),
+                }),
+            );
+        });
+        view.update(cx, |view, cx| {
+            assert!(links::open(
+                &MaybeNavigationTarget::Url(url.into()),
+                url,
+                view.terminal(),
+                &workspace.downgrade(),
+                window,
+                cx,
+            ));
+        });
+    });
+    assert_eq!(cx.opened_url(), None);
+    cx.run_until_parked();
+    assert_eq!(cx.opened_url().as_deref(), Some(url));
 }

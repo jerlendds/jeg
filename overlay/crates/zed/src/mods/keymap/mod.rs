@@ -1,5 +1,5 @@
 use super::{Caller, Mods, Request, commands};
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use gpui::{Action, App, Global, KeyBinding, KeyBindingContextPredicate, KeyContext};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -35,7 +35,19 @@ pub(in crate::zed) fn merge(native: &mut Vec<KeyBinding>, cx: &mut App) {
     maps.native = Some(native.clone());
     // Last-good bindings win ties. An otherwise unbound invalid shortcut
     // must report the error instead of typing a key into the shell.
-    native.splice(..0, maps.rejected.iter().cloned());
+    let rejected = maps
+        .rejected
+        .iter()
+        .filter(|bad| {
+            !maps
+                .custom
+                .iter()
+                .chain(native.iter())
+                .any(|good| good.keystrokes() == bad.keystrokes())
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    native.splice(..0, rejected);
     native.extend_from_slice(&maps.custom);
 }
 
@@ -64,17 +76,56 @@ struct Invalid {
     message: String,
 }
 
-type Layer = BTreeMap<String, Target>;
+type Layer = BTreeMap<String, Value>;
 
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Default)]
 struct File {
-    #[serde(rename = "defaults")]
-    _defaults: Option<u32>,
     global: Layer,
     layouts: BTreeMap<String, Layer>,
     terminal: Layer,
     mods: BTreeMap<String, Layer>,
+}
+
+impl File {
+    fn parse(value: &Value) -> Result<Self> {
+        let mut file = Self::default();
+        let sections = value.as_object().context("keys.json: expected an object")?;
+        // Load nested sections first, independent of JSON member order.
+        for (name, layers) in [("layouts", &mut file.layouts), ("mods", &mut file.mods)] {
+            if let Some(nested) = sections.get(name) {
+                for (id, layer) in nested
+                    .as_object()
+                    .with_context(|| format!("{name}: expected an object"))?
+                {
+                    layers.insert(
+                        id.clone(),
+                        serde_json::from_value(layer.clone())
+                            .with_context(|| format!("{name}.{id}"))?,
+                    );
+                }
+            }
+        }
+        for (name, value) in sections {
+            let layer = match name.as_str() {
+                "defaults" => {
+                    serde_json::from_value::<Option<u32>>(value.clone()).context("defaults")?;
+                    continue;
+                }
+                "layouts" | "mods" => continue,
+                "global" => &mut file.global,
+                "terminal" => &mut file.terminal,
+                _ => match name.split_once(':') {
+                    Some(("layout", id)) => file.layouts.entry(id.into()).or_default(),
+                    Some(("mod", id)) => file.mods.entry(id.into()).or_default(),
+                    _ => bail!("Unknown keys.json section {name}"),
+                },
+            };
+            layer.extend(
+                serde_json::from_value::<Layer>(value.clone()).with_context(|| name.clone())?,
+            );
+        }
+        Ok(file)
+    }
 }
 
 #[derive(Deserialize)]
@@ -176,29 +227,32 @@ pub(super) fn context(surface: &'static str, id: &str) -> KeyContext {
 
 fn compile(value: Option<&Value>, cx: &App) -> Result<(Vec<KeyBinding>, Vec<KeyBinding>)> {
     let preset = uses_defaults(value);
-    let file: File = serde_json::from_value(if preset {
-        json!({"global":{"secondary-shift-f12":"app.palette"}})
+    let file = if preset {
+        File::parse(&json!({"global":{"secondary-shift-f12":"app.palette"}}))?
     } else {
-        value.cloned().unwrap_or_default()
-    })?;
+        File::parse(value.context("Missing keys.json")?)?
+    };
     let mut bindings = Vec::new();
     let mut rejected = Vec::new();
-    let mut add = |predicate: String, layer: Layer, terminal: bool| -> Result<()> {
+    let mut add = |section: &str, predicate: String, layer: Layer| -> Result<()> {
         let context = std::rc::Rc::new(KeyBindingContextPredicate::parse(&predicate)?);
         for (key, target) in layer {
             ensure!(
                 bindings.len() + rejected.len() < 2048,
-                "Too many key bindings"
+                "{section}.{key}: too many key bindings"
             );
             ensure!(
                 key.split_whitespace().count() == 1,
-                "Expected one keystroke: {key}"
+                "{section}.{key}: expected one keystroke"
             );
-            let (action, destination) = match target.action(terminal, cx) {
+            let (action, destination) = match serde_json::from_value::<Target>(target)
+                .context("invalid binding")
+                .and_then(|target| target.action(section, cx))
+            {
                 Ok(action) => (action, &mut bindings),
                 Err(error) => {
                     let invalid = Invalid {
-                        message: format!("keys.json ({predicate}, {key}): {error:#}"),
+                        message: format!("keys.json {section}.{key}: {error:#}"),
                     };
                     (invalid.boxed_clone(), &mut rejected)
                 }
@@ -214,7 +268,7 @@ fn compile(value: Option<&Value>, cx: &App) -> Result<(Vec<KeyBinding>, Vec<KeyB
                 context.clone()
             };
             let binding = KeyBinding::load(&key, action, Some(scope), true, None, cx)
-                .map_err(|error| anyhow::anyhow!("{key}: {error}"))?;
+                .map_err(|error| anyhow::anyhow!("{section}.{key}: {error}"))?;
             destination.push(binding);
         }
         Ok(())
@@ -225,15 +279,19 @@ fn compile(value: Option<&Value>, cx: &App) -> Result<(Vec<KeyBinding>, Vec<KeyB
     } else {
         "Workspace"
     };
-    add(global.into(), file.global, false)?;
+    add("global", global.into(), file.global)?;
     for (name, layer) in file.layouts {
-        ensure!(!name.is_empty(), "Missing layout name");
-        add(workspace::jeg_layout::key_context_id(&name), layer, false)?;
+        ensure!(!name.trim().is_empty(), "layout: missing layout name");
+        add(
+            &format!("layout:{name}"),
+            workspace::jeg_layout::key_context_id(&name),
+            layer,
+        )?;
     }
-    add("Terminal".into(), file.terminal, true)?;
+    add("terminal", "Terminal".into(), file.terminal)?;
     for (id, layer) in file.mods {
-        validate_id(&id)?;
-        add(format!("jeg_mod == {id}"), layer, false)?;
+        validate_id(&id).with_context(|| format!("mod:{id}"))?;
+        add(&format!("mod:{id}"), format!("jeg_mod == {id}"), layer)?;
     }
     Ok((bindings, rejected))
 }
@@ -250,11 +308,41 @@ fn uses_defaults(value: Option<&Value>) -> bool {
 }
 
 impl Target {
-    fn action(self, terminal: bool, cx: &App) -> Result<Box<dyn Action>> {
+    fn action(self, section: &str, cx: &App) -> Result<Box<dyn Action>> {
+        let terminal = section == "terminal";
         let (command, args) = match self {
-            Self::Literal(raw) => match raw.split_once(' ') {
+            Self::Literal(raw) if raw == "terminal" => {
+                return Self::Pass { passthrough: true }.action(section, cx);
+            }
+            Self::Literal(raw) if raw.starts_with("send:") => {
+                return Self::Send {
+                    text: raw[5..].into(),
+                }
+                .action(section, cx);
+            }
+            Self::Literal(ref raw)
+                if let Some(id) = section.strip_prefix("mod:")
+                    && let Some(command) =
+                        raw.strip_prefix(id).and_then(|s| s.strip_prefix('.'))
+                    && !command.contains([' ', ':']) =>
+            {
+                return Self::Deliver {
+                    id: id.into(),
+                    command: command.into(),
+                    args: Value::Null,
+                }
+                .action(section, cx);
+            }
+            Self::Literal(raw) => match raw.split_once([' ', ':']) {
                 Some((command, literal)) => {
-                    (command.to_owned(), commands::literal(command, literal)?)
+                    let args = match command {
+                        "pane.split" => json!({"direction": literal}),
+                        "space.select" | "tab.select" | "agent.select" => {
+                            json!({"index": literal.parse::<u64>().context("expected a numeric index")?})
+                        }
+                        _ => commands::literal(command, literal)?,
+                    };
+                    (command.to_owned(), args)
                 }
                 None => (raw, Value::Null),
             },
@@ -367,6 +455,46 @@ mod tests {
     }
 
     #[gpui::test]
+    fn guide_and_nested_sections_share_one_binding(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let config = json!({
+                "layout:review": {"f8":"app.settings"},
+                "layouts": {"review":{"f8":"app.palette","f9":"space.select:1"}},
+                "mod:notes": {"f8":"notes.jump"},
+                "mods": {"notes":{"f8":"app.palette"}},
+                "terminal": {"f8":"terminal","f9":"send:hello world"},
+                "global": {"f10":"pane.split:right","f11":"window.set_title:{work}"}
+            });
+            let (bindings, rejected) = compile(Some(&config), cx).unwrap();
+            assert!(rejected.is_empty(), "{rejected:?}");
+            assert_eq!(bindings.len(), 7);
+            apply(Some(&config), cx).unwrap();
+            let mut native = compile(Some(&json!({"global":{"f8":"app.palette"}})), cx)
+                .unwrap()
+                .0;
+            merge(&mut native, cx);
+            let map = Keymap::new(native);
+            let mut root = KeyContext::parse("Workspace").unwrap();
+            root.add(workspace::jeg_layout::key_context_id("review"));
+            let key = Keystroke::parse("f8").unwrap();
+            let (hits, _) = map.bindings_for_input(&[key.clone()], &[root.clone()]);
+            assert!(hits[0].action().partial_eq(&zed_actions::OpenSettings));
+            let (hits, _) = map.bindings_for_input(&[key], &[root, context("UiMod", "notes")]);
+            assert!(hits[0].action().partial_eq(&Deliver {
+                id: "notes".into(),
+                command: "jump".into(),
+                args: Value::Null
+            }));
+            assert_eq!(
+                hits.iter()
+                    .filter(|b| b.action().as_any().is::<Deliver>())
+                    .count(),
+                1
+            );
+        });
+    }
+
+    #[gpui::test]
     fn defaults_leave_text_and_terminal_keys_alone(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let map = Keymap::new(compile(None, cx).unwrap().0);
@@ -438,13 +566,20 @@ mod tests {
                         .partial_eq(compile(Some(&good), cx).unwrap().0[0].action())
                 );
             }
-            let bad = json!({"terminal":{"f10":"window.set_visible false"}});
-            assert!(apply(Some(&bad), cx).is_err());
+            let bad = json!({"terminal":{"f8":{"command":42},"f9":"window.set_visible false"}});
+            let error = apply(Some(&bad), cx).unwrap_err();
+            assert!(error.to_string().contains("terminal.f8"));
             let mut merged = Vec::new();
             merge(&mut merged, cx);
+            assert_eq!(merged.len(), 2);
+            assert!(
+                merged[1]
+                    .action()
+                    .partial_eq(cx.global::<Maps>().custom[0].action())
+            );
             let map = Keymap::new(merged);
             let (actions, _) = map.bindings_for_input(
-                &[Keystroke::parse("f10").unwrap()],
+                &[Keystroke::parse("f9").unwrap()],
                 &[
                     KeyContext::parse("Workspace").unwrap(),
                     KeyContext::parse("Terminal").unwrap(),

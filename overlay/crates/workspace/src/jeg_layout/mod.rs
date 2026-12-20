@@ -29,6 +29,7 @@ use std::{
 /// An extension can supply a live view for a slot without owning the workspace
 /// renderer. Exclusive ownership also reserves a containing native view (e.g.
 /// the agent panel when one of its terminals is mounted in a block).
+#[derive(Clone)]
 pub struct Resource {
     pub view: AnyView,
     pub exclusive: Option<EntityId>,
@@ -37,6 +38,7 @@ pub struct Resource {
 }
 
 pub struct Providers {
+    pub window_claims: fn(&Workspace, &mut Window, &mut App) -> std::collections::HashSet<EntityId>,
     pub visible_panel: fn(&Workspace, EntityId, &mut Window, &mut App),
     pub reconcile: fn(&Workspace, Option<(&str, &Layout)>, &mut App),
     pub resolve: fn(&Workspace, &str, &Content, &mut Window, &mut App) -> Option<Resource>,
@@ -115,7 +117,10 @@ pub fn apply(path: &Path, json: Option<&Value>, cx: &mut App) -> Result<()> {
     let Some(name) = path.file_stem().and_then(|name| name.to_str()) else {
         return Ok(());
     };
-    let layout: Option<Layout> = json.cloned().map(serde_json::from_value).transpose()?;
+    let layout: Option<Layout> = json
+        .cloned()
+        .map(|value| Layout::parse(value, name))
+        .transpose()?;
     let unsupported = layout
         .as_ref()
         .map(Layout::unsupported_options)
@@ -241,7 +246,10 @@ pub fn register(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
         edit(workspace, cx, |layouts| {
             layouts.set(
                 action.name.as_deref(),
-                serde_json::from_value(action.layout.clone())?,
+                Layout::parse(
+                    action.layout.clone(),
+                    action.name.as_deref().unwrap_or("Layout"),
+                )?,
             )
         });
     });
@@ -325,6 +333,12 @@ pub(crate) fn with_editor_path<R>(cx: &App, read: impl FnOnce(&[&Node]) -> R) ->
 #[cfg(test)]
 mod tests;
 
+pub fn names(cx: &App) -> Vec<String> {
+    cx.try_global::<Layouts>()
+        .map(|layouts| layouts.entries.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
 /// Invoke a layout operation from an already-authorized host dispatcher.
 pub fn execute(command: &str, args: Value, cx: &mut App) -> Result<Value> {
     if command == "layout.list" {
@@ -351,7 +365,7 @@ pub fn execute(command: &str, args: Value, cx: &mut App) -> Result<Value> {
                 let action: Set = serde_json::from_value(args)?;
                 layouts.set(
                     action.name.as_deref(),
-                    serde_json::from_value(action.layout)?,
+                    Layout::parse(action.layout, action.name.as_deref().unwrap_or("Layout"))?,
                 )
             }
             "layout.show" => layouts.hidden(&serde_json::from_value::<Show>(args)?.id, Some(false)),

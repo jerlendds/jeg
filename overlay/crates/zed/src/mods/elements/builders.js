@@ -14,13 +14,14 @@ export function withCache(render) {
   }
 }
 
-function reuse(key, version, build) {
+function reuse(key, version, build, itemVersion) {
   if (!building) throw new Error("Expected a render");
   if (building.has(key)) throw new Error("Duplicate memo key");
   if (building.size >= 2048) throw new RangeError("Too many cached elements");
   building.set(key, null);
   const old = committed.get(key);
-  const entry = old && Object.is(old.version, version) ? old : { version, element: build() };
+  const entry = old && Object.is(old.version, version) && Object.is(old.itemVersion, itemVersion)
+    ? old : { version, itemVersion, element: build() };
   building.set(key, entry);
   return entry.element;
 }
@@ -35,7 +36,17 @@ export function memo(key, version, build) {
 let metrics = {};
 export function updateMetrics(json) { metrics = JSON.parse(json); }
 
+let nextScroll = 0;
 export class ScrollHandle {
+  static new() { return new ScrollHandle("scroll-" + ++nextScroll); }
+  scroll_to_item(index) { this.scrollToItem(index); }
+  scroll_to(x, y) { this.scrollTo(x, y); }
+  offset() { const { x, y } = this.metrics(); return { x, y }; }
+  viewport_size() { const { width, height } = this.metrics(); return { width, height }; }
+  content_size() {
+    const { width, height, maxX, maxY } = this.metrics();
+    return { width: width + maxX, height: height + maxY };
+  }
   constructor(id) {
     if (typeof id !== "string" || !id || id.length > 256) throw new TypeError("Expected a scroll id");
     this.id = id;
@@ -80,35 +91,59 @@ function firstVisible(count, top, y) {
   return lo;
 }
 
-export function list(div, handle, count, rowHeight, height, row, revision) {
-  const variable = rowHeight instanceof RowHeights;
+export function list(div, handle, count, size, viewport, row, revision, options = {}) {
+  const { axis = "y", overscan = 0, key, itemRevision } = options;
+  const horizontal = axis === "x";
+  if ((!horizontal && axis !== "y") || !Number.isInteger(overscan) || overscan < 0 || overscan > 256 ||
+      (key !== undefined && typeof key !== "function") ||
+      (itemRevision !== undefined && typeof itemRevision !== "function"))
+    throw new RangeError("Invalid list options");
+  const variable = size instanceof RowHeights;
   if (!(handle instanceof ScrollHandle) || !Number.isInteger(count) || count < 0 || count > 100000 ||
-      (variable ? count !== rowHeight.length :
-        !Number.isFinite(rowHeight) || rowHeight < 1 || rowHeight > 10000 ||
-        count * rowHeight > 8000000 || Math.ceil(height / rowHeight) > 255) ||
-      !Number.isFinite(height) || height <= 0 || height > 10000 ||
+      (variable ? count !== size.length :
+        !Number.isFinite(size) || size < 1 || size > 10000 ||
+        count * size > 8000000 || Math.ceil(viewport / size) > 255) ||
+      !Number.isFinite(viewport) || viewport <= 0 || viewport > 10000 ||
       typeof row !== "function") throw new RangeError("Invalid list dimensions or renderer");
-  const top = variable ? i => rowHeight.offset(i) : i => i * rowHeight;
-  const extent = top(count);
-  const root = div().track_scroll(handle).h(height).flex_none().overflow_hidden();
-  root.column = true;
+  const start = variable ? i => size.offset(i) : i => i * size;
+  const extent = start(count);
+  const root = div().track_scroll(handle).flex_none().overflow_hidden();
+  root.column = !horizontal;
+  if (horizontal) root.w(viewport);
+  else root.h(viewport);
   root.rows = () => {
     const item = handle.target?.item;
-    const offset = item === undefined ? handle.target?.y ?? handle.metrics().y : top(Math.min(count, item));
-    const y = Math.max(0, Math.min(offset, extent - height));
-    if (handle.target) handle.scrollTo(0, y);
-    const first = firstVisible(count, top, y);
+    const offset = item === undefined ? handle.target?.[axis] ?? handle.metrics()[axis] : start(Math.min(count, item));
+    const position = Math.max(0, Math.min(offset, extent - viewport));
+    if (handle.target) handle.scrollTo(horizontal ? position : 0, horizontal ? 0 : position);
+    let first = firstVisible(count, start, position);
     let end = first;
-    while (end < count && top(end) < y + height) {
+    while (end < count && start(end) < position + viewport) {
       if (++end - first > 256) throw new RangeError("Too many visible rows");
     }
+    first = Math.max(0, first - overscan);
+    end = Math.min(count, end + overscan);
+    if (end - first > 256) throw new RangeError("Too many rows including overscan");
     const content = div().flex_none();
-    content.extent = extent;
+    if (horizontal) content.horizontalExtent = extent;
+    else content.extent = extent;
+    const keys = new Set();
     for (let i = first; i < end; i++) {
-      const child = revision === undefined ? row(i) :
-        reuse("row:" + handle.id + ":" + i, revision, () => row(i));
-      const cell = div().id("row-" + i).absolute().w("100%").h(top(i + 1) - top(i)).overflow_hidden().child(child);
-      cell.rowTop = top(i);
+      const id = key ? key(i) : String(i);
+      if (typeof id !== "string" || !id || id.length > 252 || keys.has(id))
+        throw new Error("Invalid or duplicate list key");
+      keys.add(id);
+      const child = revision === undefined && !itemRevision ? row(i) :
+        reuse("row:" + JSON.stringify([handle.id, axis, id]), revision, () => row(i), itemRevision?.(i));
+      const length = start(i + 1) - start(i);
+      const cell = div().id("row-" + id).absolute().overflow_hidden().child(child);
+      if (horizontal) {
+        cell.w(length).h("100%");
+        cell.rowLeft = start(i);
+      } else {
+        cell.w("100%").h(length);
+        cell.rowTop = start(i);
+      }
       content.child(cell);
     }
     return [content];

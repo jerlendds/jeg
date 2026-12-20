@@ -20,8 +20,21 @@ struct LayoutOptionsSetting(Saved);
 
 impl Settings for LayoutOptionsSetting {
     fn from_settings(content: &SettingsContent) -> Self {
-        Self(content.workspace.layout_options.clone().unwrap_or_default())
+        Self(preferences(content))
     }
+}
+
+fn preferences(content: &SettingsContent) -> Saved {
+    let mut saved = content.workspace.layouts.clone().unwrap_or_default();
+    if let Some(native) = &content.workspace.layout_options {
+        for (name, choices) in native {
+            saved
+                .entry(name.clone())
+                .or_default()
+                .extend(choices.clone());
+        }
+    }
+    saved
 }
 
 #[derive(Clone, Debug)]
@@ -183,7 +196,17 @@ pub(in super::super) fn save(cx: &mut App) {
         let layout = write.layout().to_owned();
         let done =
             settings::update_settings_file_with_completion(fs.clone(), cx, move |content, _| {
-                write.apply(content.workspace.layout_options.get_or_insert_default());
+                if let Write::Copy { from, to } = &write {
+                    if let Some(source) = preferences(content).remove(from) {
+                        content
+                            .workspace
+                            .layout_options
+                            .get_or_insert_default()
+                            .insert(to.clone(), source);
+                    }
+                } else {
+                    write.apply(content.workspace.layout_options.get_or_insert_default());
+                }
             });
         cx.spawn(async move |cx| {
             let result = done

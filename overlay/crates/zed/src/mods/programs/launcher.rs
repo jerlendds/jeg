@@ -102,6 +102,10 @@ impl Inventory {
         Self::Ready(Instant::now(), bits.bytes().map(|b| b == b'1').collect())
     }
 
+    pub fn needs_probe(&self) -> bool {
+        !matches!(self, Self::Pending) && self.current().is_none()
+    }
+
     pub fn current(&self) -> Option<&[bool]> {
         match self {
             Self::Ready(time, bits) if time.elapsed() < Duration::from_secs(60) => Some(bits),

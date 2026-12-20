@@ -166,6 +166,12 @@ pub struct Drawing {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Op {
+    Gradient {
+        at: [f32; 4],
+        angle: f32,
+        from: Hsla,
+        to: Hsla,
+    },
     Rect {
         at: [f32; 4],
         color: Hsla,
@@ -227,6 +233,15 @@ impl Drawing {
         let place = |x: f32, y: f32| bounds.origin + point(px(x * scale[0]), px(y * scale[1]));
         for op in &self.ops {
             match op {
+                Op::Gradient { at: [x, y, w, h], angle, from, to } => {
+                    let area = Bounds::new(place(*x, *y), size(px(w * scale[0]), px(h * scale[1])));
+                    let background = gpui::linear_gradient(
+                        *angle,
+                        gpui::linear_color_stop(*from, 0.),
+                        gpui::linear_color_stop(*to, 1.),
+                    );
+                    window.paint_quad(fill(area, background));
+                }
                 Op::Rect {
                     at: [x, y, w, h],
                     color,

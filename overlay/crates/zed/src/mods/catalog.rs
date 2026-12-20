@@ -67,6 +67,14 @@ pub enum Permission {
     ReadWorkspace,
     #[serde(rename = "panes.read")]
     ReadPanes,
+    #[serde(rename = "editor.read")]
+    ReadEditor,
+    #[serde(rename = "editor.background")]
+    EditorBackground,
+    #[serde(rename = "editor.decorate")]
+    DecorateEditor,
+    #[serde(rename = "editor.write")]
+    WriteEditor,
     #[serde(rename = "window.read")]
     ReadWindow,
     #[serde(rename = "settings.read")]

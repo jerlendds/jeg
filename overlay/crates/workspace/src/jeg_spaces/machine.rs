@@ -12,6 +12,7 @@ pub(crate) struct RemoteSession {
     subscription: Option<Subscription>,
     reconnecting: bool,
     pending: Option<Task<()>>,
+    name: Option<String>,
     identity: Option<String>,
     status: Option<Status>,
     session: Option<Session>,
@@ -41,8 +42,8 @@ impl RemoteSession {
 
     pub(super) fn chrome(&self) -> serde_json::Value {
         use serde_json::json;
-        match &self.status {
-            None => json!(null),
+        let mut data = match &self.status {
+            None => return json!(null),
             Some(Status::Loading) => json!({"status":"loading","spaces":[]}),
             Some(Status::Unavailable(reason)) => {
                 json!({"status":"unavailable","error":format!("{reason:?}"),"spaces":[]})
@@ -52,13 +53,19 @@ impl RemoteSession {
             }
             Some(Status::Ready(_)) => {
                 let tree = self.session.as_ref().unwrap().tree();
-                let spaces = tree.spaces.iter().map(|space| {
-                    let tabs = space.tabs.iter().map(|tab| json!({"id":tab.id,"title":tab.title()})).collect::<Vec<_>>();
-                    json!({"id":space.id,"machine":tree.machine,"title":space.title(),"tabs":tabs})
-                }).collect::<Vec<_>>();
+                let spaces = tree
+                    .spaces
+                    .iter()
+                    .map(|space| space.chrome(&tree.machine))
+                    .collect::<Vec<_>>();
                 json!({"status":"ready","spaces":spaces})
             }
-        }
+        };
+        // Explicit SSH connections are staged as temporary in refresh_core.
+        data["temporary"] = json!(true);
+        data["name"] = json!(self.name);
+        data["machine"] = json!(self.identity);
+        data
     }
 }
 
@@ -108,6 +115,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let connection = client.read(cx).connection();
+        if let Some(connection) = &connection
+            && let RemoteConnectionOptions::Ssh(options) = connection.connection_options()
+        {
+            self.jeg_remote.name = Some(options.host.to_string());
+        }
         let expected = self.jeg_remote.identity.clone();
         self.jeg_remote.status = Some(Status::Loading);
         cx.notify();

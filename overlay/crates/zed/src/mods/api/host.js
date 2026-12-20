@@ -70,7 +70,9 @@ export function call(command, args, target) {
   // Capture JSON at submission, not when the caller returns from the event.
   try {
     const json = stringify({ command, args, windowId: target, ticket: id });
-    if (json.length > 12_000) throw new TypeError("Argument limit");
+    // Allow all 512 swatches in one atomic update. Rust validates each range.
+    const limit = command === "editor.decorate" ? 48_000 : 12_000;
+    if (json.length > limit) throw new TypeError("Argument limit");
     enqueue(parse(json));
   } catch {
     return new NativePromise(resolve => resolve({
@@ -85,4 +87,19 @@ export function complete(id, response) {
   if (!resolve) return;
   remove(waiting, id);
   resolve(parse(response));
+}
+
+export function revision() {
+  if (!snapshot) throw new Error("Mod callback context has expired");
+  return snapshot.revision ?? 0;
+}
+
+export function placement() {
+  if (!snapshot) throw new Error("Mod callback context has expired");
+  observe("placement");
+  return parse(stringify(snapshot.placement ?? null));
+}
+
+export function optionalTopic(name) {
+  return snapshot?.host && has(snapshot.host, name) ? snapshotTopic(name) : null;
 }

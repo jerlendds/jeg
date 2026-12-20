@@ -117,11 +117,31 @@ pub(in crate::zed::mods) fn collect(
         live.map_or_else(
             || json!([]),
             |(workspace, window)| match caller {
-                Caller::Mod(_) => workspace::jeg_panes::snapshot(workspace),
+                Caller::Mod(_) => {
+                    // Item metadata is published after paint. Focus can change before
+                    // the next paint, so sample it alongside the terminal handles.
+                    let mut panes = workspace::jeg_panes::snapshot(workspace);
+                    let focused = focused_center(workspace, window, cx).map(|p| id(p.entity_id()));
+                    for pane in panes.as_array_mut().into_iter().flatten() {
+                        pane["focused"] = json!(focused.as_deref() == pane["pane"].as_str());
+                    }
+                    panes
+                }
                 Caller::User => workspace::jeg_panes::facts(workspace, window, cx),
             },
         )
     });
+    insert(
+        "terminals",
+        Topic::Terminals,
+        Permission::ReadPanes,
+        &|| {
+            live.map_or_else(
+                || json!([]),
+                |(workspace, window)| super::super::panes::terminals(workspace, window, cx),
+            )
+        },
+    );
     insert("window", Topic::Window, Permission::ReadWindow, &|| {
         live.map(|(_, window)| {
             json!({
@@ -140,6 +160,7 @@ pub(in crate::zed::mods) fn collect(
         &|| {
             let settings = theme_settings::ThemeSettings::get_global(cx);
             json!({
+                "dark": cx.theme().appearance() == theme::Appearance::Dark,
                 "uiFontSize": f32::from(settings.ui_font_size_settings()),
                 "bufferFontSize": f32::from(settings.buffer_font_size_settings()),
             })
@@ -169,6 +190,7 @@ pub(in crate::zed::mods) fn collect(
                 });
             json!({
                 "paneIds": panes,
+                "names": workspace::jeg_layout::names(cx),
                 "activeLayout": active,
                 "authored": workspace::jeg_layout::authored(cx),
                 "options": workspace::jeg_layout::options::values(cx),

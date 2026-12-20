@@ -2,7 +2,7 @@ use super::*;
 use std::io::Read;
 
 pub(super) type Files = BTreeMap<String, Vec<u8>>;
-const LIMIT: usize = 16 << 20;
+pub(super) const LIMIT: usize = 16 << 20;
 
 pub(super) fn component(s: &str) -> Result<()> {
     ensure!(
@@ -83,6 +83,11 @@ pub(super) fn load(path: &Path) -> Result<Files> {
             ensure!(files.insert(name, data).is_none(), "duplicate entry");
         }
     }
+    validate(files)
+}
+
+pub(super) fn validate(files: Files) -> Result<Files> {
+    ensure!(files.len() <= 512, "too many files");
     let mut names = BTreeSet::new();
     for name in files.keys() {
         ensure!(

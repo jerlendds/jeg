@@ -21,8 +21,6 @@ use ui::prelude::*;
 pub(crate) struct Prepared {
     composition: Composition,
     node: Option<Plan>,
-    floats: Vec<Plan>,
-    scene: super::overlays::Scene,
     pub(crate) modes: std::collections::HashMap<EntityId, super::PanelMode>,
     pub(crate) claims: HashSet<EntityId>,
 }
@@ -30,6 +28,7 @@ pub(crate) struct Prepared {
 pub(super) struct Plan {
     pub node: Node,
     pub body: Body,
+    overlays: Option<(super::overlays::Scene, Vec<Plan>)>,
     /// Set if the node looks different with focus inside, with whether it is.
     focus: Option<(FocusHandle, bool)>,
     /// Set if dragging the node moves the window.
@@ -50,6 +49,35 @@ pub(super) enum Body {
         selected: Option<Box<Plan>>,
         header: Option<gpui::AnyView>,
     },
+}
+
+/// Window slots belong to the card. Native terminal blocks still use the
+/// workspace provider and report focus through the normal block probes.
+pub fn render_window(
+    root: &Node,
+    slots: std::collections::HashMap<String, Resource>,
+    workspace: &Workspace,
+    window: &mut Window,
+    cx: &mut gpui::Context<Workspace>,
+) -> AnyElement {
+    let composition = Composition::embedded(root.clone());
+    let mut claims = Claims {
+        embedded: Some(slots),
+        ..Default::default()
+    };
+    let mut editor = Some(|_: &mut gpui::Context<Workspace>| div().into_any_element());
+    plan(root, &composition, workspace, &mut claims, window, cx)
+        .map(|plan| {
+            render(
+                plan,
+                &composition,
+                &mut editor,
+                workspace.jeg_panes.blocks(),
+                false,
+                cx,
+            )
+        })
+        .unwrap_or_else(|| div().into_any_element())
 }
 
 pub(crate) fn prepare(
@@ -74,9 +102,15 @@ pub(crate) fn prepare(
     if workspace.zoomed_item().is_some() {
         return None;
     }
-    let composition = composition?;
     let mut claims = Claims::default();
-    let node = plan(
+    if let Some(windows) = cx
+        .try_global::<Providers>()
+        .map(|providers| providers.window_claims)
+    {
+        claims.views = windows(workspace, window, cx);
+    }
+    let composition = composition?;
+    let mut node = plan(
         &composition.layout().root,
         &composition,
         workspace,
@@ -84,19 +118,12 @@ pub(crate) fn prepare(
         window,
         cx,
     );
-    // Claim normal slots first so a float never mounts a live view twice.
-    let floats = composition
-        .layout()
-        .root
-        .children
-        .iter()
-        .filter(|_| !composition.hidden(&composition.layout().root))
-        .filter(|child| child.floating.is_some())
-        .filter_map(|child| plan(child, &composition, workspace, &mut claims, window, cx))
-        .collect();
+    // Resolve the visible tree first. An overlay must never take a view
+    // from a normal block, even if it belongs to an earlier sibling.
+    if let Some(root) = &mut node {
+        root.plan_overlays(&composition, workspace, &mut claims, window, cx);
+    }
     Some(Prepared {
-        floats,
-        scene: super::overlays::Scene::new(&composition.name, window, cx),
         composition,
         node,
         modes: claims.modes,
@@ -119,7 +146,10 @@ fn plan(
         Kind::Block => match node.content.as_ref()? {
             Content::Editor { .. } => Body::Editor,
             content => {
-                let resource = resolve(workspace, &node.id, content, window, cx);
+                let resource = match (&mut claims.embedded, content) {
+                    (Some(slots), _) => slots.remove(&node.id),
+                    _ => resolve(workspace, &node.id, content, window, cx),
+                };
                 let focus = resource
                     .as_ref()
                     .and_then(|resource| resource.focus.clone());
@@ -201,6 +231,7 @@ fn plan(
         (handle, is_inside)
     });
     Some(Plan {
+        overlays: None,
         body,
         focus,
         drag: node.window_drag.then(|| pressed(&node.id, window, cx)),
@@ -210,6 +241,7 @@ fn plan(
 
 #[derive(Default)]
 struct Claims {
+    embedded: Option<std::collections::HashMap<String, Resource>>,
     modes: std::collections::HashMap<EntityId, super::PanelMode>,
     views: HashSet<EntityId>,
     containers: HashSet<EntityId>,
@@ -268,6 +300,46 @@ fn resolve(
 }
 
 impl Plan {
+    fn plan_overlays(
+        &mut self,
+        composition: &Composition,
+        workspace: &Workspace,
+        claims: &mut Claims,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let floats: Vec<_> = self
+            .node
+            .overlays
+            .iter()
+            .chain(
+                self.node
+                    .children
+                    .iter()
+                    .filter(|child| child.floating.is_some()),
+            )
+            .filter_map(|child| plan(child, composition, workspace, claims, window, cx))
+            .collect();
+        if !floats.is_empty() {
+            self.overlays = Some((
+                super::overlays::Scene::new(&composition.name, &self.node.id, window, cx),
+                floats,
+            ));
+        }
+        match &mut self.body {
+            Body::Axis(children) => {
+                for child in children {
+                    child.plan_overlays(composition, workspace, claims, window, cx);
+                }
+            }
+            Body::Stack {
+                selected: Some(child),
+                ..
+            } => child.plan_overlays(composition, workspace, claims, window, cx),
+            _ => {}
+        }
+    }
+
     fn shows_editor(&self) -> bool {
         match &self.body {
             Body::Editor => true,
@@ -292,17 +364,6 @@ impl Prepared {
         cx: &mut gpui::Context<Workspace>,
     ) -> AnyElement {
         let mut editor = Some(editor);
-        let floats = self
-            .floats
-            .into_iter()
-            .map(|plan| {
-                let node = plan.node.clone();
-                (
-                    node,
-                    render(plan, &self.composition, &mut editor, blocks, false, cx),
-                )
-            })
-            .collect();
         div()
             .id("jeg-layout")
             .relative()
@@ -312,7 +373,6 @@ impl Prepared {
                 self.node
                     .map(|node| render(node, &self.composition, &mut editor, blocks, false, cx)),
             )
-            .children(self.scene.render(floats, cx))
             .into_any_element()
     }
 }
@@ -335,6 +395,7 @@ fn render(
     let rounded = rounded || cut.is_some() || node.radius.is_some_and(|radius| radius > 0.);
     let (focus, drag) = (plan.focus.take(), plan.drag.take());
 
+    let overlays = plan.overlays.take();
     let body = render_body(plan, composition, editor, blocks, rounded, cx);
     let is_focused = focus.as_ref().is_some_and(|(_, is_inside)| *is_inside);
     let mut element = node.frame().wrap(is_focused, body, cx);
@@ -353,6 +414,22 @@ fn render(
     }
     if let Some(pressed) = drag {
         element = drag_region(pressed, element);
+    }
+    if let Some((scene, floats)) = overlays {
+        let cards = floats
+            .into_iter()
+            .map(|float| {
+                let spec = float.node.clone();
+                (spec, render(float, composition, editor, blocks, false, cx))
+            })
+            .collect();
+        element = div()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .child(element)
+            .children(scene.render(cards, cx))
+            .into_any_element();
     }
     element
 }
@@ -390,6 +467,11 @@ fn render_body(
             .relative()
             .size_full()
             .overflow_hidden()
+            .when(
+                composition.name.is_empty()
+                    && matches!(node.content, Some(Content::Terminal { .. })),
+                |body| body.on_any_mouse_down(|_, _, cx| cx.stop_propagation()),
+            )
             .children(focus.map(|focus| blocks.probe(view.entity_id(), focus)))
             .child(view)
             .into_any_element(),
@@ -449,6 +531,12 @@ fn render_body(
         Body::Axis(children) => {
             let horizontal = node.kind == Kind::Row;
             let axis_id = node.id.clone();
+            let resizable = node.resizable.unwrap_or(true) && !composition.name.is_empty();
+            let legacy = node.dividers && node.divider.is_none();
+            let boundary = legacy || node.divider.is_some() || resizable;
+            // Flex inserts a gap on both sides of a handle. Legacy layouts
+            // intentionally used both gaps around a five-pixel splitter.
+            let gap = node.gap.unwrap_or_default() / if boundary && !legacy { 2. } else { 1. };
             // A clip here would cut the shadow. Framed content clips itself.
             let has_shadow = children.iter().any(|child| child.node.shadow.is_some());
             let mut row = div()
@@ -459,7 +547,7 @@ fn render_body(
                 .min_h_0()
                 .when(!has_shadow, |row| row.overflow_hidden())
                 .when(!horizontal, |row| row.flex_col())
-                .when_some(node.gap, |row, gap| row.gap(px(gap)))
+                .gap(px(gap))
                 .on_drag_move(cx.listener(
                     move |workspace, event: &DragMoveEvent<ResizeDrag>, window, cx| {
                         let drag = event.drag(cx);
@@ -499,10 +587,9 @@ fn render_body(
                 let measure = Rc::new(Cell::new(0.));
                 let update = measure.clone();
                 let size = composition.size(&limits);
-                if node.dividers
-                    && let Some((before, before_measure)) = previous.take()
-                {
-                    let locked = composition.is_locked(&before, Field::Size)
+                if boundary && let Some((before, before_measure)) = previous.take() {
+                    let locked = !resizable
+                        || composition.is_locked(&before, Field::Size)
                         || composition.is_locked(&limits, Field::Size);
                     row = row.child(handle(
                         ResizeDrag {
@@ -517,8 +604,9 @@ fn render_body(
                         },
                         before_measure,
                         measure.clone(),
-                        cx.theme().colors().border,
+                        &node,
                         locked,
+                        cx,
                     ));
                 }
                 let mut cell = div()
@@ -633,10 +721,35 @@ fn handle(
     drag: ResizeDrag,
     first: Rc<Cell<f32>>,
     second: Rc<Cell<f32>>,
-    border: gpui::Hsla,
+    axis: &Node,
     locked: bool,
+    cx: &App,
 ) -> impl IntoElement {
     let horizontal = drag.horizontal;
+    let (width, border, hover, active) = if let Some(line) = &axis.divider {
+        let border = line.color.resolve(cx);
+        let hover = line
+            .hover
+            .as_ref()
+            .map_or(border, |paint| paint.resolve(cx));
+        let active = line
+            .active
+            .as_ref()
+            .map_or(hover, |paint| paint.resolve(cx));
+        (line.width, border, hover, active)
+    } else {
+        let hover = gpui::Hsla::from(gpui::rgba(0x6688bb55));
+        let border = if axis.dividers {
+            cx.theme().colors().border
+        } else {
+            gpui::transparent_black()
+        };
+        (if axis.dividers { 5. } else { 0. }, border, hover, hover)
+    };
+    // A transparent boundary still needs a hit target without changing
+    // the available space for weighted siblings.
+    let hit = if width == 0. && !locked { 5. } else { width };
+    let margin = px((width - hit) / 2.);
     div()
         .id(SharedString::from(format!(
             "resize-{}-{}",
@@ -645,8 +758,8 @@ fn handle(
         .flex_none()
         .occlude()
         .bg(border)
-        .when(horizontal, |div| div.h_full().w(px(5.)))
-        .when(!horizontal, |div| div.w_full().h(px(5.)))
+        .when(horizontal, |div| div.h_full().w(px(hit)).mx(margin))
+        .when(!horizontal, |div| div.w_full().h(px(hit)).my(margin))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .when(!locked, |div| {
             div.map(|div| {
@@ -656,7 +769,8 @@ fn handle(
                     div.cursor_row_resize()
                 }
             })
-            .hover(|style| style.bg(gpui::rgba(0x6688bb55)))
+            .hover(|style| style.bg(hover))
+            .active(|style| style.bg(active))
             .on_drag(drag, move |drag, _, window, cx| {
                 drag.start.set(Some(DragStart {
                     pointer: window.mouse_position(),
@@ -757,6 +871,7 @@ impl Plan {
             body,
             focus: None,
             drag: None,
+            overlays: None,
         }
     }
 }

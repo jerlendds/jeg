@@ -52,7 +52,40 @@ enum Intent {
     Blur,
 }
 
+// JS ranges use String.slice units. Native controls use UTF-8 bytes.
+fn selection_units(text: &str, range: Range<usize>) -> Option<Range<usize>> {
+    let start = text.get(..range.start)?.encode_utf16().count();
+    Some(start..start + text.get(range)?.encode_utf16().count())
+}
+
 impl Spec {
+    fn byte_highlights(&self) -> Result<Vec<Range<usize>>> {
+        ensure!(self.highlights.len() <= 1024, "Too many highlights");
+        let mut chars = self.source.chars();
+        let (mut units, mut bytes) = (0, 0);
+        let mut boundary = |target| -> Result<usize> {
+            while units < target {
+                let ch = chars
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("Highlight outside source"))?;
+                units += ch.len_utf16();
+                bytes += ch.len_utf8();
+            }
+            ensure!(
+                units == target,
+                "Invalid UTF-16 highlight boundary or order"
+            );
+            Ok(bytes)
+        };
+        self.highlights
+            .iter()
+            .map(|range| {
+                ensure!(range.start < range.end, "Empty highlight");
+                Ok(boundary(range.start)?..boundary(range.end)?)
+            })
+            .collect()
+    }
+
     fn configure(&self, editor: &mut Editor, cx: &mut Context<Editor>) {
         let code = matches!(self.kind, Kind::Code | Kind::Editor);
         let numbers = self.line_numbers.unwrap_or(code);
@@ -72,17 +105,7 @@ impl Spec {
 
     pub fn validate(&self) -> Result<()> {
         ensure!(self.callback < 512 && self.id > 0, "Invalid control handle");
-        ensure!(self.highlights.len() <= 1024, "Too many highlights");
-        let mut end = 0;
-        for range in &self.highlights {
-            ensure!(
-                range.start >= end
-                    && range.start < range.end
-                    && self.source.get(range.clone()).is_some(),
-                "Invalid UTF-8 highlight range"
-            );
-            end = range.end;
-        }
+        self.byte_highlights()?;
         Ok(())
     }
 }
@@ -175,9 +198,10 @@ impl ModView {
                         doc.read(cx).source().as_str() == spec.source.as_str(),
                         "Markdown source changed"
                     );
-                    if doc.read(cx).search_highlights() != spec.highlights {
+                    let highlights = spec.byte_highlights()?;
+                    if doc.read(cx).search_highlights() != highlights {
                         doc.update(cx, |doc, cx| {
-                            doc.set_search_highlights(spec.highlights.clone(), None, cx)
+                            doc.set_search_highlights(highlights, None, cx)
                         });
                     }
                 }
@@ -231,6 +255,7 @@ impl ModView {
         if !self.authorized(cx) {
             return;
         }
+        let selection = selection.and_then(|range| selection_units(value, range));
         let payload = json!({"value":value,"selection":selection});
         self.submit(super::Turn::Event(Some(index), payload), cx);
     }

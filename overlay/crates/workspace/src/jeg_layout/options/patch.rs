@@ -1,6 +1,6 @@
 use super::super::{
     appearance::{Border, Corners, Fill, FocusLook, Padding, Shadow},
-    schema::{Content, Kind, ModSlot, Node, Size},
+    schema::{Content, Divider, Kind, ModSlot, Node, Size},
 };
 use crate::jeg_panes::{HeaderPosition, Reveal};
 use anyhow::{Result, bail, ensure};
@@ -22,6 +22,8 @@ pub(crate) struct Patch {
     max: Option<Option<f32>>,
     #[serde(deserialize_with = "present")]
     dividers: Option<bool>,
+    #[serde(deserialize_with = "present")]
+    divider: Option<Option<Divider>>,
     #[serde(deserialize_with = "present")]
     gap: Option<Option<f32>>,
     #[serde(deserialize_with = "present")]
@@ -150,6 +152,7 @@ impl Patch {
         replace(&mut node.size, &self.size);
         replace(&mut node.min, &self.min);
         replace(&mut node.max, &self.max);
+        replace(&mut node.divider, &self.divider);
         replace(&mut node.dividers, &self.dividers);
         replace(&mut node.gap, &self.gap);
         replace(&mut node.padding, &self.padding);

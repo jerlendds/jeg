@@ -144,3 +144,39 @@ fn clone_is_new_and_unapproved() -> Result<()> {
     assert!(clone_mod(root, "notes", "../other").is_err());
     Ok(())
 }
+
+#[test]
+fn github_tree_is_scoped_and_fails_closed() -> Result<()> {
+    let url = "https://github.com/user/repo/tree/main/kits/demo";
+    let blob = "a".repeat(40);
+    let tree = serde_json::to_vec(&json!({"truncated":false,"tree":[
+        {"path":"kits/demo-other/link","mode":"120000","sha":blob},
+        {"path":"kits/demo/RECIPE.md","mode":"100644","size":4,"sha":blob}
+    ]}))?;
+    let files = github::load(url, |path, limit| {
+        if path == "user/repo/git/trees/main?recursive=1" {
+            return Ok(tree.clone());
+        }
+        assert_eq!(path, format!("user/repo/git/blobs/{blob}"));
+        assert_eq!(limit, 4);
+        Ok(b"demo".to_vec())
+    })?;
+    assert_eq!(files["RECIPE.md"], b"demo");
+    assert_eq!(files.len(), 2);
+    assert!(
+        github::load(url, |path, _| {
+            if path.contains("/blobs/") {
+                bail!("disconnected")
+            }
+            Ok(tree.clone())
+        })
+        .is_err()
+    );
+    for bad in [
+        "https://github.com.evil/user/repo",
+        "https://github.com/user/repo/tree/main/../demo",
+    ] {
+        assert!(github::load(bad, |_, _| panic!("unexpected request")).is_err());
+    }
+    Ok(())
+}

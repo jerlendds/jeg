@@ -246,6 +246,49 @@ mod dock;
 
 pub(super) fn register(workspace: &Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let owner = cx.entity_id();
+    let source = cx.global::<super::agents::AttentionEvents>().0.clone();
+    cx.subscribe_in(
+        &source,
+        window,
+        move |workspace, _, (identity, transition, program), window, cx| {
+            use terminal::jeg_agents::Status;
+            if !super::agents::contains(workspace, window, cx, identity) {
+                return;
+            }
+            let tag = format!("jeg-agent-{owner}-{identity:?}");
+            let event = match transition.current {
+                Status::Done => Event::Done,
+                Status::Blocked => Event::Blocked,
+                _ => {
+                    cx.dismiss_system_notification(&tag).detach();
+                    return;
+                }
+            };
+            if window.is_window_active() {
+                return;
+            }
+            let prefs = Preferences::load();
+            if let Some(sound) = prefs.sound(event) {
+                audio::Audio::play_sound(sound, cx);
+            }
+            if prefs.attention {
+                window.request_attention();
+            }
+            if prefs.system {
+                cx.show_system_notification(SystemNotification {
+                    tag: tag.into(),
+                    title: program["name"]
+                        .as_str()
+                        .unwrap_or("Agent")
+                        .to_owned()
+                        .into(),
+                    body: transition.current.name().into(),
+                    actions: vec![],
+                });
+            }
+        },
+    )
+    .detach();
     let status = cx.new(|cx| {
         cx.observe_global::<Alerts>(|_, cx| cx.notify()).detach();
         status::Badge(owner)

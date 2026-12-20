@@ -34,6 +34,7 @@ pub(super) fn init(production: bool, cx: &mut App) {
         active_layout: jeg_layout::active_file,
     });
     cx.set_global(jeg_layout::Providers {
+        window_claims: super::overlays::window_claims,
         reconcile,
         resolve,
         visible_panel: super::worktrees::visible_panel,
@@ -50,8 +51,14 @@ pub(super) fn publish_mods(registry: Entity<Registry>, cx: &mut App) {
         .values()
         .filter(|definition| definition.source.is_some())
         .map(|definition| definition.id.clone())
+        .chain(
+            super::chrome::SLOTS
+                .iter()
+                .map(|(name, _)| name.to_string()),
+        )
         .collect();
     jeg_layout::options::set_available_mods(mods, cx);
+    cx.refresh_windows();
 }
 
 fn reconcile(workspace: &Workspace, active: Option<(&str, &Layout)>, cx: &mut App) {
@@ -96,12 +103,12 @@ fn collect_slots<'a>(node: &'a jeg_layout::Node, slots: &mut BTreeMap<String, &'
     if let Some(Header::Mod(slot)) = &node.header {
         slots.insert(format!("{}:header", node.id), slot);
     }
-    for child in &node.children {
+    for child in node.children.iter().chain(&node.overlays) {
         collect_slots(child, slots);
     }
 }
 
-fn resolve(
+pub(super) fn resolve(
     workspace: &Workspace,
     id: &str,
     content: &Content,
@@ -128,7 +135,11 @@ fn resolve(
         }
         Content::Terminal { terminal } => {
             let named = |view: &Entity<TerminalView>| {
-                view.read(cx).tab_content_text(0, cx).as_ref() == terminal
+                let state = view.read(cx);
+                super::commands::id(view.entity_id()) == *terminal
+                    || state.terminal().read(cx).service_address.as_deref()
+                        == Some(terminal.strip_prefix("local/").unwrap_or(terminal))
+                    || state.tab_content_text(0, cx).as_ref() == terminal
             };
             let panel = workspace.panel::<TerminalPanel>(cx);
             let panel_panes = panel
@@ -196,31 +207,81 @@ fn mod_view(
     cx: &mut App,
 ) -> Option<Entity<ModView>> {
     let panel = workspace.panel::<ModsPanel>(cx)?;
-    let registry = cx.global::<Mods>().0.clone();
-    let definition = registry.read(cx).mods.get(&slot.name)?.clone();
-    if definition.source.is_none() {
-        return None;
-    }
-    if let Some((_, view)) = panel.read(cx).layout_views.slots.get(id) {
-        return Some(view.clone());
-    }
-    let props = slot.props.clone();
-    let key = LocalKey::new(&definition.id, &props).ok()?;
-    let view = mount(
+    let cached = panel
+        .read(cx)
+        .layout_views
+        .slots
+        .get(id)
+        .map(|(_, v)| v.clone());
+    let view = mount_slot(
         workspace,
-        definition,
-        props,
-        key,
+        slot,
+        cached.as_ref(),
         Surface::Layout,
+        |props| props,
         window,
         cx,
     )?;
+    if cached.as_ref() == Some(&view) {
+        return Some(view);
+    }
     panel.update(cx, |panel, _| {
         panel
             .layout_views
             .slots
             .insert(id.to_owned(), (slot.clone(), view.clone()));
     });
+    Some(view)
+}
+
+/// A failed override stays suppressed only until its definition is replaced.
+/// Never run user source under the bundled provider's identity.
+pub(super) fn mount_slot(
+    workspace: &Workspace,
+    slot: &ModSlot,
+    cached: Option<&Entity<ModView>>,
+    surface: Surface,
+    decorate: impl Fn(Value) -> Value,
+    window: &Window,
+    cx: &mut App,
+) -> Option<Entity<ModView>> {
+    let registry = cx.global::<Mods>().0.read(cx);
+    let candidate = registry
+        .mods
+        .get(&slot.name)
+        .filter(|d| d.source.is_some())
+        .cloned();
+    let stock = registry.mods.get(super::chrome::ID).cloned();
+    use super::chrome::{Choice, choose};
+    let previous = cached.map(|view| view.read(cx));
+    let choice = choose(
+        &slot.name,
+        candidate.as_ref(),
+        previous.map(|v| (&v.definition, v.error.is_some(), v.failed_override.as_ref())),
+    );
+    if choice == Choice::Reuse {
+        return cached.cloned();
+    }
+    let mut start = |definition: Arc<Definition>, props: Value| {
+        let key = LocalKey::new(&definition.id, &props).ok()?;
+        mount(
+            workspace,
+            definition,
+            decorate(props),
+            key,
+            surface,
+            window,
+            cx,
+        )
+    };
+    if choice == Choice::Install
+        && let Some(definition) = candidate.clone()
+        && let Some(view) = start(definition, slot.props.clone())
+    {
+        return Some(view);
+    }
+    let view = start(stock?, super::chrome::stock_props(&slot.name, &slot.props)?)?;
+    view.update(cx, |view, _| view.failed_override = candidate);
     Some(view)
 }
 

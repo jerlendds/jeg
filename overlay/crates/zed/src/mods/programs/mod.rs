@@ -4,7 +4,7 @@ mod launcher;
 use super::commands::{CommandError, snapshots::Providers};
 use catalog::Catalog;
 use futures::AsyncReadExt as _;
-use gpui::{App, BorrowAppContext as _, Entity, EntityId, Global};
+use gpui::{App, BorrowAppContext as _, Entity, Global};
 use launcher::{Inventory, Shell};
 use project::Project;
 use serde_json::{Value, json};
@@ -15,9 +15,17 @@ use std::{
     time::Duration,
 };
 
+type Machine = Option<remote::RemoteConnectionIdentity<'static>>;
+fn machine(project: &Project, cx: &App) -> Machine {
+    project
+        .remote_connection_identity(cx)
+        .map(|id| id.into_owned())
+}
+
 struct Programs {
     catalog: Catalog,
-    inventories: HashMap<EntityId, Check>,
+    inventories: HashMap<Machine, Check>,
+    picks: HashMap<Machine, HashMap<String, u64>>,
 }
 impl Global for Programs {}
 
@@ -67,7 +75,8 @@ impl Check {
 }
 
 pub(super) fn apply(value: Option<&Value>, cx: &mut App) -> anyhow::Result<()> {
-    let catalog = Catalog::load(value)?;
+    let mut catalog = Catalog::load(value)?;
+    catalog.load_images(|path| super::files::program_icon(path, cx))?;
     for icon in catalog.icons() {
         if icon.is_ascii() {
             anyhow::ensure!(
@@ -76,7 +85,13 @@ pub(super) fn apply(value: Option<&Value>, cx: &mut App) -> anyhow::Result<()> {
             );
         }
     }
+    let picks = if cx.has_global::<Programs>() {
+        std::mem::take(&mut cx.global_mut::<Programs>().picks)
+    } else {
+        HashMap::new()
+    };
     cx.set_global(Programs {
+        picks,
         catalog,
         inventories: HashMap::new(),
     });
@@ -87,23 +102,16 @@ pub(super) fn apply(value: Option<&Value>, cx: &mut App) -> anyhow::Result<()> {
 
 pub(super) fn init(cx: &mut App) {
     apply(None, cx).expect("valid built-in programs");
-    cx.observe_new::<Project>(|_, _, cx| {
-        let id = cx.entity_id();
-        cx.on_release(move |_, cx| {
-            cx.global_mut::<Programs>().inventories.remove(&id);
-        })
-        .detach();
-    })
-    .detach();
     Providers::register(
         "programs",
         |workspace, _, cx| {
             let project = workspace.project();
             let programs = cx.global::<Programs>();
             let env = Check::environment(project.read(cx), cx).ok();
+            let machine = machine(project.read(cx), cx);
             let inventory = programs
                 .inventories
-                .get(&project.entity_id())
+                .get(&machine)
                 .filter(|check| env.as_ref().is_some_and(|e| check.matches(e)))
                 .map(|c| &c.result);
             let installed = inventory.and_then(Inventory::current);
@@ -116,13 +124,7 @@ pub(super) fn init(cx: &mut App) {
             };
             let agents = programs
                 .catalog
-                .launchers()
-                .enumerate()
-                .map(|(index, (id, run))| {
-                    json!({"id":id,"program":programs.catalog.identity(Some(id),None,None),
-                "run":run,"installed":installed.and_then(|v|v.get(index))})
-                })
-                .collect::<Vec<_>>();
+                .known_agents(installed, programs.picks.get(&machine));
             json!({"status":status,"knownAgents":agents})
         },
         cx,
@@ -131,7 +133,13 @@ pub(super) fn init(cx: &mut App) {
 
 pub(super) fn identity(terminal: &terminal::Terminal, cx: &App) -> Option<Value> {
     let catalog = &cx.try_global::<Programs>()?.catalog;
-    let report = terminal.agent().report.as_ref().map(|r| r.program.as_str());
+    let report = super::agents::state(terminal, cx)
+        .report
+        .as_ref()
+        .map(|r| r.program.as_str());
+    if let Some(app) = report.filter(|app| !app.is_empty()) {
+        return Some(reported(app, cx));
+    }
     let process = terminal
         .with_foreground_argv(|args| catalog.process(args))
         .flatten();
@@ -144,7 +152,7 @@ pub(super) fn identity(terminal: &terminal::Terminal, cx: &App) -> Option<Value>
         argv.extend(task.args.iter().cloned());
         catalog.process(&argv)
     });
-    Some(catalog.identity(report, process.as_deref(), startup.as_deref()))
+    Some(catalog.identity(None, process.as_deref(), startup.as_deref()))
 }
 
 pub(super) fn launch(project: &Project, id: &str, cx: &App) -> Result<Vec<String>, CommandError> {
@@ -159,23 +167,42 @@ pub(super) fn launch(project: &Project, id: &str, cx: &App) -> Result<Vec<String
 }
 
 pub(super) fn check(project: &Entity<Project>, cx: &mut App) -> Result<(), CommandError> {
+    probe(project, true, cx)
+}
+
+pub(super) fn picked(project: &Entity<Project>, id: String, cx: &mut App) {
+    let key = machine(project.read(cx), cx);
+    let count = cx
+        .global_mut::<Programs>()
+        .picks
+        .entry(key)
+        .or_default()
+        .entry(id)
+        .or_default();
+    *count = count.saturating_add(1);
+    Providers::changed(cx);
+}
+
+fn probe(project: &Entity<Project>, retry: bool, cx: &mut App) -> Result<(), CommandError> {
     let check = Check::environment(project.read(cx), cx)?;
-    let id = project.entity_id();
+    let id = machine(project.read(cx), cx);
     let programs = cx.global::<Programs>();
-    if programs.inventories.get(&id).is_some_and(|c| {
-        c.matches(&check)
-            && (matches!(c.result, Inventory::Pending) || c.result.current().is_some())
-    }) {
+    if programs
+        .inventories
+        .get(&id)
+        .is_some_and(|c| c.matches(&check) && !c.result.needs_probe())
+    {
         return Ok(());
     }
-    let probe = check.shell.probe(&programs.catalog);
+    let script = check.shell.probe(&programs.catalog);
     let count = programs.catalog.launchers().count();
     let ticket = check.ticket.clone();
     cx.update_global::<Programs, _>(|p, _| {
-        p.inventories.insert(id, check);
+        p.inventories.insert(id.clone(), check);
     });
     Providers::changed(cx);
-    let command = project.update(cx, |project, cx| project.exec_in_shell(probe, cx));
+    let command = project.update(cx, |project, cx| project.exec_in_shell(script, cx));
+    let project = project.downgrade();
     cx.spawn(async move |cx| {
         let result = smol::future::race(
             async {
@@ -207,16 +234,33 @@ pub(super) fn check(project: &Entity<Project>, cx: &mut App) -> Result<(), Comma
             },
         )
         .await;
-        cx.update(|cx| {
+        let failed = cx.update(|cx| {
             cx.update_global::<Programs, _>(|p, cx| {
                 if let Some(check) = p.inventories.get_mut(&id)
                     && Arc::ptr_eq(&ticket, &check.ticket)
                 {
                     check.result = Inventory::parse(result.as_deref(), count);
                     Providers::changed(cx);
+                    return matches!(check.result, Inventory::Failed);
+                }
+                false
+            })
+        });
+        if retry && failed {
+            smol::Timer::after(Duration::from_secs(1)).await;
+            cx.update(|cx| {
+                if let Some(project) = project.upgrade()
+                    && machine(project.read(cx), cx) == id
+                    && cx
+                        .global::<Programs>()
+                        .inventories
+                        .get(&id)
+                        .is_some_and(|c| Arc::ptr_eq(&ticket, &c.ticket))
+                {
+                    let _ = probe(&project, false, cx);
                 }
             });
-        });
+        }
     })
     .detach();
     Ok(())

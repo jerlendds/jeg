@@ -279,7 +279,7 @@ fn collect_missing(
     {
         missing.insert(slot.name.clone());
     }
-    for child in &node.children {
+    for child in node.children.iter().chain(&node.overlays) {
         let hidden = patches
             .get(&child.id)
             .and_then(|patch| patch.hidden)

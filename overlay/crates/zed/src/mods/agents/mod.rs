@@ -1,5 +1,5 @@
 #[cfg(target_os = "linux")]
-mod service;
+pub(super) mod service;
 
 fn now() -> u64 {
     std::time::SystemTime::now()
@@ -48,7 +48,11 @@ struct Registry {
     #[cfg(target_os = "linux")]
     roots: HashMap<EntityId, String>,
     #[cfg(target_os = "linux")]
+    focused: HashMap<EntityId, String>,
+    #[cfg(target_os = "linux")]
     polling: bool,
+    #[cfg(target_os = "linux")]
+    terminals: Vec<terminal::jeg_service::Info>,
     orders: HashMap<EntityId, Order>,
     native: HashMap<EntityId, State>,
 }
@@ -71,6 +75,19 @@ pub(super) fn init(cx: &mut App) {
         #[cfg(target_os = "linux")]
         service::observe(terminal, cx);
         cx.subscribe_self(|terminal, event: &terminal::AgentChanged, cx| {
+            #[cfg(target_os = "linux")]
+            if let Some(address) = &terminal.service_address {
+                let key = cx.entity_id();
+                if terminal.agent().focused {
+                    cx.global_mut::<Registry>()
+                        .focused
+                        .insert(key, address.clone());
+                    service::viewed(address, cx);
+                } else {
+                    cx.global_mut::<Registry>().focused.remove(&key);
+                }
+                return;
+            }
             let key = terminal
                 .service_address
                 .clone()
@@ -125,12 +142,27 @@ pub(super) fn init(cx: &mut App) {
 }
 
 struct Row {
+    identity: Identity,
     view: Option<String>,
     address: String,
     focused: bool,
     docked: bool,
     data: Value,
     status: Status,
+}
+
+pub(super) fn state<'a>(terminal: &'a terminal::Terminal, cx: &'a App) -> &'a State {
+    terminal
+        .service_address
+        .as_ref()
+        .and_then(|address| {
+            cx.try_global::<Registry>()?
+                .sessions
+                .entries
+                .get(&Identity::terminal("", address))
+        })
+        .map(|entry| &entry.state)
+        .unwrap_or_else(|| terminal.agent())
 }
 
 fn rows(workspace: &Workspace, window: &Window, cx: &App) -> Vec<Row> {
@@ -160,6 +192,7 @@ fn rows(workspace: &Workspace, window: &Window, cx: &App) -> Vec<Row> {
                     .entries
                     .get(&terminal::jeg_agents::Identity::terminal("", key))
             });
+            let state = entry.map(|entry| &entry.state).unwrap_or(state);
             let Some(report) = &state.report else {
                 continue;
             };
@@ -169,13 +202,22 @@ fn rows(workspace: &Workspace, window: &Window, cx: &App) -> Vec<Row> {
             let focused = view.focus_handle(cx).contains_focused(window, cx);
             let data = json!({
                 "address": address, "kind": "terminal", "app": report.program,
-                "program": super::programs::identity(terminal,cx),
+                "program": super::programs::reported(&report.program,cx),
                 "status": report.status.name(), "since": state.since_ms,
                 "pinned": entry.map_or(state.pinned,|e|e.state.pinned),
                 "label": entry.and_then(|e|e.label.as_ref()),
                 "focused": focused, "paneId": id(pane.entity_id())
             });
+            let identity = service
+                .map(|address| Identity::terminal("", address))
+                .unwrap_or_else(|| {
+                    Identity::terminal(
+                        "",
+                        &format!("view-{}", view.read(cx).terminal().entity_id()),
+                    )
+                });
             rows.push(Row {
+                identity,
                 address,
                 focused,
                 docked,
@@ -199,6 +241,7 @@ fn rows(workspace: &Workspace, window: &Window, cx: &App) -> Vec<Row> {
             "pinned":false, "focused":focused, "paneId":null
         });
         rows.push(Row {
+            identity: Identity::Native(thread.entity_id().to_string()),
             address,
             focused,
             docked: false,
@@ -210,6 +253,17 @@ fn rows(workspace: &Workspace, window: &Window, cx: &App) -> Vec<Row> {
     #[cfg(target_os = "linux")]
     service::append(&mut rows, &mounted, workspace, window, cx);
     rows
+}
+
+pub(super) fn contains(
+    workspace: &Workspace,
+    window: &Window,
+    cx: &App,
+    identity: &Identity,
+) -> bool {
+    rows(workspace, window, cx)
+        .iter()
+        .any(|row| &row.identity == identity)
 }
 
 fn aggregate(workspace: &Workspace, window: &Window, cx: &App) -> Value {

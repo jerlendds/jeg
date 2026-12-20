@@ -30,7 +30,7 @@ enum Action {
     },
     /// Print all command schemas or help for one command.
     Commands { id: Option<String> },
-    /// Check a mod or manage local packages without starting a workspace.
+    /// Check a mod or manage local packages and public GitHub recipes.
     Mod {
         #[command(subcommand)]
         action: Mod,
@@ -49,6 +49,7 @@ enum Mod {
     Check {
         directory: PathBuf,
     },
+    /// Inspect a folder, archive, or https://github.com/OWNER/REPO/tree/REF/FOLDER.
     Review {
         package: PathBuf,
     },

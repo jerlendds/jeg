@@ -76,7 +76,7 @@ impl Turn {
                 reply.dirty = true;
             }
             Self::Enqueue(payload) => {
-                script.enqueue(&payload)?;
+                reply.requests = script.enqueue(&payload, snapshot)?;
                 reply.dirty = true;
             }
             Self::StartDrag(index) => {
@@ -204,6 +204,8 @@ impl ModView {
         };
         let item = (self.snapshot_generation, turn, on_drag);
         let replace = match (worker.queue.back(), &item.1) {
+            (Some((_, Turn::Enqueue(a), _)), Turn::Enqueue(b))
+                if a == b && a.contains("\"editor.changed\"") => true,
             (Some((_, Turn::Drag(..), _)), Turn::Drag(..)) => true,
             (Some((frame, Turn::Event(a, previous), _)), Turn::Event(b, next)) => {
                 *frame == item.0
@@ -271,7 +273,8 @@ impl ModView {
         if !self.authorized(cx) {
             return;
         }
-        let (snapshot, sent_panes) = self.snapshot(self.is_visible(window, cx), window, cx);
+        let sent_placement = self.placement.clone();
+        let (snapshot, sent_host) = self.snapshot(self.is_visible(window, cx), window, cx);
         let (done, receive) = oneshot::channel();
         let worker = self.script.as_mut().unwrap();
         worker.busy = true;
@@ -305,19 +308,16 @@ impl ModView {
                             return Ok(());
                         }
                         if rendered {
-                            view.host_snapshots = view
+                            // Compare newly discovered subscriptions with the actual
+                            // input, including changes made while the worker ran.
+                            view.host_snapshots = sent_host;
+                            let current = view
                                 .host_data(Some(window), cx, |topic| view.topics.contains(topic));
-                            // The workspace may have published a new frame while the
-                            // worker was discovering its pane subscription.
-                            if let Some(sent) = sent_panes
-                                && let Some(current) = view.host_snapshots.get("panes")
-                                && *current != sent
-                                && workspace::jeg_panes::settled(current.clone())
-                                    != workspace::jeg_panes::settled(sent)
-                            {
-                                view.dirty = true;
-                            }
-                            if view.topics.contains(Topic::Focus) {
+                            view.dirty |= view.host_changed(&current)
+                                || (view.topics.contains(Topic::Placement)
+                                    && view.placement != sent_placement);
+                            view.host_snapshots = current;
+                            if view.watches_focus() {
                                 view.observe_pane_focus(window, cx);
                             } else {
                                 view.pane_focus_subscriptions.clear();
@@ -335,7 +335,12 @@ impl ModView {
                         Ok(())
                     });
                     if let Err(error) = result {
+                        // Stop the failed VM and invalidate its listeners, but keep
+                        // the last validated frame visible until reload. Revoked
+                        // views take the authorization exit above and stay empty.
+                        let last_frame = view.tree.take();
                         view.fail(error, cx);
+                        view.tree = last_frame;
                     }
                 });
             });

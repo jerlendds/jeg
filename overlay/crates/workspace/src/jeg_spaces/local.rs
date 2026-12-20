@@ -577,14 +577,7 @@ impl Workspace {
             .tree()
             .spaces
             .iter()
-            .map(|s| {
-                let tabs = s
-                    .tabs
-                    .iter()
-                    .map(|t| json!({"id":t.id,"title":t.title()}))
-                    .collect::<Vec<_>>();
-                json!({"id":s.id,"machine":session.tree().machine,"title":s.title(),"tabs":tabs})
-            })
+            .map(|space| space.chrome(&session.tree().machine))
             .collect::<Vec<_>>();
         json!({"spaces":spaces,"active":current.map(|(s,_)| &s.id),"tab":current.map(|(_,t)| &t.id),"recent":cursor.map(|c| &c.recent),
             "recentTabs":cursor.map(|c| &c.recent_tabs)})

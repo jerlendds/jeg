@@ -1,0 +1,194 @@
+diff --git a/crates/terminal/src/alacritty.rs b/crates/terminal/src/alacritty.rs
+index 1574d0f..ed96111 100644
+--- a/crates/terminal/src/alacritty.rs
++++ b/crates/terminal/src/alacritty.rs
+@@ -678,6 +678,7 @@ impl Modes {
+         add_alacritty_mode(&mut mode, self, Self::MOUSE_DRAG, TermMode::MOUSE_DRAG);
+         add_alacritty_mode(&mut mode, self, Self::MOUSE_MOTION, TermMode::MOUSE_MOTION);
+         add_alacritty_mode(&mut mode, self, Self::DISAMBIGUATE, TermMode::DISAMBIGUATE_ESC_CODES);
++        add_alacritty_mode(&mut mode, self, Self::REPORT_EVENT_TYPES, TermMode::REPORT_EVENT_TYPES);
+         add_alacritty_mode(&mut mode, self, Self::REPORT_ALL_KEYS, TermMode::REPORT_ALL_KEYS_AS_ESC);
+         add_alacritty_mode(&mut mode, self, Self::VI, TermMode::VI);
+         mode
+@@ -773,6 +774,7 @@ fn terminal_modes_from_alacritty(mode: TermMode) -> Modes {
+         Modes::MOUSE_MOTION,
+     );
+     add_terminal_mode(&mut terminal_modes, mode, TermMode::DISAMBIGUATE_ESC_CODES, Modes::DISAMBIGUATE);
++    add_terminal_mode(&mut terminal_modes, mode, TermMode::REPORT_EVENT_TYPES, Modes::REPORT_EVENT_TYPES);
+     add_terminal_mode(&mut terminal_modes, mode, TermMode::REPORT_ALL_KEYS_AS_ESC, Modes::REPORT_ALL_KEYS);
+     add_terminal_mode(&mut terminal_modes, mode, TermMode::VI, Modes::VI);
+     terminal_modes
+diff --git a/crates/terminal/src/terminal.rs b/crates/terminal/src/terminal.rs
+index 77e2953..441c95e 100644
+--- a/crates/terminal/src/terminal.rs
++++ b/crates/terminal/src/terminal.rs
+@@ -375,6 +375,7 @@ impl Modes {
+     pub const MOUSE_DRAG: Self = Self(1 << 14);
+     pub const MOUSE_MOTION: Self = Self(1 << 15);
+     pub const DISAMBIGUATE: Self = Self(1 << 18);
++    pub const REPORT_EVENT_TYPES: Self = Self(1 << 19);
+     pub const REPORT_ALL_KEYS: Self = Self(1 << 21);
+     pub const VI: Self = Self(1 << 16);
+     pub const MOUSE_MODE: Self =
+@@ -716,6 +717,7 @@ enum InternalEvent {
+ }
+ 
+ mod jeg_clipboard;
++mod jeg_rows;
+ 
+ type ColorFormatter = Arc<dyn Fn(Rgb) -> String + Sync + Send + 'static>;
+ type TextAreaSizeFormatter = Arc<dyn Fn(TerminalBounds) -> String + Sync + Send + 'static>;
+@@ -1065,6 +1067,7 @@ impl TerminalBuilder {
+             #[cfg(windows)]
+             shell_program: None,
+             service_address: None,
++            program_right_click: false,
+             activation_script: Vec::new(),
+             template: CopyTemplate {
+                 shell: Shell::System,
+@@ -1133,6 +1136,8 @@ impl TerminalBuilder {
+             let mut service_address = None;
+             #[cfg(not(target_os = "linux"))]
+             let service_address = None;
++            #[cfg(not(target_os = "linux"))]
++            let program_right_click = false;
+             #[cfg(target_os = "linux")]
+             let mut activation_script = activation_script;
+             let (task, completion_tx) = match mode.0 {
+@@ -1215,7 +1220,7 @@ impl TerminalBuilder {
+                 } => Some(ShellParams::new(program, Some(args), title_override)),
+             };
+             #[cfg(target_os = "linux")]
+-            let (shell_params, service_address) = if let Some(restore) = service_address {
++            let (shell_params, service_address, program_right_click) = if let Some(restore) = service_address {
+                 let argv = shell_params
+                     .as_ref()
+                     .map(|params| {
+@@ -1231,7 +1236,7 @@ impl TerminalBuilder {
+                     working_directory.clone(),
+                     env.clone().into_iter().collect(),
+                 ) {
+-                    Ok((relay, id)) => {
++                    Ok((relay, id, program)) => {
+                         if restoring {
+                             activation_script.clear();
+                         }
+@@ -1242,15 +1247,16 @@ impl TerminalBuilder {
+                                 None,
+                             )),
+                             Some(id),
++                            program,
+                         )
+                     }
+                     Err(error) => {
+                         log::warn!("Using native terminal because jegd failed: {error:#}");
+-                        (shell_params, None)
++                        (shell_params, None, false)
+                     }
+                 }
+             } else {
+-                (shell_params, None)
++                (shell_params, None, false)
+             };
+             let terminal_title_override =
+                 shell_params.as_ref().and_then(|e| e.title_override.clone());
+@@ -1413,6 +1419,7 @@ impl TerminalBuilder {
+                 #[cfg(windows)]
+                 shell_program,
+                 service_address,
++                program_right_click,
+                 activation_script: activation_script.clone(),
+                 template: CopyTemplate {
+                     shell,
+@@ -1586,6 +1593,7 @@ enum TerminalType {
+ 
+ pub struct Terminal {
+     pub service_address: Option<String>,
++    pub program_right_click: bool,
+     terminal_type: TerminalType,
+     /// Set for non-PTY terminals (see [`HeadlessTerminal`]); owns the spawned
+     /// subprocess and the task pumping its output into the grid.
+diff --git a/crates/terminal_view/src/terminal_element.rs b/crates/terminal_view/src/terminal_element.rs
+index 7c75395..9af5c78 100644
+--- a/crates/terminal_view/src/terminal_element.rs
++++ b/crates/terminal_view/src/terminal_element.rs
+@@ -981,6 +981,7 @@ impl TerminalElement {
+         hitbox: &Hitbox,
+         content_mode: &ContentMode,
+         mouse_input_mode: MouseInputMode,
++        program_right_click: bool,
+         window: &mut Window,
+     ) {
+         let focus = self.focus.clone();
+@@ -1054,6 +1055,9 @@ impl TerminalElement {
+                     if !focus.is_focused(window) {
+                         return;
+                     }
++                    if button == MouseButton::Right && (!program_right_click || event.modifiers.shift) {
++                        return;
++                    }
+                     if button != MouseButton::Left
+                         && (mouse_input_mode == MouseInputMode::LocalSelection
+                             || !terminal
+@@ -1076,6 +1080,9 @@ impl TerminalElement {
+                 let terminal = terminal.clone();
+                 let focus = focus.clone();
+                 move |event, window, cx| {
++                    if button == MouseButton::Right && (!program_right_click || event.modifiers.shift) {
++                        return;
++                    }
+                     if mouse_input_mode == MouseInputMode::LocalSelection
+                         || (button == MouseButton::Right
+                             && !terminal
+@@ -1659,6 +1666,7 @@ impl Element for TerminalElement {
+                 &layout.hitbox,
+                 &layout.content_mode,
+                 mouse_input_mode,
++                terminal_view.surface.program_right_click,
+                 window,
+             );
+             if window.modifiers().secondary(cx)
+diff --git a/crates/terminal_view/src/terminal_view.rs b/crates/terminal_view/src/terminal_view.rs
+index 7a9e32c..f4f12c0 100644
+--- a/crates/terminal_view/src/terminal_view.rs
++++ b/crates/terminal_view/src/terminal_view.rs
+@@ -297,6 +297,7 @@ impl TerminalView {
+         ];
+ 
+         let needs_serialize = terminal.read(cx).service_address.is_some();
++        let program_right_click = terminal.read(cx).program_right_click;
+         Self {
+             terminal,
+             workspace: workspace_handle,
+@@ -311,7 +312,7 @@ impl TerminalView {
+             hover_tooltip_update: Task::ready(()),
+             mode: TerminalMode::Standalone,
+             background_corner_radii: None,
+-            surface: Default::default(),
++            surface: jeg_terminal::Surface::new(program_right_click),
+             content_top_padding: Rems::ZERO,
+             read_only: false,
+             show_workspace_actions: None,
+@@ -1615,13 +1616,18 @@ impl Render for TerminalView {
+             .on_action(cx.listener(TerminalView::rerun_task))
+             .on_action(cx.listener(TerminalView::rename_terminal))
+             .on_key_down(cx.listener(Self::key_down))
++            .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, window, cx| {
++                if !this.read_only && this.focus_handle.is_focused(window) {
++                    this.terminal.read(cx).jeg_release(&event.keystroke);
++                }
++            }))
+             .on_mouse_down(
+                 MouseButton::Right,
+                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
+-                    if !this
+-                        .terminal
+-                        .read(cx)
+-                        .mouse_mode(event.modifiers.shift, this.mouse_input_mode())
++                    if !this.surface.program_right_click
++                        || !this.terminal.read(cx).mouse_mode(
++                            event.modifiers.shift, this.mouse_input_mode(),
++                        )
+                     {
+                         let had_selection = this.terminal.read(cx).last_content.selection.is_some();
+                         if !had_selection {

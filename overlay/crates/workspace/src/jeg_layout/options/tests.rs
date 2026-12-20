@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{SplitDirection, Workspace, tests::init_test};
 use fs::{FakeFs, Fs};
-use gpui::{App, TestAppContext, UpdateGlobal as _};
+use gpui::{App, AppContext as _, TestAppContext, UpdateGlobal as _};
 use project::Project;
 use serde_json::{Value, json};
 use settings::SettingsStore;
@@ -259,6 +259,7 @@ async fn choices_live_in_settings_and_survive_declaration_changes(cx: &mut TestA
     let fs = FakeFs::new(cx.executor());
     fs.create_dir(paths::config_dir()).await.unwrap();
     let text = r#"{ // mine
+  "layouts": { "fixture": { "detail": "full", "compact": false, "extra": 7 } },
   "tab_size": 3, "layout_options": { "fixture": { "gone": "old" }, "taken": {} } }"#;
     fs.insert_file(paths::settings_file(), text.into()).await;
     let root = tempfile::tempdir().unwrap();
@@ -271,6 +272,31 @@ async fn choices_live_in_settings_and_survive_declaration_changes(cx: &mut TestA
         init(Some(root.path().join("layouts")), cx);
         let set = json!({ "name": "fixture", "layout": source() });
         execute("layout.set", set, cx).unwrap();
+        assert_eq!(values(cx), json!({ "compact": false, "detail": "full" }));
+        assert!(
+            cx.global::<SettingsStore>()
+                .raw_default_settings()
+                .telemetry
+                .is_none()
+        );
+    });
+    let notifications = cx.update(|cx| {
+        cx.new(|cx| {
+            super::super::observe(cx, |count, _| *count += 1);
+            0usize
+        })
+    });
+    cx.update(|cx| choose("fixture", "compact", json!(true), cx));
+    cx.run_until_parked();
+    let first = settings_file(&fs).await;
+    assert_eq!(
+        first["layout_options"]["fixture"],
+        json!({"gone":"old", "compact":true})
+    );
+    assert_eq!(first["layouts"]["fixture"]["compact"], false);
+    cx.update(|cx| {
+        assert_eq!(*notifications.read(cx), 1);
+        assert_eq!(values(cx), json!({"compact":true, "detail":"full"}));
         // Quick clicks apply at once, before the file is written.
         choose("fixture", "compact", json!(true), cx);
         choose("fixture", "detail", json!("full"), cx);
@@ -287,8 +313,15 @@ async fn choices_live_in_settings_and_survive_declaration_changes(cx: &mut TestA
     let file = settings_file(&fs).await;
     assert_eq!(
         file["layout_options"],
-        json!({ "fixture": saved, "copy": saved, "taken": {} })
+        json!({ "fixture": saved, "copy": {
+            "compact": true, "detail": "wide", "gone": "old", "extra": 7
+        }, "taken": {} })
     );
+    assert_eq!(
+        file["layouts"],
+        json!({"fixture":{"detail":"full","compact":false,"extra":7}})
+    );
+    assert!(file.get("telemetry").is_none());
     assert_eq!(file["tab_size"], 3);
     assert!(
         fs.load(paths::settings_file())
@@ -370,9 +403,7 @@ async fn pane_overrides_render_without_replacing_editor_panes(cx: &mut TestAppCo
         })
     };
     let wide = width(cx);
-    workspace.read_with(cx, |workspace, _| {
-        assert!(!workspace.jeg_panes.is_styled())
-    });
+    workspace.read_with(cx, |workspace, _| assert!(!workspace.jeg_panes.is_styled()));
 
     cx.update(|_, cx| choose("fixture", "compact", json!(true), cx));
     // The files block shrinks by 120px and the gaps around the 5px divider

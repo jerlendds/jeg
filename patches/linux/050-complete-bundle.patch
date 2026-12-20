@@ -1,0 +1,21 @@
+diff --git a/script/install.sh b/script/install.sh
+--- a/script/install.sh
++++ b/script/install.sh
+@@ -32,5 +32,6 @@
+     desktop="dev.jeg.Jeg$(printf '%s' "$variant" | tr ' ' '-').desktop"
+     entry="$stage/$app/share/applications/$desktop"
+-    [ -x "$stage/$app/bin/jeg" ] && [ -x "$stage/$app/libexec/zed-editor" ] && [ -f "$entry" ] || {
++    [ -x "$stage/$app/bin/jeg" ] && [ -x "$stage/$app/libexec/zed-editor" ] &&
++        [ -x "$stage/$app/libexec/ja" ] && [ -x "$stage/$app/libexec/jegd" ] && [ -f "$entry" ] || {
+         echo "Incomplete Jeg bundle" >&2
+         exit 1
+diff --git a/crates/zed/resources/zed.desktop.in b/crates/zed/resources/zed.desktop.in
+--- a/crates/zed/resources/zed.desktop.in
++++ b/crates/zed/resources/zed.desktop.in
+@@ -14,5 +14,5 @@
+ # Arch linux users have reported this setting Zed as default file browser. See https://github.com/zed-industries/zed/pull/39076 and related issues.
+ # If this happens to you, an unconfirmed fix may be to install Arch's `gnome-defaults-list` package.
+-MimeType=text/plain;application/x-zerosize;x-scheme-handler/zed;
++MimeType=text/plain;application/x-zerosize;
+ Actions=NewWorkspace;
+ 

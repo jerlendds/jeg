@@ -4,8 +4,8 @@ use gpui::{App, AppContext as _, Entity, Window};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use terminal::{
-    jeg_agents::{Change, Identity, Scanner},
-    jeg_service::{Backend, Client, Reply, Request},
+    jeg_agents::{Attention, Change, Identity, Status},
+    jeg_service::{Backend, Client, Info, Reply, Request},
 };
 use workspace::Workspace;
 
@@ -21,6 +21,7 @@ pub(super) fn observe(
     registry.roots.insert(key, root);
     cx.on_release(move |_, cx| {
         cx.global_mut::<Registry>().roots.remove(&key);
+        cx.global_mut::<Registry>().focused.remove(&key);
     })
     .detach();
     if cx.global::<Registry>().polling {
@@ -28,15 +29,18 @@ pub(super) fn observe(
     }
     cx.global_mut::<Registry>().polling = true;
     cx.spawn(async move |_, cx| {
-        let mut cursors = HashMap::new();
         loop {
-            let roots = cx.update(|cx| {
+            let (roots, focused) = cx.update(|cx| {
                 let registry = cx.global_mut::<Registry>();
                 if registry.roots.is_empty() {
                     registry.polling = false;
+                    registry.terminals.clear();
                     registry.sessions.disconnect("");
                 }
-                registry.roots.values().cloned().collect::<HashSet<_>>()
+                (
+                    registry.roots.values().cloned().collect::<HashSet<_>>(),
+                    registry.focused.values().cloned().collect::<HashSet<_>>(),
+                )
             });
             if roots.is_empty() {
                 break;
@@ -48,73 +52,54 @@ pub(super) fn observe(
                     let Ok(Reply::List(infos)) = client.call(Request::List) else {
                         return None;
                     };
-                    let mut family = roots.clone();
-                    loop {
-                        let before = family.len();
-                        for info in &infos {
-                            if info.status.live()
-                                && info.parent.as_ref().is_some_and(|p| family.contains(p))
-                            {
-                                family.insert(info.address.clone());
-                            }
-                        }
-                        if family.len() == before {
-                            break;
-                        }
-                    }
-                    let infos = infos
+                    let family = terminal_family(&infos, &roots);
+                    let mut infos = infos
                         .into_iter()
                         .filter(|i| i.status.live() && family.contains(&i.address))
                         .collect::<Vec<_>>();
-                    cursors.retain(|id, _| {
-                        infos.iter().any(|i| &i.address == id) && !roots.contains(id)
-                    });
-                    let mut reports = vec![];
-                    for info in &infos {
-                        if roots.contains(&info.address) {
-                            continue;
-                        }
-                        let (cursor, scanner) = cursors
-                            .entry(info.address.clone())
-                            .or_insert((0u64, Scanner::default()));
-                        if let Ok(Reply::Frame(frame)) =
-                            client.call(Request::Read(info.address.clone(), *cursor))
+                    for info in &mut infos {
+                        if focused.contains(&info.address)
+                            && let Some(agent) = &info.agent
+                            && agent.report.status == Status::Done
+                            && let Ok(Reply::Frame(frame)) =
+                                client.call(Request::Viewed(info.address.clone(), agent.revision))
                         {
-                            if frame.truncated {
-                                *scanner = Scanner::default();
-                            }
-                            *cursor = frame.next;
-                            scanner.feed(&frame.bytes, |report| {
-                                reports.push((info.address.clone(), report))
-                            });
+                            *info = frame.info;
                         }
                     }
-                    Some((infos, cursors, reports))
+                    Some(infos)
                 })
                 .await;
-            cursors = cx.update(|cx| {
-                let sessions = &mut cx.global_mut::<Registry>().sessions;
-                let Some((infos, cursors, reports)) = result else {
+            cx.update(|cx| {
+                let registry = cx.global_mut::<Registry>();
+                let sessions = &mut registry.sessions;
+                let Some(infos) = result else {
+                    registry.terminals.clear();
                     sessions.disconnect("");
                     Providers::changed(cx);
-                    return HashMap::new();
+                    return;
                 };
                 sessions.sync_machine("", &infos);
                 let mut changes = vec![];
-                for (address, report) in reports {
-                    if let Some(entry) = sessions.entries.get_mut(&Identity::terminal("", &address))
+                for info in &infos {
+                    let id = Identity::terminal("", &info.address);
+                    if let Some(agent) = &info.agent
+                        && let Some(entry) = sessions.entries.get_mut(&id)
                     {
-                        changes.push((
-                            Identity::terminal("", &address),
-                            entry.state.update(report, super::now()),
-                        ));
+                        let previous = entry.state.status();
+                        entry.state.report = Some(agent.report.clone());
+                        entry.state.since_ms = agent.since_ms;
+                        let current = entry.state.status();
+                        if previous != current {
+                            changes.push((id, Attention { previous, current }));
+                        }
                     }
                 }
+                registry.terminals = infos;
                 for (id, event) in changes {
-                    super::emit(cx, id, event, None);
+                    super::emit(cx, id, Some(event), None);
                 }
                 Providers::changed(cx);
-                cursors
             });
             cx.background_executor()
                 .timer(std::time::Duration::from_secs(2))
@@ -122,6 +107,106 @@ pub(super) fn observe(
         }
     })
     .detach();
+}
+
+pub(super) fn viewed(address: &str, cx: &mut App) {
+    let registry = cx.global_mut::<Registry>();
+    let Some(info) = registry.terminals.iter().find(|i| i.address == address) else {
+        return;
+    };
+    let Some(agent) = &info.agent else { return };
+    if agent.report.status != Status::Done {
+        return;
+    }
+    let request = Request::Viewed(address.to_owned(), agent.revision);
+    cx.background_executor()
+        .spawn(async move {
+            if let Err(error) = Client.call(request) {
+                log::warn!("Agent acknowledgement failed: {error}");
+            }
+        })
+        .detach();
+}
+
+fn terminal_family(infos: &[Info], roots: &HashSet<String>) -> HashSet<String> {
+    let mut family = roots.clone();
+    loop {
+        let before = family.len();
+        for info in infos {
+            if info.status.live() && info.parent.as_ref().is_some_and(|p| family.contains(p)) {
+                family.insert(info.address.clone());
+            }
+        }
+        if family.len() == before {
+            return family;
+        }
+    }
+}
+
+/// The service list spans windows. Only follow descendants of mounted roots,
+/// including shells which have never reported an agent status.
+pub(in crate::zed::mods) fn append_terminals(rows: &mut Vec<serde_json::Value>, cx: &App) {
+    let Some(registry) = cx.try_global::<Registry>() else {
+        return;
+    };
+    merge_terminals(rows, &registry.terminals);
+}
+
+fn merge_terminals(rows: &mut Vec<serde_json::Value>, infos: &[Info]) {
+    let mut roots = HashSet::new();
+    for row in rows.iter_mut() {
+        let Some(address) = row["address"]
+            .as_str()
+            .and_then(|s| s.strip_prefix("local/"))
+        else {
+            continue;
+        };
+        roots.insert(address.to_owned());
+        // The attached PTY runs the relay. Only the service knows the shell's cwd.
+        row["cwd"] = json!(
+            infos
+                .iter()
+                .find(|info| info.address == address)
+                .map(|info| &info.cwd)
+        );
+    }
+    let family = terminal_family(infos, &roots);
+    let mut children = infos
+        .iter()
+        .filter(|info| family.contains(&info.address) && !roots.contains(&info.address))
+        .collect::<Vec<_>>();
+    children.sort_by_key(|info| &info.address);
+    rows.extend(children.into_iter().map(|info| {
+        json!({
+            "address": format!("local/{}",info.address), "cwd":info.cwd,
+            "view":null, "focused":false, "block":false, "selection":null
+        })
+    }));
+}
+
+#[test]
+fn terminal_snapshots_follow_only_their_window_roots() {
+    let info = |address: &str, parent: Option<&str>| Info {
+        agent: None,
+        address: address.into(),
+        cwd: format!("/{address}").into(),
+        parent: parent.map(str::to_owned),
+        status: terminal::jeg_service::Status::Running,
+        pid: None,
+        process: String::new(),
+        labels: Default::default(),
+        outlive_parent: false,
+        keep: false,
+    };
+    let infos = [info("child", Some("a")), info("b", None), info("a", None)];
+    let mut a = vec![json!({"address":"local/a","cwd":"/relay","focused":true})];
+    let mut b = vec![json!({"address":"local/b"})];
+    merge_terminals(&mut a, &infos);
+    merge_terminals(&mut b, &infos);
+    assert_eq!(a.len(), 2);
+    assert_eq!(a[0]["cwd"], "/a");
+    assert_eq!(a[1]["address"], "local/child");
+    assert_eq!(b, vec![json!({"address":"local/b","cwd":"/b"})]);
 }
 
 pub(super) fn append(
@@ -168,6 +253,7 @@ pub(super) fn append(
                     "focused":focused, "child":true
                 });
                 children.push(Row {
+                    identity: key.clone(),
                     address: target,
                     status: state.status(),
                     focused,
@@ -356,6 +442,7 @@ fn peek(
     if !cx.global_mut::<Registry>().sessions.peek(&id) {
         return Err(CommandError::target());
     }
+    let preview_address = address.clone();
     let job = cx.background_executor().spawn(async move {
         let mut bytes = Vec::new();
         let mut cursor = 0;
@@ -424,6 +511,7 @@ fn peek(
                 {
                     let transition = e.state.focus(true);
                     e.state.focus(false);
+                    viewed(&preview_address, cx);
                     super::emit(cx, id, transition, None);
                     Providers::changed(cx);
                 }

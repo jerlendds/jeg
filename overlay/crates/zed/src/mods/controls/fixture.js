@@ -6,7 +6,7 @@ export default class Fixture {
       onChange: value => { this.result = value; },
       onSelectionChange: range => { this.result += ":" + range.start + "-" + range.end; },
     });
-    this.preview = markdown("**é🦀**", { highlights: [{ start: 2, end: 8 }] });
+    this.preview = markdown("**é🦀**", { highlights: [{ start: 2, end: 5 }] });
     this.viewer = code(props.text);
     this.line = input();
     this.notes = textarea();

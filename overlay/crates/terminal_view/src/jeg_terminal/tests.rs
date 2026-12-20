@@ -101,6 +101,11 @@ async fn grid_selection_and_focused_input(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     write("\x1b[2J\x1b[HA界B", &mut cx);
     let grid = send("terminal.snapshot", json!({}), &mut cx).unwrap();
+    // Resizing can push blank lines into history before the first write.
+    let first = grid["history"].as_u64().unwrap();
+    let rows = send("terminal.rows", json!({"from":first,"count":1}), &mut cx).unwrap();
+    assert_eq!(rows[0]["line"], first);
+    assert_eq!(rows[0]["cells"], grid["rows"][0]["cells"]);
     assert_eq!(grid["focused"], true);
     assert_eq!(grid["alternate"], false);
     assert!(grid["cellWidth"].as_f64().unwrap() > initial["cellWidth"].as_f64().unwrap());
@@ -126,10 +131,29 @@ async fn grid_selection_and_focused_input(cx: &mut gpui::TestAppContext) {
     terminal.update(&mut cx, |t, _| {
         assert_eq!(t.take_input_log().last().unwrap(), b"a")
     });
+    send("terminal.right_click", json!({"to":"program"}), &mut cx).unwrap();
+    terminal.read_with(&cx, |t, _| assert!(t.program_right_click));
+    send("terminal.right_click", json!({"to":"menu"}), &mut cx).unwrap();
+    terminal.read_with(&cx, |t, _| assert!(!t.program_right_click));
+    cx.update(|_, cx| {
+        let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![1]);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&image));
+    });
+    send("terminal.paste_image", json!({}), &mut cx).unwrap();
+    terminal.update(&mut cx, |t, _| {
+        assert_eq!(t.take_input_log().last().unwrap(), b"\x16")
+    });
     let cols = grid["columns"].as_u64().unwrap() as usize;
     write(&format!("\x1b[H{}b", "a".repeat(cols)), &mut cx);
     let wrapped = send("terminal.snapshot", json!({}), &mut cx).unwrap();
     assert_eq!(wrapped["rows"][0]["wrap"], true);
+    let rows = send(
+        "terminal.rows",
+        json!({"from":wrapped["history"],"count":1}),
+        &mut cx,
+    )
+    .unwrap();
+    assert_eq!(rows[0]["wrap"], true);
     send(
         "terminal.select",
         json!({"anchor":[1,0],"head":[0,cols-1]}),
@@ -151,7 +175,13 @@ async fn grid_selection_and_focused_input(cx: &mut gpui::TestAppContext) {
     }
     assert_ne!(hits[0], hits[1]);
     assert_eq!(hits[0], hits[2]);
-    write(&"history\n".repeat(100), &mut cx);
+    write("\x1b[H界e\u{301}\r\n", &mut cx);
+    let marker = send("terminal.snapshot", json!({}), &mut cx).unwrap()["history"].clone();
+    write(&"history\r\n".repeat(150), &mut cx);
+    let rows = send("terminal.rows", json!({"from":marker,"count":999}), &mut cx).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 128);
+    assert_eq!(rows[0]["cells"][0], json!([0, 2, "界"]));
+    assert_eq!(rows[0]["cells"][1], json!([2, 1, "e\u{301}"]));
     send("terminal.scroll", json!({"lines":-3}), &mut cx).unwrap();
     write("", &mut cx);
     assert_eq!(

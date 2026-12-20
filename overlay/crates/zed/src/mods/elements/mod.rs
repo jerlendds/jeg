@@ -14,6 +14,8 @@ enum Event {
     MouseDown,
     MouseUp,
     MouseMove,
+    WindowMouseMove,
+    WindowMouseUp,
     Hover,
     KeyDown,
     KeyUp,
@@ -30,19 +32,67 @@ enum Target {
     Position { x: f32, y: f32 },
 }
 
+#[derive(Deserialize)]
+struct FocusRequest {
+    id: usize,
+    revision: usize,
+}
+
+#[derive(Default, Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum Button {
+    #[default]
+    Left,
+    Middle,
+    Right,
+    Back,
+    Forward,
+}
+fn button_name(button: MouseButton) -> &'static str {
+    match button {
+        MouseButton::Left => "left",
+        MouseButton::Right => "right",
+        MouseButton::Middle => "middle",
+        MouseButton::Navigate(gpui::NavigationDirection::Back) => "back",
+        MouseButton::Navigate(gpui::NavigationDirection::Forward) => "forward",
+    }
+}
+
+impl Button {
+    fn native(self) -> MouseButton {
+        match self {
+            Self::Left => MouseButton::Left,
+            Self::Right => MouseButton::Right,
+            Self::Middle => MouseButton::Middle,
+            Self::Back => MouseButton::Navigate(gpui::NavigationDirection::Back),
+            Self::Forward => MouseButton::Navigate(gpui::NavigationDirection::Forward),
+        }
+    }
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Bindings {
     listeners: BTreeMap<Event, usize>,
     focus_target: bool,
+    focus_handle: Option<FocusRequest>,
+    pub(super) stop: bool,
+    down: Button,
+    up: Button,
+    window_up: Button,
+    paths: Option<Vec<std::path::PathBuf>>,
+    machine: Option<String>,
     scroll: bool,
     target: Option<Target>,
     extent: Option<f32>,
     row_top: Option<f32>,
+    horizontal_extent: Option<f32>,
+    row_left: Option<f32>,
 }
 
 #[derive(Default)]
 pub(super) struct Registry {
+    focus: BTreeMap<usize, (gpui::FocusHandle, usize)>,
     handles: BTreeMap<String, ScrollHandle>,
     sizes: BTreeMap<String, gpui::Size<gpui::Pixels>>,
     budget: Option<(Instant, u32)>,
@@ -61,7 +111,9 @@ impl Registry {
         *count <= 240
     }
 
-    pub(super) fn has_scroll(&self) -> bool { !self.handles.is_empty() }
+    pub(super) fn has_scroll(&self) -> bool {
+        !self.handles.is_empty()
+    }
 
     pub(super) fn metrics(&self) -> String {
         let mut values = serde_json::Map::new();
@@ -79,7 +131,13 @@ impl Registry {
         Value::Object(values).to_string()
     }
 
-    pub(super) fn reconcile(&mut self, node: &Node) {
+    pub(super) fn reconcile(
+        &mut self,
+        node: &Node,
+        window: &mut Window,
+        cx: &mut Context<ModView>,
+    ) {
+        let mut focus = std::mem::take(&mut self.focus);
         let mut old = std::mem::take(&mut self.handles);
         let mut sizes = std::mem::take(&mut self.sizes);
         let mut stack = vec![node];
@@ -97,6 +155,15 @@ impl Registry {
                 {
                     self.sizes.insert(key.clone(), size);
                 }
+                if let Some(request) = &bindings.focus_handle {
+                    let (handle, revision) = focus
+                        .remove(&request.id)
+                        .unwrap_or_else(|| (cx.focus_handle(), 0));
+                    if request.revision > revision {
+                        window.focus(&handle, cx);
+                    }
+                    self.focus.insert(request.id, (handle, request.revision));
+                }
                 if bindings.scroll {
                     let handle = old.remove(key).unwrap_or_default();
                     match bindings.target {
@@ -108,18 +175,38 @@ impl Registry {
                 }
             }
         }
+        // Keep hidden scroll areas within the same budget as mounted ones.
+        for (key, handle) in old
+            .into_iter()
+            .take(64usize.saturating_sub(self.handles.len()))
+        {
+            self.handles.insert(key, handle);
+        }
     }
 }
 
 impl Bindings {
     pub(super) fn validate(&self, key: &str) -> anyhow::Result<()> {
+        if let Some(paths) = &self.paths {
+            anyhow::ensure!(
+                !key.is_empty()
+                    && paths.iter().all(|p| p.is_absolute())
+                    && super::files::drop_paths(paths).is_some(),
+                "Invalid drag paths"
+            );
+        }
         anyhow::ensure!(
             (!key.is_empty() || (!self.scroll && !self.focus_target && self.listeners.is_empty()))
                 && self.listeners.values().all(|i| *i < 512)
-                && [self.extent, self.row_top]
-                    .into_iter()
-                    .flatten()
-                    .all(|n| (0.0..=8000000.).contains(&n))
+                && [
+                    self.extent,
+                    self.row_top,
+                    self.horizontal_extent,
+                    self.row_left
+                ]
+                .into_iter()
+                .flatten()
+                .all(|n| (0.0..=8000000.).contains(&n))
                 && match self.target {
                     Some(Target::Item { item }) => item < 100000,
                     Some(Target::Position { x, y }) =>
@@ -134,6 +221,8 @@ impl Bindings {
     pub(super) fn layout(&self, element: Div) -> Div {
         element
             .when_some(self.extent, |el, h| el.h(px(h)).w_full())
+            .when_some(self.horizontal_extent, |el, w| el.w(px(w)).h_full())
+            .when_some(self.row_left, |el, x| el.left(px(x)))
             .when_some(self.row_top, |el, y| el.top(px(y)))
     }
 
@@ -145,7 +234,20 @@ impl Bindings {
         generation: u64,
         cx: &Context<ModView>,
     ) -> Stateful<Div> {
-        if self.focus_target {
+        if let Some(paths) = &self.paths {
+            el = el.on_drag(
+                terminal_view::ModPaths {
+                    paths: paths.clone(),
+                    machine: self.machine.clone(),
+                },
+                |_, _, _, cx| cx.new(|_| gpui::Empty),
+            );
+        }
+        if let Some(request) = &self.focus_handle
+            && let Some((handle, _)) = registry.focus.get(&request.id)
+        {
+            el = el.track_focus(handle).tab_index(0).tab_stop(true);
+        } else if self.focus_target {
             el = el.focusable().tab_index(0).tab_stop(true);
         }
         if self.scroll
@@ -159,11 +261,23 @@ impl Bindings {
                     cx.notify();
                 }));
         }
+        let stop = self.stop;
+        // Share one measurement across pointer listeners for this element.
+        let bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::<gpui::Pixels>::default()));
+        if self.listeners.keys().any(|event| matches!(event, Event::MouseDown | Event::MouseUp | Event::MouseMove)) {
+            let measured = bounds.clone();
+            el = el.child(gpui::canvas(|_, _, _| (), move |rect, _, _, _| measured.set(rect))
+                .absolute().inset_0().size_full());
+        }
         for (&event, &index) in &self.listeners {
+            let bounds = bounds.clone();
             let dispatch = move |view: &mut ModView,
                                  payload: Value,
                                  window: &mut Window,
                                  cx: &mut Context<ModView>| {
+                if stop {
+                    cx.stop_propagation();
+                }
                 view.element_event(index, generation, payload, window, cx);
             };
             macro_rules! listen {
@@ -172,11 +286,17 @@ impl Bindings {
                 };
             }
             macro_rules! mouse {
-                ($e:ident: $ty:ty, $name:literal)=>{listen!($e: $ty,json!({"type":$name,"x":f32::from($e.position.x),"y":f32::from($e.position.y)}))};
+                ($e:ident: $ty:ty, $name:literal)=>{listen!($e: $ty, {
+                    let rect = bounds.get();
+                    let local = $e.position - rect.origin;
+                    json!({"type":$name,"x":f32::from($e.position.x),"y":f32::from($e.position.y),
+                        "localX":f32::from(local.x),"localY":f32::from(local.y),
+                        "width":f32::from(rect.size.width),"height":f32::from(rect.size.height)})
+                })};
             }
             el=match event {
-                Event::MouseDown=>el.on_mouse_down(MouseButton::Left,mouse!(e: gpui::MouseDownEvent, "mouse_down")),
-                Event::MouseUp=>el.on_mouse_up(MouseButton::Left,mouse!(e: gpui::MouseUpEvent, "mouse_up")),
+                Event::MouseDown=>el.on_mouse_down(self.down.native(),mouse!(e: gpui::MouseDownEvent, "mouse_down")),
+                Event::MouseUp=>el.on_mouse_up(self.up.native(),mouse!(e: gpui::MouseUpEvent, "mouse_up")),
                 Event::MouseMove=>el.on_mouse_move(mouse!(e: gpui::MouseMoveEvent, "mouse_move")),
                 Event::Hover=>el.on_hover(listen!(e: bool, json!({"type":"hover","inside":e}))),
                 Event::KeyDown=>el.on_key_down(listen!(e: gpui::KeyDownEvent, json!({"type":"key_down","key":e.keystroke.key}))),
@@ -199,6 +319,39 @@ impl Bindings {
                         dispatch(view,json!({"type":"drop","x":f32::from(p.x),"y":f32::from(p.y)}),window,cx);
                     }
                 })),
+                Event::WindowMouseMove | Event::WindowMouseUp => {
+                    let weak = cx.weak_entity();
+                    let button = self.window_up.native();
+                    el.child(gpui::canvas(|_,_,_| (), move |bounds, _, window, _| {
+                        let observe = move |position: gpui::Point<gpui::Pixels>, pressed: Option<MouseButton>, window: &mut Window, cx: &mut gpui::App| {
+                            let local = position - bounds.origin;
+                            let mut payload = json!({"x":f32::from(position.x), "y":f32::from(position.y),
+                                "local_position":{"x":f32::from(local.x), "y":f32::from(local.y)}});
+                            if event == Event::WindowMouseMove {
+                                payload["type"] = json!("window_mouse_move");
+                                payload["pressed_button"] = json!(pressed.map(button_name));
+                            } else {
+                                payload["type"] = json!("window_mouse_up");
+                                payload["button"] = json!(button_name(button));
+                            }
+                            // Observers never consume the underlying gesture.
+                            weak.update(cx, |view, cx| view.element_event(index, generation, payload, window, cx)).ok();
+                        };
+                        if event == Event::WindowMouseMove {
+                            window.on_mouse_event(move |e: &gpui::MouseMoveEvent, phase, window, cx| {
+                                if phase == gpui::DispatchPhase::Capture {
+                                    observe(e.position, e.pressed_button, window, cx);
+                                }
+                            });
+                        } else {
+                            window.on_mouse_event(move |e: &gpui::MouseUpEvent, phase, window, cx| {
+                                if phase == gpui::DispatchPhase::Capture && e.button == button {
+                                    observe(e.position, None, window, cx);
+                                }
+                            });
+                        }
+                    }).absolute().size_full())
+                }
                 Event::Size=>{
                     let id=key.to_owned();
                     let weak=cx.weak_entity();

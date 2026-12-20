@@ -6,9 +6,19 @@ use terminal::{Color, Content};
 #[derive(Default)]
 pub(crate) struct Surface {
     pub style: Style,
+    pub program_right_click: bool,
     query: String,
     search: Option<Task<()>>,
     background: Option<Color>,
+}
+
+impl Surface {
+    pub(super) fn new(program_right_click: bool) -> Self {
+        Self {
+            program_right_click,
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -206,6 +216,17 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Value> {
+        if command == "terminal.rows" {
+            let rows = self.terminal.read(cx).jeg_rows(
+                usize::try_from(args["from"].as_u64()?).ok()?,
+                args["count"].as_u64()?.min(128) as usize,
+            );
+            return Some(Value::Array(
+                rows.into_iter()
+                    .map(|row| json!({"line":row.line,"wrap":row.wrap,"cells":row.cells}))
+                    .collect(),
+            ));
+        }
         if command == "terminal.snapshot" {
             return self.snapshot_grid(window, cx);
         }
@@ -215,6 +236,32 @@ impl TerminalView {
         let content = self.terminal.read(cx).last_content();
         let alternate = content.mode.contains(Modes::ALT_SCREEN);
         match command {
+            "terminal.right_click" => {
+                let program = match args["to"].as_str()? {
+                    "program" => true,
+                    "menu" => false,
+                    _ => return None,
+                };
+                self.surface.program_right_click = program;
+                self.terminal.update(cx, |term, cx| {
+                    term.program_right_click = program;
+                    #[cfg(target_os = "linux")]
+                    if let Some(address) = term.service_address.clone() {
+                        use terminal::jeg_service::{Backend, Client, Labels, Request};
+                        let to = if program { "program" } else { "menu" };
+                        let labels = Labels::from([("jeg.right-click".into(), to.into())]);
+                        cx.background_executor()
+                            .spawn(async move {
+                                if let Err(error) = Client.call(Request::Label(address, labels)) {
+                                    log::warn!(
+                                        "Failed to save terminal right-click preference: {error}"
+                                    );
+                                }
+                            })
+                            .detach();
+                    }
+                });
+            }
             "terminal.style" => {
                 let style: Style = serde_json::from_value(args["style"].clone()).ok()?;
                 if !style.valid() {
@@ -229,13 +276,22 @@ impl TerminalView {
                 cx,
             ),
             "terminal.paste_image" => {
-                if !matches!(
-                    cx.read_from_clipboard()?.entries().first(),
-                    Some(ClipboardEntry::Image(_))
+                let clipboard = cx.read_from_clipboard();
+                if matches!(
+                    clipboard.as_ref().and_then(|item| item.entries().first()),
+                    Some(ClipboardEntry::Image(image)) if !image.bytes.is_empty()
                 ) {
-                    return None;
+                    if self.terminal.read(cx).is_remote_terminal() {
+                        return None;
+                    }
+                    self.forward_ctrl_v(cx);
+                } else if cfg!(windows)
+                    && let Some(text) = clipboard.and_then(|item| item.text())
+                {
+                    self.terminal.update(cx, |term, _| term.paste(&text));
+                } else {
+                    self.forward_ctrl_v(cx);
                 }
-                self.paste(&Paste, window, cx);
             }
             "terminal.paste" if args.get("text").is_none() => self.paste(&Paste, window, cx),
             "terminal.paste" => {
@@ -251,7 +307,9 @@ impl TerminalView {
                 if self.terminal.read(cx).vi_mode_enabled() {
                     return None;
                 }
-                if !self.process_keystroke(&key, cx) {
+                if self.process_keystroke(&key, cx) {
+                    self.terminal.read(cx).jeg_release(&key);
+                } else {
                     // Native key-down leaves printable characters to the platform IME.
                     let text = key.with_simulated_ime().key_char?;
                     if text.chars().any(char::is_control) {

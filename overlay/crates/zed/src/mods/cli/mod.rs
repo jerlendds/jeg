@@ -19,12 +19,13 @@ fn fixtures(definition: &Definition) -> Value {
         (ReadWorkspace, "workspace", Value::Null),
         (ReadWorkspace, "focus", Value::Null),
         (ReadPanes, "panes", json!([])),
+        (ReadPanes, "terminals", json!([])),
         (ReadWindow, "window", Value::Null),
         (ReadLayout, "layouts", Value::Null),
         (
             ReadSettings,
             "settings",
-            json!({"uiFontSize":14,"bufferFontSize":14}),
+            json!({"dark":true,"uiFontSize":14,"bufferFontSize":14}),
         ),
         (
             ReadSettings,
@@ -137,7 +138,9 @@ pub(in crate::zed) async fn handle(
             target::single(cx.windows().into_iter().filter_map(|handle| {
                 let id = handle.window_id().as_u64().to_string();
                 handle
-                    .update(cx, |_, window, cx| Workspace::for_window(window, cx).map(|_| id))
+                    .update(cx, |_, window, cx| {
+                        Workspace::for_window(window, cx).map(|_| id)
+                    })
                     .ok()
                     .flatten()
             }))

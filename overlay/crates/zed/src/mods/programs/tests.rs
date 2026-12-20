@@ -175,3 +175,47 @@ alias jeg_alias_only=true
         }
     }
 }
+
+#[test]
+fn guide_catalog_and_reported_identity() {
+    assert_eq!(Catalog::load(None).unwrap().len(), 124);
+    let catalog = Catalog::load(Some(&json!({"programs":{
+        "claude":{"name":"Review","match":["review-cli"],"tile":"#334155"}
+    }})))
+    .unwrap();
+    let process = catalog.process(&["node".into(), "/bin/vite.js".into()]);
+    assert_eq!(
+        catalog.identity(None, process.as_deref(), None)["name"],
+        "Vite"
+    );
+    let reported = catalog.identity(Some("review-cli"), None, None);
+    assert_eq!(reported["name"], "Review");
+    assert_eq!(reported["tile"], "#334155");
+    assert_eq!(reported["icon"], "ai_claude");
+    assert_eq!(
+        catalog.identity(Some("review-cli"), process.as_deref(), Some("codex")),
+        reported
+    );
+}
+
+#[test]
+fn failed_probe_retries_and_rank_keeps_installation_on_its_machine() {
+    let catalog = Catalog::load(None).unwrap();
+    let count = catalog.launchers().count();
+    assert!(!Inventory::Pending.needs_probe());
+    let failed = Inventory::parse(Some(b"login failed"), count);
+    assert!(failed.needs_probe());
+    let bits: String = catalog
+        .launchers()
+        .map(|(id, _)| if id == "kiro" { '1' } else { '0' })
+        .collect();
+    let remote = Inventory::parse(Some(format!("JEG:{bits}").as_bytes()), count);
+    assert!(!remote.needs_probe());
+    let ranked = catalog.known_agents(remote.current(), Some(&[("kiro".into(), 2)].into()));
+    assert_eq!(ranked[0]["id"], "kiro");
+    assert_eq!(ranked[0]["installed"], true);
+    assert!(ranked[1..].iter().all(|a| a["installed"] == false));
+    let local = catalog.known_agents(None, None);
+    assert_ne!(local[0]["id"], "kiro");
+    assert!(local.iter().all(|a| a["installed"].is_null()));
+}

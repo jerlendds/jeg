@@ -95,9 +95,9 @@ impl Resolver for ModResolver {
         match name {
             "gpui-kit" | "gpui-base" | "jeg" => Ok(name.into()),
             "@jeg/queue" if matches!(base, DRIVER | "jeg" | "@jeg/scope") => Ok(name.into()),
-            "@jeg/host" if matches!(base, DRIVER | "jeg" | "@jeg/scope") => Ok(name.into()),
+            "@jeg/host" if matches!(base, DRIVER | "jeg" | "@jeg/scope" | "gpui-kit") => Ok(name.into()),
             "@jeg/elements" if matches!(base, DRIVER | "gpui-kit") => Ok(name.into()),
-            "@jeg/scope" if base == DRIVER => Ok(name.into()),
+            "@jeg/scope" if matches!(base, DRIVER | "jeg") => Ok(name.into()),
             "@jeg/controls" if matches!(base, DRIVER | "gpui-kit") => Ok(name.into()),
             "@jeg/state" if base == "@jeg/host" => Ok(name.into()),
             "@jeg/main" if base == DRIVER => Ok(ENTRY.into()),
@@ -185,7 +185,7 @@ impl Loader for ModLoader {
     ) -> rquickjs::Result<Module<'js>> {
         let source = match name {
             "gpui-kit" => include_str!("../api/gpui-kit.js"),
-            "gpui-base" => "export { v_flex } from 'gpui-kit';",
+            "gpui-base" => "export { v_flex, ScrollHandle } from 'gpui-kit';",
             "jeg" => include_str!("../api/jeg.js"),
             "@jeg/queue" => include_str!("../keymap/queue.js"),
             "@jeg/host" => include_str!("../api/host.js"),

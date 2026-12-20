@@ -1,7 +1,13 @@
 use super::*;
 
 #[test]
-fn highlights_are_ordered_utf8_source_ranges() {
+fn highlights_are_ordered_utf16_source_ranges() {
+    assert_eq!(selection_units("a🦀e\u{301}", 1..8), Some(1..5));
+    let spec: Spec = serde_json::from_value(json!({
+        "id":1, "kind":"markdown", "callback":0, "source":"a🦀e\u{301}", "highlights":[1..3, 3..5]
+    }))
+    .unwrap();
+    assert_eq!(spec.byte_highlights().unwrap(), vec![1..5, 5..8]);
     let valid = |highlights: Value| {
         let spec: Spec = serde_json::from_value(json!({
             "id":1, "kind":"markdown", "callback":0,
@@ -10,11 +16,11 @@ fn highlights_are_ordered_utf8_source_ranges() {
         .unwrap();
         spec.validate().is_ok()
     };
-    assert!(valid(json!([2..4, 4..8])));
+    assert!(valid(json!([2..3, 3..5])));
     assert!(!valid(json!([3..4])));
     assert!(!valid(json!([2..7])));
-    assert!(!valid(json!([4..8, 2..4])));
-    assert!(!valid(json!([2..8, 4..8])));
+    assert!(!valid(json!([3..5, 2..3])));
+    assert!(!valid(json!([2..5, 3..5])));
     assert!(!valid(json!([2..11])));
 }
 
@@ -39,7 +45,7 @@ fn control_events_survive_rerender_and_release_is_terminal() -> Result<()> {
         }
     };
     let first = field(script.render("{}")?)?.id;
-    script.event(Some(0), "{}", json!({"value":"é🦀","selection":2..6}))?;
+    script.event(Some(0), "{}", json!({"value":"é🦀","selection":1..3}))?;
     assert_eq!(first, field(script.render("{}")?)?.id);
     script.key("focus", "{}")?;
     assert!(matches!(
@@ -54,7 +60,7 @@ fn control_events_survive_rerender_and_release_is_terminal() -> Result<()> {
     assert!(remounted.intent.is_none());
     script.click(1, "{}")?;
     script.event(Some(0), "{}", json!({"value":"stale","selection":null}))?;
-    assert!(matches!(script.render("{}")?, Node::Text(t) if t == "é🦀:2-6:closed"));
+    assert!(matches!(script.render("{}")?, Node::Text(t) if t == "é🦀:1-3:closed"));
     Ok(())
 }
 
@@ -87,4 +93,45 @@ fn policy_changes_keep_text_focus_and_selection(cx: &mut gpui::TestAppContext) {
             }
         })
         .unwrap();
+}
+
+#[test]
+fn quickjs_control_bindings_survive_a_second_frame() -> Result<()> {
+    let script = Script::new(
+        Arc::new(runtime::Sources::single(
+            r#"
+            import { div, input, editor, markdown } from "gpui-kit";
+            import { ScrollHandle } from "gpui-base";
+            export default class {
+              init(_, cx) {
+                this.focus = cx.focus_handle();
+                this.focus.focus();
+                this.scroll = ScrollHandle.new();
+                this.scroll.scroll_to_item(1);
+                this.fields = [input("🦀é"), editor("a🦀é"),
+                  markdown("a🦀é", { highlights: [{ start: 1, end: 5 }] })];
+              }
+              render() {
+                return div().track_scroll(this.scroll).h(200)
+                  .on_window_mouse_move(() => {}).on_window_mouse_up("back", () => {})
+                  .child(div().track_focus(this.focus).on_mouse_down("right", () => {})
+                    .stop_propagation().on_key_down(() => {}).child("inner"))
+                  .child(div().id("source").drag_paths(["/tmp/foo"], { on: "remote-17" })
+                    .on_click(() => {}))
+                  .children(this.fields.map(field => field.render()));
+              }
+            }
+        "#,
+        )),
+        &Value::Null,
+        "{}",
+        Mode::Live,
+    )?;
+    for _ in 0..2 {
+        let Node::Element { children, .. } = script.render("{}")? else {
+            bail!("missing control tree")
+        };
+        assert_eq!(children.len(), 5);
+    }
+    Ok(())
 }

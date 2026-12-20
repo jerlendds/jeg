@@ -420,7 +420,7 @@ impl Server {
                 );
                 self.state.call(Read(id, u64::MAX))
             }
-            Ready | List | Attach(_) | Read(..) => self.state.call(req),
+            Ready | List | Attach(_) | Read(..) | Viewed(..) => self.state.call(req),
             _ => {
                 let reply = self.state.call(req)?;
                 self.commit()?;

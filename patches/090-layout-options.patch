@@ -21,11 +21,12 @@ diff --git a/crates/settings/src/vscode_import.rs b/crates/settings/src/vscode_i
 index 04757dd3989be6d77eb66399914b0bbbddecfc82..fd84a97541d592038d7c1f0a1ddf56d0a231e151 100644
 --- a/crates/settings/src/vscode_import.rs
 +++ b/crates/settings/src/vscode_import.rs
-@@ -1076,6 +1076,7 @@ impl VsCodeSettings {
+@@ -1076,6 +1076,8 @@ impl VsCodeSettings {
              close_on_file_delete: None,
              close_panel_on_toggle: None,
              command_aliases: Default::default(),
 +            layout_options: None,
++            layouts: None,
              confirm_quit: self.read_enum("window.confirmBeforeClose", |s| match s {
                  "always" | "keyboardOnly" => Some(true),
                  "never" => Some(false),
@@ -41,10 +42,12 @@ index ff17532f57d6be3d841c624943e06c09bbe19888..bfe8885c4144c4b1b2cb2caaa4ae730a
  use schemars::JsonSchema;
  use serde::{Deserialize, Serialize};
  use settings_macros::{MergeFrom, with_fallible_options};
-@@ -108,6 +108,11 @@ pub struct WorkspaceSettingsContent {
+@@ -108,6 +108,13 @@ pub struct WorkspaceSettingsContent {
      /// Default: {}
      #[serde(default)]
      pub command_aliases: HashMap<String, CommandAliasTarget>,
++    /// Guide preferences, used when a choice is absent from layout_options.
++    pub layouts: Option<BTreeMap<String, BTreeMap<String, serde_json::Value>>>,
 +    /// Choices for the options that workspace layouts declare, by layout name
 +    /// and then option name. Switches use booleans and choices use strings.
 +    ///

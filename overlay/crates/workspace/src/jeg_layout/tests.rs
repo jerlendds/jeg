@@ -21,7 +21,10 @@ fn fixture() -> Layout {
 
 #[test]
 fn shipped_chrome_layouts_are_valid() -> Result<()> {
-    for source in [include_str!("jeg-main.json"), include_str!("jeg-terminal.json")] {
+    for source in [
+        include_str!("jeg-main.json"),
+        include_str!("jeg-terminal.json"),
+    ] {
         serde_json::from_str::<Layout>(source)?.validate()?;
     }
     Ok(())
@@ -228,6 +231,7 @@ fn floating_blocks_and_saved_windows_follow_the_layout(cx: &mut gpui::TestAppCon
             key: "tools".into(),
             position: Some([100., 200.]),
             reopen: true,
+            content: None,
         };
         overlays::remember("first", window.clone(), cx).unwrap();
         execute("layout.switch", json!({"name":"second"}), cx).unwrap();
@@ -260,4 +264,65 @@ fn project_blocks_share_panel_modes_with_space_slots() -> Result<()> {
     invalid.root.children[0].panel_mode = Some(PanelMode::Bare);
     assert!(invalid.validate().is_err());
     Ok(())
+}
+
+#[gpui::test]
+fn portable_layouts_keep_their_clicks_and_reject_bad_reloads(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        init(None, cx);
+        let tree = json!({
+            "id":"root","type":"row","divider":{"width":1,"color":"border","hover":"accent"},
+            "children":[
+                {"id":"sidebar","type":"column","size":{"px":240},"min":40,"max":480,
+                 "resizable":false,"children":[
+                    {"id":"spaces","type":"block","content":{"mod":"spaces"}},
+                    {"id":"agents","type":"block","content":{"mod":"agents"}}
+                 ]},
+                {"id":"work","type":"column","size":{"weight":2},"padding":[4,8],
+                 "background":{"gradient":["#2a6cbd","#0b2a57"],"angle":165},
+                 "children":[
+                    {"id":"tabs","type":"block","size":{"px":30},"content":{"mod":"tabs"}},
+                    {"id":"main","type":"block","content":{"tab":"active","pane":{
+                        "gap":6,"radius":6,"background":"surface","lone":false,
+                        "border":{"width":1,"color":"border"},"focus":{"width":1,"color":"accent"},
+                        "header":{"content":{"mod":"pane"},"height":30,"position":"top","reveal":"always"}
+                    }}}
+                 ]}
+            ]
+        });
+        let mut drawer = tree.clone();
+        drawer["children"][1]["floating"] = json!([
+            {"id":"board","content":{"mod":"board"},"edge":"left","align":"center","peek":52}
+        ]);
+        drawer["options"] = json!({"compact":{"kind":"switch","label":"Compact","default":false,
+            "set":{"on":{"main":{"content":{"pane":{"gap":4}}},"sidebar":{"hidden":true},
+                "root":{"divider":{"width":2,"color":"accent"}}}}}});
+        for (name, source, weight) in [("guide",&tree,3),("drawer",&drawer,5)] {
+            apply(&PathBuf::from(format!("layouts/{name}.json")), Some(source), cx).unwrap();
+            execute("layout.switch", json!({"name":name}), cx).unwrap();
+            execute("layout.resize", json!({"id":"work","weight":weight}), cx).unwrap();
+        }
+        options::choose("drawer", "compact", json!(true), cx);
+        for (name, weight, compact) in [("guide",3.,false),("drawer",5.,true)] {
+            execute("layout.switch", json!({"name":name}), cx).unwrap();
+            let active = Layouts::active(cx).unwrap();
+            let root = &active.layout().root;
+            assert_eq!(active.size(root.find("work").unwrap()), Size::weighted(weight));
+            assert_eq!(active.hidden(root.find("sidebar").unwrap()), compact);
+            assert_eq!(root.divider.as_ref().unwrap().width, if compact {2.} else {1.});
+            let Some(Content::Editor { pane: Some(pane), .. }) = &root.find("main").unwrap().content else { panic!("missing pane frame") };
+            assert_eq!(pane.gap, Some(if compact {4.} else {6.}));
+            assert_eq!(root.find("board").is_some(), compact);
+            let saved: Layout = serde_json::from_value(authored(cx)).unwrap();
+            saved.validate().unwrap();
+            assert_eq!(saved.root.find("board").is_some(), compact);
+        }
+        let prior = authored(cx);
+        let mut broken = prior.clone();
+        broken["root"]["children"][1]["children"][0]["type"] = json!("unknown");
+        let error = apply(Path::new("layouts/drawer.json"), Some(&broken), cx).unwrap_err();
+        assert!(error.to_string().contains("$.root.children[1].children[0]"), "{error}");
+        assert_eq!(authored(cx), prior);
+        assert_eq!(options::values(cx)["compact"], true);
+    });
 }

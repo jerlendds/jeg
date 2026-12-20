@@ -45,6 +45,7 @@ struct SplitArgs {
 }
 
 pub(super) enum Command {
+    Editor(&'static str, Value),
     List,
     CheckPrograms,
     Snapshot(Option<String>),
@@ -95,6 +96,7 @@ pub(super) enum PaneCommand {
 
 #[derive(Clone, Copy)]
 enum Args {
+    Editor(bool),
     Name,
     Settings,
     Launch,
@@ -126,6 +128,20 @@ impl Args {
         let direction = json!({ "enum": ["up", "down", "left", "right"] });
         let mut required = Vec::new();
         let properties = match self {
+            Self::Editor(write) => {
+                required.extend(["editor", "version"]);
+                let mut fields = json!({"editor":string,"version":{"type":"integer"}});
+                if write {
+                    required.extend(["start", "end", "text"]);
+                    fields["start"] = json!({"type":"integer"});
+                    fields["end"] = json!({"type":"integer"});
+                    fields["text"] = string;
+                } else {
+                    required.push("swatches");
+                    fields["swatches"] = json!({"type":"array","maxItems":512});
+                }
+                fields
+            }
             Self::Launch => {
                 json!({"argv":{"type":"array","items":string,"maxItems":256},"name":string,"folder":string,"place":{"enum":["tab","right","down"]}})
             }
@@ -205,6 +221,7 @@ impl Args {
                     action,
                     "clear_selection"
                         | "adjust_selection"
+                        | "right_click"
                         | "send_key"
                         | "select_all"
                         | "copy"
@@ -217,6 +234,16 @@ impl Args {
                 }
                 let mut fields = json!({"terminal":string});
                 match action {
+                    "rows" => {
+                        required.extend(["from", "count"]);
+                        for key in ["from", "count"] {
+                            fields[key] = json!({"type":"integer","minimum":0});
+                        }
+                    }
+                    "right_click" => {
+                        required.push("to");
+                        fields["to"] = json!({"enum":["menu","program"]});
+                    }
                     "adjust_selection" => {
                         required.push("direction");
                         fields["direction"] = json!({"enum":["left","right","up","down","page_up","page_down","home","end","line_start","line_end"]});
@@ -306,6 +333,10 @@ impl Args {
                 if surface == Surface::Overlay {
                     properties["options"] = json!({"type":"object","additionalProperties":false,"properties":{
                         "kind":{"enum":["overlay","popup","dialog","window"]},"anchor":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2},
+                        "at":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2},
+                        "width":{"type":"number","minimum":1,"maximum":16384},
+                        "height":{"type":"number","minimum":1,"maximum":16384},
+                        "layout":{"type":"object"},"frame":{"enum":["default","none"]},"keep":{"type":"boolean"},
                         "key":{"type":"string","maxLength":96},"frameless":{"type":"boolean"},"reopen":{"type":"boolean"}
                     }});
                 }
@@ -404,6 +435,21 @@ const SPECS: &[Spec] = &[
     spec("terminal.kill", "", None, A::AgentTarget(false)),
     #[cfg(target_os = "linux")]
     spec("terminal.park", "", None, A::AgentTarget(false)),
+    Spec {
+        result: "snapshot",
+        ..spec(
+            "terminal.rows",
+            "",
+            Some(P::ReadTerminal),
+            A::Terminal("rows"),
+        )
+    },
+    spec(
+        "terminal.right_click",
+        "",
+        Some(P::ControlTerminal),
+        A::Terminal("right_click"),
+    ),
     spec("terminal.paste_image", "", None, A::Terminal("paste_image")),
     spec("terminal.open", "", Some(P::OpenTerminal), A::Launch),
     spec(
@@ -804,6 +850,19 @@ const SPECS: &[Spec] = &[
     spec("pane.split", "", Some(P::OpenView), A::View(Surface::Split)),
     spec("tab.open", "", Some(P::OpenView), A::View(Surface::Tab)),
     spec("modal.open", "", Some(P::OpenView), A::View(Surface::Modal)),
+    mod_only(Spec { result: "snapshot", ..spec("editor.visible", "", Some(P::ReadEditor), A::None) }),
+    mod_only(spec(
+        "editor.replace",
+        "",
+        Some(P::WriteEditor),
+        A::Editor(true),
+    )),
+    mod_only(spec(
+        "editor.decorate",
+        "",
+        Some(P::DecorateEditor),
+        A::Editor(false),
+    )),
     mod_only(spec("overlay.close", "", Some(P::OpenView), A::OverlayId)),
     Spec {
         result: "overlay",
@@ -883,6 +942,11 @@ impl Spec {
             // A split opens a terminal or a mod, which `parse` tells apart.
             Caller::Mod(definition) if self.id == "pane.split" => {
                 definition.allows(P::OpenView) || definition.allows(P::OpenTerminal)
+            }
+            Caller::Mod(definition)
+                if self.id.starts_with("editor.") && !definition.allows(P::ReadEditor) =>
+            {
+                false
             }
             Caller::Mod(definition) => self.permission.is_none_or(|grant| definition.allows(grant)),
         }
@@ -1167,6 +1231,9 @@ pub(super) fn parse(caller: Caller<'_>, request: &Request) -> Result<Command, Co
         "window.set_visible" => C::SetVisible(args["visible"].as_bool().unwrap()),
         id if matches!(spec.args, Args::Terminal(_)) => {
             match id {
+                "terminal.rows" if !args["from"].is_u64() || !args["count"].is_u64() => {
+                    return Err(CommandError::arguments());
+                }
                 "terminal.key" | "terminal.motion" => {
                     super::super::keymap::stroke(&bounded("key", 256)?)
                         .map_err(|_| CommandError::arguments())?;
@@ -1234,6 +1301,7 @@ pub(super) fn parse(caller: Caller<'_>, request: &Request) -> Result<Command, Co
             (None, Some(target)) => pane(PaneCommand::SwapWith(target)),
             _ => return Err(CommandError::arguments()),
         },
+        "editor.visible" | "editor.replace" | "editor.decorate" => C::Editor(spec.id, args.clone()),
         "pane.rename" => {
             let name = string("name").unwrap_or_default();
             if name.chars().count() > 80 || name.chars().any(char::is_control) {
@@ -1370,7 +1438,7 @@ mod tests {
                 cfg!(target_os = "linux"),
             ),
             ("terminal", "paste_image", true),
-            ("terminal", "right_click", false),
+            ("terminal", "right_click", true),
             ("agent", "next prev select focus", true),
             (
                 "layout",
@@ -1419,6 +1487,7 @@ mod tests {
                         json!({"terminal":"t"})
                     }
                     "terminal.pin" => json!({"terminal":"t","pinned":true}),
+                    "terminal.right_click" => json!({"to":"program"}),
                     "terminal.send_key" => json!({"keys":"enter"}),
                     "terminal.scroll" => json!({"lines":1}),
                     "terminal.paste" => json!({"terminal":"t","text":"hello"}),

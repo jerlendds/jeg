@@ -14,6 +14,7 @@ use ui::prelude::*;
 struct State {
     viewport: Cell<[f32; 2]>,
     order: RefCell<Vec<String>>,
+    measured: RefCell<std::collections::BTreeMap<String, [f32; 2]>>,
     drawers: RefCell<std::collections::BTreeMap<String, Drawer>>,
 }
 struct Drawer {
@@ -34,8 +35,13 @@ struct Move {
 }
 
 impl Scene {
-    pub(in crate::jeg_layout) fn new(layout: &str, window: &mut Window, cx: &mut App) -> Self {
-        let key = SharedString::from(format!("jeg-floats-{layout}"));
+    pub(in crate::jeg_layout) fn new(
+        layout: &str,
+        owner: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
+        let key = SharedString::from(format!("jeg-floats-{layout}:{owner}"));
         let state = window.use_keyed_state(key, cx, |_, _| Rc::<State>::default());
         let state = state.read(cx).clone();
         let now = Instant::now();
@@ -103,7 +109,18 @@ impl Scene {
                 .borrow()
                 .get(&id)
                 .map_or(0., |d| d.reveal);
-            let [x, y] = spec.origin(viewport, saved, reveal);
+            let [width, height] = self
+                .state
+                .measured
+                .borrow()
+                .get(&id)
+                .copied()
+                .unwrap_or_default();
+            let width = spec.width.unwrap_or(width);
+            let height = spec.height.unwrap_or(height);
+            let [x, y] = spec.origin(viewport, [width, height], saved, reveal);
+            let measure = self.state.clone();
+            let key = id.clone();
             let raise = self.state.clone();
             let raised = id.clone();
             let mut card = v_flex()
@@ -111,8 +128,34 @@ impl Scene {
                 .absolute()
                 .left(px(x))
                 .top(px(y))
-                .w(px(spec.width.min(viewport[0])))
-                .h(px(spec.height.min(viewport[1])))
+                .max_w(px(viewport[0]))
+                .max_h(px(viewport[1]))
+                .when_some(spec.width, |card, width| card.w(px(width)))
+                .when_some(spec.height, |card, height| card.h(px(height)))
+                .when(spec.width.is_none() || spec.height.is_none(), |card| {
+                    // Keep placement independent of content measurement. Moving a
+                    // drawer offscreen must not change its available width.
+                    card.border_1()
+                        .border_color(cx.theme().colors().border)
+                        .rounded_md()
+                        .shadow_md()
+                        .py(px(5.))
+                        .child(
+                            canvas(
+                                move |bounds, window, _| {
+                                    let size =
+                                        [bounds.size.width.as_f32(), bounds.size.height.as_f32()];
+                                    if measure.measured.borrow_mut().insert(key, size) != Some(size)
+                                    {
+                                        window.request_animation_frame();
+                                    }
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
+                })
                 .overflow_hidden()
                 .occlude()
                 .bg(cx.theme().colors().elevated_surface_background);
@@ -175,8 +218,8 @@ impl Scene {
                         let [dx, dy] = drag.start.get();
                         let p = window.mouse_position();
                         let point = [
-                            snap(p.x.as_f32() - dx, viewport[0] - spec.width),
-                            snap(p.y.as_f32() - dy, viewport[1] - spec.height),
+                            snap(p.x.as_f32() - dx, viewport[0] - width),
+                            snap(p.y.as_f32() - dy, viewport[1] - height),
                         ];
                         cx.update_global::<Layouts, _>(|layouts, _| {
                             layouts
@@ -192,9 +235,15 @@ impl Scene {
                     });
             }
             result.push(
-                card.child(div().flex_1().min_h_0().overflow_hidden().child(body))
-                    .child(probe)
-                    .into_any_element(),
+                card.child(
+                    div()
+                        .when(spec.height.is_some(), |body| body.flex_1())
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(body),
+                )
+                .child(probe)
+                .into_any_element(),
             );
         }
         result

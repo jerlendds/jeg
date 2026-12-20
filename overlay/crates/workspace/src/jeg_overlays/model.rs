@@ -6,6 +6,8 @@ pub struct Placement {
     pub key: String,
     pub position: Option<[f32; 2]>,
     pub reopen: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Deserialize, Serialize)]
@@ -20,12 +22,24 @@ enum Edge {
 #[derive(Clone, Copy, PartialEq, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Float {
-    pub(super) width: f32,
-    pub(super) height: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) width: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) height: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    align: Option<Alignment>,
     edge: Option<Edge>,
     #[serde(default)]
     offset: f32,
     pub(super) peek: Option<f32>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Alignment {
+    Start,
+    Center,
+    End,
 }
 
 impl Float {
@@ -33,14 +47,18 @@ impl Float {
         ensure!(
             [self.width, self.height]
                 .iter()
+                .flatten()
                 .all(|v| (48.0..=16384.).contains(v))
                 && (0.0..=16384.).contains(&self.offset),
             "invalid floating dimensions"
         );
         ensure!(
-            self.peek.is_none_or(
-                |v| self.edge.is_some() && (4.0..=self.width.min(self.height)).contains(&v)
-            ),
+            self.peek.is_none_or(|v| self.edge.is_some()
+                && (4.0..=self
+                    .width
+                    .unwrap_or(16384.)
+                    .min(self.height.unwrap_or(16384.)))
+                    .contains(&v)),
             "invalid drawer peek"
         );
         Ok(())
@@ -49,25 +67,36 @@ impl Float {
     pub(super) fn origin(
         self,
         viewport: [f32; 2],
+        [width, height]: [f32; 2],
         saved: Option<[f32; 2]>,
         reveal: f32,
     ) -> [f32; 2] {
         let [w, h] = viewport;
-        let x = (w - self.width).max(0.);
-        let y = (h - self.height).max(0.);
-        let d = self.offset;
+        let x = (w - width).max(0.);
+        let y = (h - height).max(0.);
+        let along = |extent: f32| match self.align {
+            None => self.offset,
+            Some(Alignment::Start) => 12.,
+            Some(Alignment::Center) => extent / 2.,
+            Some(Alignment::End) => extent - 12.,
+        };
+        let inset = if self.align.is_some() && self.peek.is_none() {
+            12.
+        } else {
+            0.
+        };
         let [mut left, mut top] = saved.unwrap_or(match self.edge {
             None => [x / 2., y / 2.],
-            Some(Edge::Left) => [0., d],
-            Some(Edge::Right) => [x, d],
-            Some(Edge::Top) => [d, 0.],
-            Some(Edge::Bottom) => [d, y],
+            Some(Edge::Left) => [inset, along(y)],
+            Some(Edge::Right) => [x - inset, along(y)],
+            Some(Edge::Top) => [along(x), inset],
+            Some(Edge::Bottom) => [along(x), y - inset],
         });
         left = left.clamp(0., x);
         top = top.clamp(0., y);
         if let Some(peek) = self.peek {
-            let dx = (w.min(self.width) - peek).max(0.) * (1. - reveal);
-            let dy = (h.min(self.height) - peek).max(0.) * (1. - reveal);
+            let dx = (w.min(width) - peek).max(0.) * (1. - reveal);
+            let dy = (h.min(height) - peek).max(0.) * (1. - reveal);
             match self.edge {
                 Some(Edge::Left) => left = -dx,
                 Some(Edge::Right) => left = x + dx,
@@ -95,19 +124,41 @@ pub(super) fn snap(value: f32, max: f32) -> f32 {
 mod tests {
     use super::*;
     #[test]
+    fn guide_drawer_uses_its_content_size_and_owner_bounds() {
+        let drawer: Float =
+            serde_json::from_str(r#"{"edge":"left","align":"center","peek":52}"#).unwrap();
+        drawer.validate().unwrap();
+        assert_eq!(
+            drawer.origin([700., 500.], [180., 100.], None, 0.),
+            [-128., 200.]
+        );
+        assert_eq!(
+            drawer.origin([700., 600.], [240., 160.], None, 1.),
+            [0., 220.]
+        );
+    }
+
+    #[test]
     fn drawers_and_snap_follow_the_viewport() {
         let mut f = Float {
-            width: 200.,
-            height: 120.,
+            width: Some(200.),
+            height: Some(120.),
             edge: Some(Edge::Right),
+            align: None,
             offset: 900.,
             peek: Some(10.),
         };
-        assert_eq!(f.origin([500., 400.], None, 0.), [490., 280.]);
-        assert_eq!(f.origin([500., 400.], None, 0.5), [395., 280.]);
-        assert_eq!(f.origin([100., 100.], None, 1.), [0., 0.]);
+        assert_eq!(f.origin([500., 400.], [200., 120.], None, 0.), [490., 280.]);
+        assert_eq!(
+            f.origin([500., 400.], [200., 120.], None, 0.5),
+            [395., 280.]
+        );
+        assert_eq!(f.origin([100., 100.], [200., 120.], None, 1.), [0., 0.]);
         f.peek = None;
-        assert_eq!(f.origin([500., 400.], Some([-20., 600.]), 1.), [0., 280.]);
+        assert_eq!(
+            f.origin([500., 400.], [200., 120.], Some([-20., 600.]), 1.),
+            [0., 280.]
+        );
         assert_eq!(
             [snap(10., 100.), snap(92., 100.), snap(50., 100.)],
             [0., 100., 50.]
@@ -119,6 +170,44 @@ mod tests {
 }
 
 impl Placement {
+    pub fn window(
+        owner: String,
+        options: &Options,
+        props: &serde_json::Value,
+        position: Option<[f32; 2]>,
+    ) -> Option<Self> {
+        Some(Self {
+            owner,
+            key: options.key.clone()?,
+            position,
+            reopen: options.reopen,
+            content: options.reopen.then(|| {
+                serde_json::json!({
+                    "options": options, "mod": options.target, "props": props,
+                })
+            }),
+        })
+    }
+
+    pub fn restore(&self) -> Option<(Options, serde_json::Value)> {
+        if !self.reopen {
+            return None;
+        }
+        // Older saved entries only held an owner, key and position.
+        let (mut options, props) = if let Some(content) = &self.content {
+            let mut options: Options = serde_json::from_value(content["options"].clone()).ok()?;
+            options.target = serde_json::from_value(content["mod"].clone()).ok()?;
+            (options, content["props"].clone())
+        } else {
+            (Options::default(), serde_json::Value::Null)
+        };
+        options.kind = Kind::Window;
+        options.key = Some(self.key.clone());
+        options.reopen = true;
+        options.restoring = true;
+        options.valid().then_some((options, props))
+    }
+
     pub(super) fn store(self, entries: &mut Vec<Self>) -> Result<()> {
         if let Some(old) = entries
             .iter_mut()
@@ -132,7 +221,7 @@ impl Placement {
         Ok(())
     }
 }
-#[derive(Default, Clone, Copy, serde::Deserialize, PartialEq, Eq)]
+#[derive(Default, Clone, Copy, Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     #[default]
@@ -142,26 +231,48 @@ pub enum Kind {
     Window,
 }
 
-#[derive(Default, serde::Deserialize)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Frame {
+    Default,
+    None,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Options {
     #[serde(default)]
     pub kind: Kind,
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+    pub layout: Option<serde_json::Value>,
+    pub frame: Option<Frame>,
+    #[serde(alias = "at")]
     pub anchor: Option<[f32; 2]>,
     #[serde(default)]
     pub frameless: bool,
     pub key: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "keep")]
     pub reopen: bool,
     #[serde(skip)]
     pub restoring: bool,
+    #[serde(skip)]
+    pub target: Option<String>,
 }
 
 impl Options {
     pub fn valid(&self) -> bool {
-        (self.kind == Kind::Popup) == self.anchor.is_some()
+        (self.kind != Kind::Popup || self.anchor.is_some())
+            && [self.width, self.height]
+                .into_iter()
+                .flatten()
+                .all(|v| (1.0..=16384.).contains(&v))
+            && self
+                .layout
+                .as_ref()
+                .is_none_or(|root| self.kind == Kind::Window && super::embedded(root).is_ok())
             && self.anchor.is_none_or(|a| a.iter().all(|v| v.is_finite()))
-            && (!self.frameless || self.kind == Kind::Dialog)
+            && (!self.frameless || self.frame.is_none())
             && (!self.reopen || self.key.is_some())
             && self.key.as_ref().is_none_or(|key| {
                 self.kind == Kind::Window && !key.trim().is_empty() && key.len() <= 96
@@ -273,6 +384,7 @@ mod scene_tests {
             key: "tools".into(),
             position: Some([10., 20.]),
             reopen: true,
+            content: None,
         };
         p.clone().store(&mut records).unwrap();
         p.reopen = false;
@@ -286,6 +398,59 @@ mod scene_tests {
         assert!(!restored[0].reopen);
         assert_eq!(restored[0].position, Some([10., 20.]));
         assert!(restored[1].reopen);
+    }
+
+    #[test]
+    fn kept_terminal_window_round_trip() {
+        let input = serde_json::json!({
+            "kind":"window", "key":"tools", "keep":true, "at":[32,48],
+            "width":600,"height":400,"frame":"none",
+            "layout":{"type":"column","children":[
+                {"type":"block","size":{"px":28},"content":{"mod":"my-titlebar"}},
+                {"type":"block","content":{"terminal":"t7"}}
+            ]}
+        });
+        let options: Options = serde_json::from_value(input.clone()).unwrap();
+        assert!(options.valid());
+        let placement = Placement::window(
+            "owner".into(),
+            &options,
+            &serde_json::Value::Null,
+            Some([76., 80.]),
+        )
+        .unwrap();
+        let mut disk: Placement =
+            serde_json::from_slice(&serde_json::to_vec(&placement).unwrap()).unwrap();
+        let (restored, _) = disk.restore().unwrap();
+        assert!(restored.restoring);
+        assert_eq!(disk.position, Some([76., 80.]));
+        disk.reopen = false;
+        assert!(disk.restore().is_none());
+        assert!(restored.valid() && restored.reopen);
+        assert_eq!(restored.anchor, Some([32., 48.]));
+        assert_eq!(restored.layout.as_ref(), Some(&input["layout"]));
+        for (field, bad) in [
+            ("key", serde_json::Value::Null),
+            ("width", serde_json::json!(0)),
+            ("height", serde_json::json!(16385)),
+            ("frame", serde_json::json!("missing")),
+            ("kind", serde_json::json!("dialog")),
+            (
+                "layout",
+                serde_json::json!({"type":"block","content":{"tab":"active"}}),
+            ),
+            (
+                "layout",
+                serde_json::json!({"type":"block","content":{"terminal":"t7","mod":"bad"}}),
+            ),
+        ] {
+            let mut value = input.clone();
+            value[field] = bad;
+            assert!(
+                !serde_json::from_value::<Options>(value).is_ok_and(|o| o.valid()),
+                "{field}"
+            );
+        }
     }
 
     #[test]
