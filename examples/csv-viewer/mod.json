@@ -1,0 +1,6 @@
+{
+  "name": "CSV Viewer",
+  "description": "Read-only tables for small CSV and TSV files.",
+  "permissions": ["files.handle"],
+  "file_handlers": [{ "extensions": ["csv", "tsv"] }]
+}

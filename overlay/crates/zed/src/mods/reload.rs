@@ -60,16 +60,25 @@ impl Registry {
                 for entity in registry.views.iter().filter_map(WeakEntity::upgrade) {
                     let view = entity.read(cx);
                     if view.definition.id == *id {
-                        let initial = ModView::initial(
+                        let mut initial = ModView::initial(
                             candidate,
                             &view.local_key,
                             Some(&view.project),
                             &transaction,
                             cx,
                         );
+                        if let Some(file) = &view.file
+                            && super::file_handlers::matches(candidate, &file.path)
+                        {
+                            initial["openedFile"] = file.snapshot.clone();
+                        }
                         copies.push((
                             entity.entity_id(),
-                            view.props.clone(),
+                            if view.file.is_some() && initial.get("openedFile").is_none() {
+                                Value::Null
+                            } else {
+                                view.props.clone()
+                            },
                             view.local_key.clone(),
                             initial,
                         ));
@@ -233,7 +242,13 @@ impl Registry {
                     Store::commit(transaction, cx);
                     for (view, (script, tree, pending)) in views.into_iter().zip(prepared) {
                         view.update(cx, |view, cx| {
-                            view.install(candidate.clone(), script, tree, pending, cx)
+                            if view.file.as_ref().is_some_and(|file| {
+                                !super::file_handlers::matches(&candidate, &file.path)
+                            }) {
+                                view.unload(cx);
+                            } else {
+                                view.install(candidate.clone(), script, tree, pending, cx)
+                            }
                         });
                     }
                     self.mods.insert(id, candidate);

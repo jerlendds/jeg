@@ -1,0 +1,257 @@
+diff --git a/crates/file_finder/src/file_finder.rs b/crates/file_finder/src/file_finder.rs
+index 9660863585794005ab75441447e9411b66c38617..56e1873d10905d8320f83099929d0856aee5f064 100644
+--- a/crates/file_finder/src/file_finder.rs
++++ b/crates/file_finder/src/file_finder.rs
+@@ -334,7 +334,7 @@ impl FileFinder {
+                 cx.spawn_in(window, async move |_, cx| {
+                     let (_worktree, path) = resolve_path.await?;
+                     let Ok(open_task) = workspace.update_in(cx, |workspace, window, cx| {
+-                        workspace.split_path_preview(path, false, Some(split_direction), window, cx)
++                        workspace.user_split_path_preview(path, false, Some(split_direction), window, cx)
+                     }) else {
+                         return anyhow::Ok(());
+                     };
+@@ -1959,9 +1959,9 @@ impl FileFinderDelegate {
+                                       window: &mut Window,
+                                       cx: &mut Context<Workspace>| {
+                 if secondary {
+-                    workspace.split_path_preview(project_path, allow_preview, None, window, cx)
++                    workspace.user_split_path_preview(project_path, allow_preview, None, window, cx)
+                 } else {
+-                    workspace.open_path_preview(
++                    workspace.user_open_path_preview(
+                         project_path,
+                         None,
+                         focus_item,
+@@ -1976,9 +1976,9 @@ impl FileFinderDelegate {
+             match &m {
+                 Match::CreateNew(project_path) => {
+                     if secondary {
+-                        workspace.split_path_preview(project_path.clone(), false, None, window, cx)
++                        workspace.user_split_path_preview(project_path.clone(), false, None, window, cx)
+                     } else {
+-                        workspace.open_path_preview(
++                        workspace.user_open_path_preview(
+                             project_path.clone(),
+                             None,
+                             focus_item,
+@@ -2082,7 +2082,7 @@ impl FileFinderDelegate {
+                 cx.spawn_in(window, async move |workspace, cx| {
+                     let (_worktree, path) = path.await?;
+                     let Ok(open_task) = workspace.update_in(cx, |workspace, window, cx| {
+-                        workspace.open_path_preview(
++                        workspace.user_open_path_preview(
+                             path,
+                             Some(new_pane),
+                             is_last,
+diff --git a/crates/project_panel/src/project_panel.rs b/crates/project_panel/src/project_panel.rs
+index 8b56757fca6d14cb88547bb3aaac517485ae8340..26f1ee9a0a1e4f12c4605a7137d5c1dee8f818f2 100644
+--- a/crates/project_panel/src/project_panel.rs
++++ b/crates/project_panel/src/project_panel.rs
+@@ -955,8 +955,8 @@ impl ProjectPanel {
+                             let entry_id = entry.id;
+                             let is_via_ssh = project.read(cx).is_via_remote_server();
+ 
+-                            workspace
+-                                .open_path_preview(
++                            let open = workspace
++                                .user_open_path_preview(
+                                     ProjectPath {
+                                         worktree_id,
+                                         path: file_path.clone(),
+@@ -966,7 +966,8 @@ impl ProjectPanel {
+                                     allow_preview,
+                                     true,
+                                     window, cx,
+-                                )
++                                );
++                            workspace::jeg_file_handlers::explorer_open(open, cx)
+                                 .detach_and_prompt_err("Failed to open file", window, cx, move |e, _, _| {
+                                     match e.error_code() {
+                                         ErrorCode::Disconnected => if is_via_ssh {
+@@ -1007,8 +1008,8 @@ impl ProjectPanel {
+                 } => {
+                     if let Some(worktree) = project.read(cx).worktree_for_entry(entry_id, cx)
+                         && let Some(entry) = worktree.read(cx).entry_for_id(entry_id) {
+-                            workspace
+-                                .split_path_preview(
++                            let open = workspace
++                                .user_split_path_preview(
+                                     ProjectPath {
+                                         worktree_id: worktree.read(cx).id(),
+                                         path: entry.path.clone(),
+@@ -1016,7 +1017,8 @@ impl ProjectPanel {
+                                     allow_preview,
+                                     split_direction,
+                                     window, cx,
+-                                )
++                                );
++                            workspace::jeg_file_handlers::explorer_open(open, cx)
+                                 .detach_and_log_err(cx);
+                         }
+                 }
+diff --git a/crates/project_panel/src/tests/undo.rs b/crates/project_panel/src/tests/undo.rs
+index 577bc7f28e784a2ebdddcd283d96ecca08e553d6..ee5ab5ca693a51e53bb7d01e36c1ace6f7120854 100644
+--- a/crates/project_panel/src/tests/undo.rs
++++ b/crates/project_panel/src/tests/undo.rs
+@@ -529,6 +529,37 @@ async fn undo_without_history(cx: &mut gpui::TestAppContext) {
+     cx.assert_fs_state_is(&["a.txt", "b.txt"])
+ }
+ 
++#[gpui::test]
++async fn trash_cancels_pending_file_handler(cx: &mut gpui::TestAppContext) {
++    use workspace::jeg_file_handlers::FileHandler;
++
++    struct Pending(futures::channel::oneshot::Sender<()>);
++    impl gpui::Global for Pending {}
++
++    let mut cx = TestContext::new(cx).await;
++    cx.update_app(|cx| {
++        cx.set_global(FileHandler(|_, _, _, _, cx| {
++            let (send, wait) = futures::channel::oneshot::channel();
++            cx.set_global(Pending(send));
++            Some(cx.spawn(async move |_| {
++                let _ = wait.await;
++                None
++            }))
++        }));
++    });
++    cx.open_path("a.txt");
++    assert!(!cx.update_app(|cx| cx.global::<Pending>().0.is_canceled()));
++    cx.panel.update_in(&mut cx.cx, |panel, window, cx| {
++        panel.trash(&Trash { skip_prompt: true }, window, cx);
++    });
++    cx.cx.run_until_parked();
++    cx.assert_fs_state_is(&["b.txt"]);
++    assert!(cx.update_app(|cx| cx.global::<Pending>().0.is_canceled()));
++    assert!(!cx.cx.cx.has_pending_prompt());
++    cx.undo().await;
++    cx.assert_fs_state_is(&["a.txt", "b.txt"]);
++}
++
+ #[gpui::test]
+ async fn trash_undo_redo(cx: &mut gpui::TestAppContext) {
+     let mut cx = TestContext::new(cx).await;
+diff --git a/crates/workspace/src/workspace.rs b/crates/workspace/src/workspace.rs
+index 76c7b9b3a5d39897f7975f4561fac9c18834a038..e5c1baac532e4bb7344d14ef21a1cfa876e88a17 100644
+--- a/crates/workspace/src/workspace.rs
++++ b/crates/workspace/src/workspace.rs
+@@ -3,6 +3,7 @@ pub mod dock;
+ pub mod history_manager;
+ pub mod invalid_item_view;
+ pub mod item;
++pub mod jeg_file_handlers;
+ #[path = "jeg_layout/mod.rs"]
+ pub mod jeg_layout;
+ #[path = "jeg_panes/mod.rs"]
+@@ -4354,10 +4355,12 @@ impl Workspace {
+                         Some(
+                             workspace
+                                 .update_in(cx, |workspace, window, cx| {
+-                                    workspace.open_path(
++                                    workspace.user_open_path_preview(
+                                         project_path,
+                                         pane,
+                                         options.focus.unwrap_or(true),
++                                        false,
++                                        true,
+                                         window,
+                                         cx,
+                                     )
+@@ -5349,6 +5352,37 @@ impl Workspace {
+         activate: bool,
+         window: &mut Window,
+         cx: &mut App,
++    ) -> Task<anyhow::Result<Box<dyn ItemHandle>>> {
++        self.open_path_preview_impl(
++            path, pane, focus_item, allow_preview, activate, false, window, cx,
++        )
++    }
++
++    pub fn user_open_path_preview(
++        &mut self,
++        path: impl Into<ProjectPath>,
++        pane: Option<WeakEntity<Pane>>,
++        focus_item: bool,
++        allow_preview: bool,
++        activate: bool,
++        window: &mut Window,
++        cx: &mut App,
++    ) -> Task<anyhow::Result<Box<dyn ItemHandle>>> {
++        self.open_path_preview_impl(
++            path, pane, focus_item, allow_preview, activate, true, window, cx,
++        )
++    }
++
++    fn open_path_preview_impl(
++        &mut self,
++        path: impl Into<ProjectPath>,
++        pane: Option<WeakEntity<Pane>>,
++        focus_item: bool,
++        allow_preview: bool,
++        activate: bool,
++        use_handlers: bool,
++        window: &mut Window,
++        cx: &mut App,
+     ) -> Task<anyhow::Result<Box<dyn ItemHandle>>> {
+         let reveal_if_open = pane.is_none() && WorkspaceSettings::get_global(cx).reveal_if_open;
+         let requested_pane = pane.unwrap_or_else(|| {
+@@ -5362,7 +5396,7 @@ impl Workspace {
+ 
+         let workspace = self.weak_self.clone();
+         let project_path = path.into();
+-        let task = self.load_path(project_path.clone(), window, cx);
++        let task = self.load_user_path(project_path.clone(), use_handlers, window, cx);
+         window.spawn(cx, async move |cx| {
+             let (project_entry_id, build_item) = task.await?;
+             let pane = if reveal_if_open {
+@@ -5560,6 +5594,33 @@ impl Workspace {
+         split_direction: Option<SplitDirection>,
+         window: &mut Window,
+         cx: &mut Context<Self>,
++    ) -> Task<anyhow::Result<Box<dyn ItemHandle>>> {
++        self.split_path_preview_impl(
++            path, allow_preview, split_direction, false, window, cx,
++        )
++    }
++
++    pub fn user_split_path_preview(
++        &mut self,
++        path: impl Into<ProjectPath>,
++        allow_preview: bool,
++        split_direction: Option<SplitDirection>,
++        window: &mut Window,
++        cx: &mut Context<Self>,
++    ) -> Task<anyhow::Result<Box<dyn ItemHandle>>> {
++        self.split_path_preview_impl(
++            path, allow_preview, split_direction, true, window, cx,
++        )
++    }
++
++    fn split_path_preview_impl(
++        &mut self,
++        path: impl Into<ProjectPath>,
++        allow_preview: bool,
++        split_direction: Option<SplitDirection>,
++        use_handlers: bool,
++        window: &mut Window,
++        cx: &mut Context<Self>,
+     ) -> Task<anyhow::Result<Box<dyn ItemHandle>>> {
+         let pane = self.last_active_center_pane.clone().unwrap_or_else(|| {
+             self.panes
+@@ -5571,11 +5632,13 @@ impl Workspace {
+         if let Member::Pane(center_pane) = &self.center.root
+             && center_pane.read(cx).items_len() == 0
+         {
+-            return self.open_path(path, Some(pane), true, window, cx);
++            return self.open_path_preview_impl(
++                path, Some(pane), true, false, true, use_handlers, window, cx,
++            );
+         }
+ 
+         let project_path = path.into();
+-        let task = self.load_path(project_path.clone(), window, cx);
++        let task = self.load_user_path(project_path.clone(), use_handlers, window, cx);
+         cx.spawn_in(window, async move |this, cx| {
+             let (project_entry_id, build_item) = task.await?;
+             this.update_in(cx, move |this, window, cx| -> Option<_> {

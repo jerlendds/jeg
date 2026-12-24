@@ -45,7 +45,7 @@ function hasPosts(allFiles: QuartzComponentProps["allFiles"]): boolean {
 export function SiteNav({ fileData, allFiles }: QuartzComponentProps) {
   const slug = fileData.slug!
   const links: (Link & { active?: boolean })[] = [
-    { label: "Docs", href: "ui-mods", active: slug === "ui-mods" },
+    { label: "Docs", href: "mods/", active: slug.startsWith("mods/") },
     {
       label: "Marketplace",
       href: "marketplace",
@@ -99,10 +99,10 @@ const COLUMNS: { title: string; links: Link[] }[] = [
   {
     title: "Learn",
     links: [
-      { label: "Native UI mods", href: "ui-mods" },
+      { label: "Native UI mods", href: "mods/" },
       { label: "Marketplace", href: "marketplace" },
-      { label: "Install a mod", href: "ui-mods#install-a-local-mod" },
-      { label: "Workspace layouts", href: "ui-mods#workspace-layouts" },
+      { label: "Install a mod", href: "mods/getting-started#install-a-local-mod" },
+      { label: "Workspace layouts", href: "mods/layouts" },
     ],
   },
   {

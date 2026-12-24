@@ -1,23 +1,23 @@
 ---
 title: Jeg
-description: Zed, built from a pinned release, with native UI mods and no usage metrics.
+description: Zed, built from a pinned release, with native mods powered by javascipt for modifying or adding UI.
 view: home
 home:
   hero:
-    title: "The Zed\nyou can mod."
-    lede: Jeg builds Zed from a pinned release, adds native UI mods written in JavaScript, and ships with usage metrics and diagnostic uploads switched off.
+    title: "Jeg ~ Noun (machinery).\ GUI mods for Zed."
+    lede: Jeg builds Zed from a pinned release, adds native mods for GUI additions that are written in JavaScript + usage metrics and diagnostic uploads are turned off at build time.
     primary:
       label: Download Jeg
       href: https://github.com/jerlendds/jeg/releases
     secondary:
       label: Write a mod
-      href: ui-mods
+      href: mods/getting-started
     definition: "jeg ~ noun (machinery): alternative form of jig."
   announcement:
     text: "Native UI mods are in: JavaScript that renders native GPUI elements."
     link:
       label: Read the API
-      href: ui-mods
+      href: mods/mod-api
   compare:
     title: "Same editor.\nYour rules."
     lede: Jeg keeps Zed's editor and replays a short stack of patches on top. Here is what that stack changes.
@@ -46,7 +46,7 @@ home:
         visual: mods
         link:
           label: Open the bundled mod
-          href: ui-mods#open-the-bundled-mod
+          href: mods/getting-started#open-the-bundled-mod
       - title: Private by default
         body: Client-side usage metrics and diagnostic uploads are compiled out. Check for Updates opens Jeg's releases.
         visual: privacy
@@ -101,12 +101,12 @@ home:
       href: https://github.com/jerlendds/jeg/releases
     secondary:
       label: Read the docs
-      href: ui-mods
+      href: mods/
 ---
 
 ## Write a mod
 
-Start with [[ui-mods|Native UI mods]]. It covers the bundled **Project Health**
+Start with [[mods/index|Native UI mods]]. It covers the bundled **Project Health**
 mod, where local mods live, the `mod.json` manifest, permissions, and the
 JavaScript API.
 

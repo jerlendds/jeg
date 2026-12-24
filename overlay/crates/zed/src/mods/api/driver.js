@@ -53,7 +53,7 @@ export function render(context, metrics = "{}") {
       return String(element).slice(0, 4096);
     }
 
-    const { column, items, key, spacing, padding, pointer, click, drag, style, motion, drawing, glyph, hint } = element;
+    const { column, items, key, spacing, padding, cursorStyle, click, drag, style, motion, drawing, glyph, imageKey, hint } = element;
     const { events, focusTarget, scroll, extent, rowTop, horizontalExtent, rowLeft } = element;
     const { focusHandle, paths, down, up, stop } = element;
     if (paths && (drag || element.widget || element.describeControl)) throw new Error("Expected a plain path source");
@@ -97,7 +97,7 @@ export function render(context, metrics = "{}") {
     return {
       bindings: { listeners, focusHandle, paths, machine: element.machine, windowUp: element.windowUp, down, up, stop, focusTarget, scroll: !!scroll, target, extent, rowTop, horizontalExtent, rowLeft },
       control, widget: element.widget, checked: element.checked,
-      column, key, spacing, padding, pointer, callback, dragCallback, style, motion, drawing, glyph, hint,
+      column, key, spacing, padding, cursor: cursorStyle, callback, dragCallback, style, motion, drawing, glyph, imageKey, hint,
       children: children.map(child => describe(child, depth + 1)),
     };
   }

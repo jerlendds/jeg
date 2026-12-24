@@ -106,6 +106,7 @@ declare module "gpui-kit" {
     height: number, row: (index: number) => Element | string | number, revision?: unknown, options?: ListOptions): Element;
   export function virtual_list(handle: ScrollHandle, count: number, rowHeight: number,
     height: number, row: (index: number) => Element | string | number, revision?: unknown, options?: ListOptions): Element;
+  /** Load a mod-local raster image or SVG at intrinsic size. Requires files.read. */
   export function image(path: string): Promise<Element>;
   export const svg: typeof image;
   export function asset(width: number, height: number, pixels: readonly Color[]): Element;
@@ -123,12 +124,27 @@ declare module "gpui-kit" {
     key_down: { key: string };
     key_up: { key: string };
     drop: Position & { paths?: string[] };
-    wheel: Position & { deltaX: number; deltaY: number };
+    wheel: Position & {
+      deltaX: number;
+      deltaY: number;
+      control: boolean;
+      shift: boolean;
+      alt: boolean;
+      platform: boolean;
+      function: boolean;
+    };
     pinch: Position & { delta: number };
     size: { width: number; height: number };
   }
   export type DragEndEvent = Readonly<Position & { type: "drag_end" | "drag_cancel" }>;
 
+  export type CursorStyle =
+    | "default" | "pointer" | "text" | "vertical-text"
+    | "crosshair" | "grab" | "grabbing" | "not-allowed"
+    | "alias" | "copy" | "context-menu" | "w-resize"
+    | "e-resize" | "n-resize" | "s-resize" | "ew-resize"
+    | "ns-resize" | "nwse-resize" | "nesw-resize" | "col-resize"
+    | "row-resize";
   export interface Element {
     children(values: readonly (Element | string | number)[]): this;
     when(condition: unknown, build: (element: this) => this | void): this;
@@ -222,6 +238,8 @@ declare module "gpui-kit" {
     id(key: string): this;
     gap(pixels: number): this;
     p(pixels: number): this;
+    /** Overrides the default pointer on clickable elements. */
+    cursor(style: CursorStyle): this;
     cursor_pointer(): this;
     child(value: Element | string | number): this;
     on_click(handler: (event: ClickEvent, cx: ViewContext) => void | Promise<void>): this;
@@ -278,6 +296,7 @@ declare module "jeg" {
   export function pickFolder(options?: { prompt?: string }): Promise<string | null>;
   export function pickFiles(options?: { prompt?: string; multiple?: boolean }): Promise<string[] | null>;
   export function readTextFile(path: string, options?: { on?: "local" | "remote" }): Promise<string>;
+  export function createTextFile(path: string, text: string): Promise<null>;
   export function writeTextFile(path: string, text: string, expected: string): Promise<null>;
   export function watchFolder(path: string): Promise<string[]> & { cancel(): void };
   export function setWindowTitle(title: string | null): Promise<{ accepted: true }>;
@@ -288,10 +307,26 @@ declare module "jeg" {
   export function notify(options: NotifyOptions<HostCommandArgs["notification.show"]>): Promise<{ accepted: true }>;
 
   export type FolderSnapshot = Record<string, [number, { secs_since_epoch: number; nanos_since_epoch: number } | null, boolean]>;
+  export interface OpenedFile {
+    name: string;
+    extension: string;
+    /** Relative to the selected worktree. */
+    path: string;
+    worktreeId: string;
+    remote: false;
+    readOnly: true;
+  }
+  export const file: {
+    current(): OpenedFile | null;
+    /** The original UTF-8 snapshot. Rejects outside a file handler and for binary files or files over 4 KiB. */
+    read(): Promise<string>;
+  };
+
   export const files: {
     read(path: string): Promise<CommandResult<string>>;
     remoteRead(path: string): Promise<CommandResult<string>>;
     asset(path: string): Promise<CommandResult<string>>;
+    create(path: string, text: string): Promise<CommandResult<null>>;
     write(path: string, expected: string, text: string): Promise<CommandResult<null>>;
     pick(folder?: boolean): Promise<CommandResult<string | null>>;
     watch(cx: import("gpui-kit").ViewContext, path: string, changed: (result: CommandResult<FolderSnapshot>) => void, remote?: boolean): () => void;

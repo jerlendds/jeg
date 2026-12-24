@@ -117,3 +117,24 @@ test("row reads use one command without observing output", async () => {
   assert.equal(requests.length, 0);
   assert.deepEqual(host.statePending(false).topics, []);
 });
+
+test("opened file snapshots stay private to one view across turns", async () => {
+  const { begin } = await import("./host.js?viewer");
+  const { file } = await import("./jeg.js?viewer");
+  const other = await copy("other-view");
+  begin({ openedFile: { name: "a.csv", text: "a,b" } }, [], "init");
+  begin(undefined, undefined);
+  begin({ host: {} }, [], "render");
+  file.current().name = "changed";
+  assert.deepEqual(file.current(), { name: "a.csv" });
+  assert.equal(await file.read(), "a,b");
+  assert.equal(other.api.file.current(), null);
+  await assert.rejects(other.api.file.read(), /No file/);
+});
+
+test("binary viewers receive file metadata without a text snapshot", async () => {
+  const { begin, file } = await import("./host.js?binary");
+  begin({ openedFile: { path: "docs/report.pdf" } }, [], "init");
+  assert.equal(file.current().path, "docs/report.pdf");
+  await assert.rejects(file.read(), /Text unavailable/);
+});

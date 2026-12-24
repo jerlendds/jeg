@@ -11,7 +11,7 @@ tags:
 > Everything in this section is **planned**. It describes proposed
 > architecture, protocols, module names, and targets, not features you can use
 > today. Names, schemas, and commands will change as the work lands. For what
-> ships now, see [[ui-mods|Native UI mods]].
+> ships now, see [[mods/index|Native UI mods]].
 
 ## Where Jeg is going
 
@@ -34,7 +34,7 @@ not replace it:
 
 - A patch stack on a pinned Zed release, with its own user data, usage metrics
   and diagnostic uploads disabled, and updates from Jeg's own release feed.
-- [[ui-mods|Native UI mods]]: synchronous JavaScript in an in-process QuickJS
+- [[mods/index|Native UI mods]]: synchronous JavaScript in an in-process QuickJS
   VM that renders GPUI elements in dock, tab, split, and modal views. It
   includes local, ID-keyed permission grants and the bundled **Project Health**
   mod.

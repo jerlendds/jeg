@@ -8,6 +8,8 @@ pub(crate) mod cli;
 mod alerts;
 #[path = "mods/files/mod.rs"]
 mod files;
+#[path = "mods/file_handlers.rs"]
+mod file_handlers;
 #[path = "mods/catalog.rs"]
 mod catalog;
 #[path = "mods/chrome/mod.rs"]
@@ -130,6 +132,7 @@ pub fn init(fs: Arc<dyn fs::Fs>, cx: &mut App) {
     let state_ready = Store::start(fs.clone(), cx);
     let registry = reload::start(fs, state_ready, cx);
     cx.set_global(Mods(registry.clone()));
+    cx.set_global(workspace::jeg_file_handlers::FileHandler(file_handlers::open));
     cx.observe(&registry, layout::publish_mods).detach();
     commands::snapshots::Providers::init(cx);
     commands::snapshots::Providers::register(
@@ -590,7 +593,7 @@ impl Render for ModsPanel {
                     })
                     .when(definition.source.is_none(), |row| {
                         row.child(
-                            Label::new("Not approved in ui-mod-permissions.json")
+                            Label::new("Not approved in mod-permissions.json")
                                 .color(ui::Color::Muted),
                         )
                     }),
@@ -601,6 +604,7 @@ impl Render for ModsPanel {
 }
 
 struct ModView {
+    file: Option<file_handlers::OpenedFile>,
     decorations: commands::editor_api::Session,
     failed_override: Option<Arc<Definition>>,
     focus: FocusHandle,
@@ -620,6 +624,7 @@ struct ModView {
     window: AnyWindowHandle,
     visible: bool,
     jobs: Queue<Task<()>>,
+    images: files::Images,
     runtime_generation: u64,
     elements: elements::Registry,
     active_drag: bool,
@@ -706,6 +711,19 @@ impl ModView {
             });
         })
         .detach();
+        Self::unstarted(definition, props, local_key, workspace, project, surface, window, cx)
+    }
+
+    fn unstarted(
+        definition: Arc<Definition>,
+        props: Value,
+        local_key: LocalKey,
+        workspace: WeakEntity<Workspace>,
+        project: WeakEntity<Project>,
+        surface: Surface,
+        window: AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let state_subscription = cx.subscribe(&Store::entity(cx), |view, _, change, cx| {
             if view.script.is_some()
                 && change.affects(
@@ -735,6 +753,7 @@ impl ModView {
         });
         Self {
             focus: cx.focus_handle(),
+            file: None,
             definition: definition.clone(),
             workspace,
             project,
@@ -752,6 +771,7 @@ impl ModView {
             visible: false,
             jobs: Queue::new(),
             decorations: Default::default(),
+            images: Default::default(),
             runtime_generation: 0,
             elements: Default::default(),
             active_drag: false,
@@ -814,6 +834,7 @@ impl ModView {
         self.error = None;
         self.dirty = true; // The staged render did not have a live window.
         self.decorations.clear(cx);
+        self.images = Default::default();
         self.runtime_generation += 1;
         self.snapshot_generation += 1;
         self.active_drag = false;
@@ -1204,6 +1225,7 @@ impl ModView {
 
     fn unload(&mut self, cx: &mut Context<Self>) {
         self.decorations.clear(cx);
+        self.images = Default::default();
         self.runtime_generation += 1;
         self.snapshot_generation += 1;
         self.active_drag = false;
@@ -1436,13 +1458,14 @@ impl ModView {
                 key,
                 spacing,
                 padding,
-                pointer,
+                cursor,
                 callback,
                 drag_callback,
                 style,
                 drawing,
                 motion,
                 glyph,
+                image_key,
                 hint,
                 control,
                 widget,
@@ -1460,7 +1483,17 @@ impl ModView {
                     key,
                 };
                 *next += 1;
+                let image = image_key
+                    .as_ref()
+                    .and_then(|key| self.images.lock().ok()?.get(key).cloned());
                 let element = gpui::div()
+                    .when_some(image, |element, image| {
+                        let size = image.size(0);
+                        element
+                            .w(gpui::px(size.width.0 as f32))
+                            .h(gpui::px(size.height.0 as f32))
+                            .child(gpui::img(image).size_full())
+                    })
                     // Truncation needs the text itself to own the line.
                     .when(!style.truncate, |element| element.flex())
                     .when(*column, |element| element.flex_col())
@@ -1468,7 +1501,7 @@ impl ModView {
                     .p(gpui::px(padding.clamp(0., 48.)))
                     .map(|element| bindings.layout(style.apply(element)))
                     .when(style.mono, |element| element.font_buffer(cx))
-                    .when(*pointer, |element| element.cursor_pointer())
+                    .when_some(*cursor, |element, cursor| element.cursor(cursor))
                     .children(
                         control
                             .as_ref()
@@ -1540,7 +1573,7 @@ impl ModView {
                             .tab_index(0)
                             .tab_stop(true)
                             .role(gpui::accesskit::Role::Button)
-                            .cursor_pointer()
+                            .when(cursor.is_none(), |element| element.cursor_pointer())
                             .when(widget.is_none() && style.rounded.is_none(), |element| {
                                 element.rounded_md()
                             })
@@ -1653,7 +1686,28 @@ impl Item for ModView {
     type Event = ();
 
     fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
+        if let Some(name) = self.file.as_ref().and_then(|file| file.path.path.file_name()) {
+            return name.to_owned().into();
+        }
         self.definition.manifest.name.clone().into()
+    }
+
+    fn buffer_kind(&self, _: &App) -> workspace::item::ItemBufferKind {
+        if self.file.is_some() {
+            workspace::item::ItemBufferKind::Singleton
+        } else {
+            workspace::item::ItemBufferKind::None
+        }
+    }
+
+    fn for_each_project_item(
+        &self,
+        _: &App,
+        visit: &mut dyn FnMut(EntityId, &dyn project::ProjectItem),
+    ) {
+        if let Some(file) = &self.file {
+            visit(file.model_id, file);
+        }
     }
 }
 

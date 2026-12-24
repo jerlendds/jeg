@@ -4,8 +4,25 @@ export { localStorage, observe, props, removeShared, setProps, shared, setShared
 // Only the driver and the public jeg module may import this module.
 let snapshot;
 let requests;
+let openedFile;
+
+export const file = Object.freeze({
+  current() {
+    if (!openedFile) return null;
+    const { text, ...metadata } = openedFile;
+    return metadata;
+  },
+  async read() {
+    if (!openedFile) throw new Error("No file is open in this view");
+    if (typeof openedFile.text !== "string") {
+      throw new Error("Text unavailable for binary files or files over 4 KiB");
+    }
+    return openedFile.text;
+  },
+});
 
 export function begin(data, eventRequests, phase) {
+  if (phase === "init") openedFile = data?.openedFile;
   beginState(data, phase);
   snapshot = data;
   requests = eventRequests;

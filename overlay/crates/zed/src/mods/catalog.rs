@@ -27,8 +27,12 @@ pub enum Permission {
     TerminalCopy,
     #[serde(rename = "files.read")]
     ReadFiles,
+    #[serde(rename = "files.handle")]
+    HandleFiles,
     #[serde(rename = "files.remote_read")]
     ReadRemoteFiles,
+    #[serde(rename = "files.create")]
+    CreateFiles,
     #[serde(rename = "files.write")]
     WriteFiles,
     #[serde(rename = "files.pick")]
@@ -158,6 +162,7 @@ struct RawManifest {
     name: Option<String>,
     description: String,
     permissions: Vec<Permission>,
+    file_handlers: Vec<super::file_handlers::Rule>,
     #[serde(deserialize_with = "present")]
     links: Option<Vec<super::links::Rule>>,
     #[serde(deserialize_with = "present")]
@@ -177,6 +182,7 @@ pub struct Manifest {
     pub name: String,
     pub description: String,
     pub permissions: Vec<Permission>,
+    pub file_handlers: Vec<super::file_handlers::Rule>,
     pub links: Vec<super::links::Rule>,
     pub commands: Vec<Contribution>,
     pub focusable: bool,
@@ -245,7 +251,7 @@ impl Definition {
     }
 }
 
-pub const GRANTS_FILE: &str = "ui-mod-permissions.json";
+pub const GRANTS_FILE: &str = "mod-permissions.json";
 pub type Grants = BTreeMap<String, Vec<Permission>>;
 
 #[derive(Default)]
@@ -359,7 +365,7 @@ impl Catalog {
         if !self.errors.contains_key(&mod_file(&old.id, "main.js")) {
             self.errors.insert(
                 mod_file(&old.id, "mod.json"),
-                "Permission expansion needs review in ui-mod-permissions.json".into(),
+                "Permission expansion needs review in mod-permissions.json".into(),
             );
         }
         true
@@ -507,12 +513,14 @@ pub(super) fn parse_manifest(id: &str, source: &str) -> Result<Manifest> {
         name: raw.name.unwrap_or_else(|| id.to_owned()),
         description: raw.description,
         permissions,
+        file_handlers: raw.file_handlers,
         links: raw.links.or(raw.link_handlers).unwrap_or_default(),
         commands,
         focusable: raw.focusable,
         place: raw.place,
         size: raw.size.unwrap_or(320),
     };
+    super::file_handlers::validate(&manifest)?;
     ensure!(manifest.size > 0, "size must be positive");
     ensure!(
         manifest.links.is_empty() || manifest.permissions.contains(&Permission::TerminalLinks),
@@ -723,7 +731,7 @@ mod tests {
         assert!(catalog.errors.is_empty()); // No script read until explicitly approved.
 
         fs::write(root.join("main.js"), "export default class {}")?;
-        let grants = config.path().join("ui-mod-permissions.json");
+        let grants = config.path().join("mod-permissions.json");
         fs::write(&grants, r#"{"review":[]}"#)?;
         assert!(Catalog::read(config.path()).mods["review"].source.is_none());
 

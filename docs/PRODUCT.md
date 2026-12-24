@@ -20,11 +20,7 @@ and remote-workspace setup guides.
 
 Jeg is a patch-based distribution of Zed: build scripts, a source overlay, and
 downstream patches that turn a pinned upstream release into Jeg binaries. Its
-own additions include a native UI mod surface (JavaScript in an embedded
-QuickJS VM that renders native GPUI elements). The docs site (`./docs`, built
-with Quartz 5) explains how to use Jeg and how to build mods for it. Success: a
-mod author finds the exact API, manifest, or permission answer in seconds and
-leaves with working code.
+own additions include a native mod surface for additions/changes to the Zed GUI (*JavaScript in an embedded QuickJS VM that renders native GPUI elements). The docs site (`./docs`, built with Quartz 5*) explains how to use Jeg and how to build mods for it. **Success**: a mod author finds the exact API, manifest, or permission answer in seconds and leaves with working code.
 
 ## Positioning
 
@@ -59,7 +55,7 @@ trees, command palette names, and permission files.
 
 ## Evidence on Hand
 
-- Real content: `docs/content/ui-mods.md` (UI mod API), the repository
+- Real content: `docs/content/mods/index.md` (UI mod API), the repository
   `README.md` (build, patch workflow, update feed).
 - Absent and not to be invented: pricing pages, testimonials, user counts,
   benchmark numbers, marketplace listings.

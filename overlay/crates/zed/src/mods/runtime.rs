@@ -26,6 +26,36 @@ const MAX_OUTPUT: usize = 256 * 1024;
 const MAX_NODES: usize = 2048;
 const DRIVER: &str = "@jeg/driver";
 
+fn deserialize_cursor<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<gpui::CursorStyle>, D::Error> {
+    use gpui::CursorStyle::*;
+    Ok(Some(match String::deserialize(deserializer)?.as_str() {
+        "default" => Arrow,
+        "pointer" => PointingHand,
+        "text" => IBeam,
+        "vertical-text" => IBeamCursorForVerticalLayout,
+        "crosshair" => Crosshair,
+        "grab" => OpenHand,
+        "grabbing" => ClosedHand,
+        "not-allowed" => OperationNotAllowed,
+        "alias" => DragLink,
+        "copy" => DragCopy,
+        "context-menu" => ContextualMenu,
+        "w-resize" => ResizeLeft,
+        "e-resize" => ResizeRight,
+        "n-resize" => ResizeUp,
+        "s-resize" => ResizeDown,
+        "ew-resize" => ResizeLeftRight,
+        "ns-resize" => ResizeUpDown,
+        "nwse-resize" => ResizeUpLeftDownRight,
+        "nesw-resize" => ResizeUpRightDownLeft,
+        "col-resize" => ResizeColumn,
+        "row-resize" => ResizeRow,
+        _ => return Err(serde::de::Error::custom("unsupported cursor style")),
+    }))
+}
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 pub enum Node {
@@ -39,8 +69,8 @@ pub enum Node {
         spacing: f32,
         #[serde(default)]
         padding: f32,
-        #[serde(default)]
-        pointer: bool,
+        #[serde(default, deserialize_with = "deserialize_cursor")]
+        cursor: Option<gpui::CursorStyle>,
         callback: Option<usize>,
         #[serde(rename = "dragCallback")]
         drag_callback: Option<usize>,
@@ -48,6 +78,8 @@ pub enum Node {
         style: Style,
         motion: Option<super::motion::Motion>,
         drawing: Option<Arc<Drawing>>,
+        #[serde(rename = "imageKey")]
+        image_key: Option<String>,
         glyph: Option<String>,
         hint: Option<String>,
         control: Option<Box<super::controls::Spec>>,
@@ -118,12 +150,12 @@ struct Vm {
     runtime: Runtime,
     deadline: Arc<Mutex<Instant>>,
     budget: Duration,
+    next_memory_check: std::cell::Cell<Instant>,
 }
 
 impl Vm {
     fn new() -> Result<Self> {
         let runtime = Runtime::new()?;
-        runtime.set_memory_limit(8 * 1024 * 1024);
         runtime.set_max_stack_size(256 * 1024);
         let context = Context::custom::<(
             intrinsic::Eval,
@@ -145,10 +177,29 @@ impl Vm {
             runtime,
             deadline,
             budget: DEADLINE,
+            next_memory_check: std::cell::Cell::new(Instant::now()),
         })
     }
 
     fn call<T>(&self, call: impl for<'js> FnOnce(Ctx<'js>) -> rquickjs::Result<T>) -> Result<T> {
+        // A single JS allocation can exhaust memory before the next interrupt.
+        // Allow growth from the live heap, leaving headroom for the editor.
+        let now = Instant::now();
+        if now >= self.next_memory_check.get() {
+            self.next_memory_check.set(now + Duration::from_secs(1));
+            let mut system = sysinfo::System::new();
+            system.refresh_memory();
+            if system.total_memory() != 0 {
+                let mut available = system.available_memory();
+                if let Some(group) = system.cgroup_limits() {
+                    available = available.min(group.free_memory);
+                }
+                let used = self.runtime.memory_usage().malloc_size.max(0) as u64;
+                let limit = used.saturating_add(available / 2);
+                self.runtime
+                    .set_memory_limit(limit.try_into().unwrap_or(usize::MAX));
+            }
+        }
         *self.deadline.lock().expect("mod deadline lock poisoned") = Instant::now() + self.budget;
         self.context.with(|cx| {
             (|| {

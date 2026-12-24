@@ -28,9 +28,9 @@ On Linux, run `(cd zed && script/install-linux)` to build and install the bundle
 
 The persistent service requires Linux. macOS and Windows omit `ja` and `jegd` and cannot reconnect to local service sessions. Jeg leaves the `zed://` handler with its existing owner. The Windows installer skips Zed’s Windows 11 Explorer extension.
 
-The Linux installer links `~/.local/bin/ja` unless that name is already taken. Run `jeg --skill` for editor automation and `ja --skill` for terminals and machines. See the [command mapping](docs/content/ui-mods.md#cli-control-and-offline-checks).
+The Linux installer links `~/.local/bin/ja` unless that name is already taken. Run `jeg --skill` for editor automation and `ja --skill` for terminals and machines. See the [command mapping](docs/content/mods/cli.md).
 
-Manual Linux builds also produce `ja` and `jegd` in `zed/target/release/`. Install them beside the editor for [persistent local terminals](docs/content/ui-mods.md#persistent-local-terminals-on-linux). Set `JEG_TERMINAL_SERVICE=0` to use native terminals.
+Manual Linux builds also produce `ja` and `jegd` in `zed/target/release/`. Install them beside the editor for [persistent local terminals](docs/content/mods/terminal-service.md). Set `JEG_TERMINAL_SERVICE=0` to use native terminals.
 
 Run `./dev/test-install.sh` after Linux preparation to check install, upgrade and uninstall for all four channels. For a native smoke test, also build the packaged CLI with `(cd zed && cargo build --locked -p cli)` after a debug build. Run `./dev/test-install.sh zed/target/debug --window` from this repository to stage the binaries in a temporary profile, check help, reconnect a PTY and verify an editor window. Omit `--window` on headless hosts. Debug builds read assets from the checkout.
 
@@ -63,7 +63,7 @@ JEG_TEST_BIN="$PWD/target/debug" cargo test --locked -p remote --lib jeg_machine
 
 Use **UI Mods: Toggle** in the command palette to open the native mods panel and
 try the bundled **Project Health** mod. Zed's WASM extensions still work as
-before. See [Native UI mods](docs/ui-mods.md) for local installation, permissions,
+before. See [Native UI mods](docs/content/mods/index.md) for local installation, permissions,
 and the JavaScript API.
 
 ## Updating the upstream pin and repairing patches

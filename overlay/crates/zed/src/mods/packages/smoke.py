@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (config / "mods/notes").mkdir(parents=True)
     (config / "layouts").mkdir()
     (config / "layouts/demo.json").write_text("original")
-    grants = config / "ui-mod-permissions.json"
+    grants = config / "mod-permissions.json"
     grants.write_text('{"notes-2":["effects.run","files.read"]}')
     keys = config / "keys.json"
     original = {"global": {"f8": "app.palette"}}

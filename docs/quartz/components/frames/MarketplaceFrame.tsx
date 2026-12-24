@@ -71,7 +71,7 @@ export const MarketplaceFrame: PageFrame = {
                 installing.
               </p>
             </div>
-            <a class="btn is-primary" href={resolveHref("ui-mods#sharing-layouts-and-mods", slug!)}>
+            <a class="btn is-primary" href={resolveHref("mods/sharing", slug!)}>
               Share a mod
             </a>
           </header>

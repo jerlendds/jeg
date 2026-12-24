@@ -1,7 +1,10 @@
+import { mkdtemp, rm, utimes } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import assert from "node:assert/strict"
 import test from "node:test"
 import { render } from "preact-render-to-string"
-import { discover, listingPages, marketSlug, topic, type Listing } from "./marketplace"
+import { discover, listingPages, marketSlug, snapshot, topic, type Listing } from "./marketplace"
 import { resolveFrame } from "./index"
 
 const sha = "abc12345".repeat(5)
@@ -89,4 +92,31 @@ test("static pages link both ways without skipping results", () => {
       /GitHub was unavailable|Listing unavailable|No mods yet/,
     )
   }
+})
+
+test("builds reuse recent listings and back off after a GitHub refusal", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "jeg-market-"))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  let blocked = false
+  const fetch = t.mock.method(globalThis, "fetch", async () =>
+    blocked
+      ? new Response(null, { status: 403, headers: { "retry-after": "60" } })
+      : Response.json({ total_count: 0, items: [] }),
+  )
+  const warn = t.mock.method(console, "warn", () => {})
+  assert.equal((await snapshot(dir, false)).status, "live")
+  blocked = true
+  assert.equal((await snapshot(dir, false)).status, "live")
+  assert.equal(fetch.mock.callCount(), 1)
+  await utimes(join(dir, "marketplace.json"), 0, 0)
+  assert.equal((await snapshot(dir, false)).status, "cached")
+  assert.equal((await snapshot(dir, false)).status, "cached")
+  assert.equal(fetch.mock.callCount(), 2)
+  assert.equal(warn.mock.callCount(), 1)
+  await rm(join(dir, "marketplace.json"))
+  assert.equal((await snapshot(dir, false)).status, "unavailable")
+  assert.equal(fetch.mock.callCount(), 2)
+  blocked = false
+  assert.equal((await snapshot(dir, true)).status, "live")
+  assert.equal(fetch.mock.callCount(), 3)
 })

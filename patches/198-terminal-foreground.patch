@@ -1,0 +1,83 @@
+diff --git a/crates/terminal/src/pty_info.rs b/crates/terminal/src/pty_info.rs
+index 2370bf82..f0c2f67e 100644
+--- a/crates/terminal/src/pty_info.rs
++++ b/crates/terminal/src/pty_info.rs
+@@ -197,14 +197,22 @@ impl PtyProcessInfo {
+     }
+ 
+     /// Updates the cached process info, emitting a [`Event::TitleChanged`] event if the Zed-relevant info has changed
+-    pub(crate) fn emit_title_changed_if_changed(self: &Arc<Self>, cx: &mut Context<'_, Terminal>) {
++    pub(crate) fn emit_title_changed_if_changed(
++        self: &Arc<Self>,
++        service_address: Option<String>,
++        cx: &mut Context<'_, Terminal>,
++    ) {
+         if self.task.lock().is_some() {
+             return;
+         }
+         let this = self.clone();
+         let change_task = cx.background_executor().spawn(async move {
+             let previous = this.current.read().clone();
+-            let current = this.load();
++            let current = match service_address {
++                #[cfg(target_os = "linux")]
++                Some(address) => crate::jeg_service::foreground(address).or_else(|| previous.clone()),
++                _ => this.load(),
++            };
+             let has_changed = match (previous.as_ref(), current.as_ref()) {
+                 (None, None) => false,
+                 (Some(prev), Some(now)) => prev.cwd != now.cwd || prev.name != now.name,
+diff --git a/crates/terminal/src/terminal.rs b/crates/terminal/src/terminal.rs
+index 441c95ee..3a70414d 100644
+--- a/crates/terminal/src/terminal.rs
++++ b/crates/terminal/src/terminal.rs
+@@ -1490,6 +1490,27 @@ impl TerminalBuilder {
+     }
+ 
+     pub fn subscribe(mut self, cx: &Context<Terminal>) -> Terminal {
++        // The relay stays in the foreground even when a silent command starts or exits.
++        #[cfg(target_os = "linux")]
++        if let Some(address) = self.terminal.service_address.clone() {
++            cx.spawn(async move |terminal, cx| {
++                loop {
++                    let active = terminal.update(cx, |terminal, cx| {
++                        if terminal.child_exited.is_some() {
++                            return false;
++                        }
++                        if let TerminalType::Pty { info, .. } = &terminal.terminal_type {
++                            info.emit_title_changed_if_changed(Some(address.clone()), cx);
++                        }
++                        true
++                    });
++                    if !matches!(active, Ok(true)) {
++                        break;
++                    }
++                    cx.background_executor().timer(Duration::from_millis(500)).await;
++                }
++            }).detach();
++        }
+         //Event loop
+         self.terminal.event_loop_task = cx.spawn(async move |terminal, cx| {
+             while let Some(event) = self.events_rx.next().await {
+@@ -1788,8 +1809,10 @@ impl Terminal {
+                 self.detect_init_command_startup_marker();
+                 cx.emit(Event::Wakeup);
+ 
+-                if let TerminalType::Pty { info, .. } = &self.terminal_type {
+-                    info.emit_title_changed_if_changed(cx);
++                if self.service_address.is_none()
++                    && let TerminalType::Pty { info, .. } = &self.terminal_type
++                {
++                    info.emit_title_changed_if_changed(None, cx);
+                 }
+             }
+             TerminalBackendEvent::ColorRequest(index, format) => {
+@@ -3232,7 +3255,7 @@ impl Terminal {
+                             let process_name = format!(
+                                 "{}{}",
+                                 fpi.name,
+-                                if !argv.is_empty() {
++                                if argv.len() > 1 {
+                                     format!(" {}", (argv[1..]).join(" "))
+                                 } else {
+                                     "".to_string()

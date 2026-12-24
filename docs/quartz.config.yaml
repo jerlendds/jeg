@@ -12,6 +12,7 @@ configuration:
     - private
     - templates
     - .obsidian
+    - roadmap
   theme:
     fontOrigin: googleFonts
     cdnCaching: false

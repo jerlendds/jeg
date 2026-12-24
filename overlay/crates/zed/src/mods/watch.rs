@@ -176,7 +176,7 @@ mod tests {
             "mods/a/assets/.state/index",
             "mods/a/main.js.error",
             "mods/a/main.js.tmp",
-            "mods/a/jeg-ui-mods.d.ts",
+            "mods/a/jeg-mods.d.ts",
             "layouts/custom.json.reset-123",
             "layouts/.swap.json",
         ] {

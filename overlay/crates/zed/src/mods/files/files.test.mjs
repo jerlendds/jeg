@@ -7,7 +7,7 @@ const modules = {
   "@jeg/host": `
     export function begin() {} export function statePending() { return {}; } export let observe, subscribe;
     export const call = (...args) => globalThis.adapter(...args);
-    export let revision, placement, optionalTopic, diagnosticsSnapshot, run, snapshotTopic, localStorage, props, shared, setShared, removeShared;
+    export let file, revision, placement, optionalTopic, diagnosticsSnapshot, run, snapshotTopic, localStorage, props, shared, setShared, removeShared;
     export function listCommands() {}
   `,
 };
@@ -99,6 +99,17 @@ test("pickers, remote failure, stale writes and notification action", async () =
   assert.equal(requests.length, 4);
   await jeg.notify({body:"Hi", action:{name:"diagnostics.open"}});
   assert.deepEqual(requests[4], ["notification.show", {body:"Hi", action:"diagnostics.open"}]);
+});
+
+test("creation uses a separate command and reports collisions", async () => {
+  globalThis.adapter = async (name, args) => {
+    assert.equal(name, "files.create");
+    assert.deepEqual(args, {path:"src/a", text:"new"});
+    return {ok:true, value:null};
+  };
+  assert.equal(await jeg.createTextFile("src/a", "new"), null);
+  globalThis.adapter = async () => ({ok:false, error:{code:"file_exists"}});
+  await assert.rejects(jeg.createTextFile("src/a", "new"), {code:"file_exists"});
 });
 
 test("folder subscribers share polls, bound delivery and release jobs on close", async () => {

@@ -16,7 +16,7 @@ const stubs = {
     export const optionalTopic = snapshotTopic, revision = () => 0, placement = () => null;
     export const run = (...args) => globalThis.calls.push(args);
     export const diagnosticsSnapshot = () => ({errors:1,warnings:2});
-    export const call=null,listCommands=()=>[],localStorage={getItem:k=>globalThis.storage.get(k),setItem:(k,v)=>globalThis.storage.set(k,v)},props=null,shared=null,setShared=null,removeShared=null;`,
+    export const file=null,call=null,listCommands=()=>[],localStorage={getItem:k=>globalThis.storage.get(k),setItem:(k,v)=>globalThis.storage.set(k,v)},props=null,shared=null,setShared=null,removeShared=null;`,
   "@jeg/scope":
     "export function scope(_,phase,fn){return fn({notify(){}})} export function close(){} export function pending(){} export function setChecking(){} export function fireJob(){}",
   "@jeg/queue": "export function enqueue(){} export function nextCommand(){}",

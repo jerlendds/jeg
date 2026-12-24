@@ -9,7 +9,7 @@ tags:
 > [!warning] Not yet implemented
 > There is no mobile client yet, and the desktop has none of the features
 > below. Only **Project Health** ships today, in its current desktop form. See
-> [[ui-mods#open-the-bundled-mod|Open the bundled mod]].
+> [[mods/getting-started#open-the-bundled-mod|Open the bundled mod]].
 
 ## Desktop
 

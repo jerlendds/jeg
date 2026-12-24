@@ -10,6 +10,37 @@ fn script(source: &str, props: &Value, snapshot: &str) -> Result<Script> {
 use serde_json::json;
 
 #[test]
+fn explicit_cursor_survives_click_dispatch() -> Result<()> {
+    let view = script(
+        r#"import { div } from "gpui-kit";
+        export default class {
+            render() {
+                return div().id("tool").cursor(this.active ? "crosshair" : "default")
+                    .on_click(() => { this.active = true; });
+            }
+        }"#,
+        &Value::Null,
+        "{}",
+    )?;
+    assert!(matches!(
+        view.render("{}")?,
+        Node::Element {
+            cursor: Some(gpui::CursorStyle::Arrow),
+            ..
+        }
+    ));
+    view.click(0, "{}")?;
+    assert!(matches!(
+        view.render("{}")?,
+        Node::Element {
+            cursor: Some(gpui::CursorStyle::Crosshair),
+            ..
+        }
+    ));
+    Ok(())
+}
+
+#[test]
 fn renders_project_health_and_dispatches_click() -> Result<()> {
     let summary = r#"{"diagnostics":{"errors":2,"warnings":1}}"#;
     let script = script(
@@ -84,17 +115,18 @@ fn denies_unregistered_modules_and_render_time_commands() -> Result<()> {
 }
 
 #[test]
-fn limits_vm_allocations() -> Result<()> {
+fn large_internal_allocations_can_return_small_results() -> Result<()> {
     let script = script(
-        "export default class { render() { return 'x'.repeat(16 * 1024 * 1024) } }",
+        r#"export default class {
+            render() {
+                this.data = "x".repeat(16 * 1024 * 1024);
+                return String(this.data.length);
+            }
+        }"#,
         &Value::Null,
         "{}",
     )?;
-    let error = script
-        .render("{}")
-        .err()
-        .context("Oversized allocation succeeded")?;
-    assert!(error.to_string().contains("out of memory"), "{error:#}");
+    assert!(matches!(script.render("{}")?, Node::Text(text) if text == "16777216"));
     Ok(())
 }
 

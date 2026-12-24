@@ -39,6 +39,20 @@ function render(build, metrics = {}) {
   return JSON.parse(driver.render("{}", JSON.stringify(metrics)));
 }
 
+test("a dispatch can replace the clickable cursor on the next render", () => {
+  let held = false;
+  const build = () => div().id("handle").cursor(held ? "grabbing" : "grab")
+    .on_click(() => { held = !held; });
+  const first = render(build);
+  assert.equal(first.cursor, "grab");
+  driver.click(first.callback, "{}");
+  assert.equal(render(build).cursor, "grabbing");
+  assert.equal(render(() => div().cursor_pointer()).cursor, "pointer");
+  assert.equal(render(() => div().cursor_pointer().cursor("default")).cursor, "default");
+  assert.equal(render(() => div()).cursor, undefined);
+  assert.throws(() => div().cursor("unknown"), TypeError);
+});
+
 test("only intersecting rows run at fractional offsets and after a jump", () => {
   const handle = new ScrollHandle("rows");
   const visited = [];
@@ -59,7 +73,10 @@ test("event positions and drag completion survive a rerender", () => {
   const received = [];
   const record = e => { received.push(e); };
   const tree = render(() => div().id("a").focusable().on("wheel", record).onDrag(record, record));
-  const wheel = { type: "wheel", x: 20.25, y: 10, deltaX: 0, deltaY: -2.5 };
+  const wheel = {
+    type: "wheel", x: 20.25, y: 10, deltaX: 0, deltaY: -2.5,
+    control: true, shift: true, alt: false, platform: false, function: true,
+  };
   driver.click(tree.bindings.listeners.wheel, "{}", JSON.stringify(wheel));
   driver.startDrag(tree.dragCallback);
   render(() => div().children(["b"]).when(false, () => assert.fail()));
@@ -290,12 +307,13 @@ test("asset errors stay local and path drags retain origin", async () => {
   globalThis.loadAsset = (command, args) => {
     assert.equal(command, "files.asset");
     assert.equal(args.image, true);
-    return args.path === "ok.svg" ? { ok: true, value: { width: 1, height: 1, pixels: ["#abcdef80"] } }
+    return args.path === "ok.svg" ? { ok: true, value: { key: "ok.svg" } }
       : { ok: false, error: { message: "invalid asset" } };
   };
   const good = await svg("ok.svg"), bad = await image("../bad.png");
   const tree = render(() => div().children([good, bad, "still here"]));
-  assert.equal(tree.children[0].drawing.ops.length, 1);
+  assert.equal(tree.children[0].imageKey, "ok.svg");
+  assert.equal(tree.children[0].drawing, undefined);
   assert.match(tree.children[1].children[0], /invalid asset/);
   assert.equal(tree.children[2], "still here");
   const source = render(() => div().id("file").drag_paths(["/a b"], { on: "remote-17" }).on_click(() => {}));

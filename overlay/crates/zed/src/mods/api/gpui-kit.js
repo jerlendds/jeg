@@ -51,6 +51,14 @@ function validDragPath(path) {
   return true;
 }
 
+const cursors = [
+  "default", "pointer", "text", "vertical-text", "crosshair",
+  "grab", "grabbing", "not-allowed", "alias", "copy",
+  "context-menu", "w-resize", "e-resize", "n-resize", "s-resize",
+  "ew-resize", "ns-resize", "nwse-resize", "nesw-resize", "col-resize",
+  "row-resize",
+];
+
 class Element {
   constructor(column = false) {
     this.column = column;
@@ -60,7 +68,12 @@ class Element {
   id(id) { this.key = id; return this; }
   gap(pixels) { this.spacing = pixels; return this; }
   p(pixels) { this.padding = pixels; return this; }
-  cursor_pointer() { this.pointer = true; return this; }
+  cursor(style) {
+    if (!cursors.includes(style)) throw new TypeError("Unsupported cursor style");
+    this.cursorStyle = style;
+    return this;
+  }
+  cursor_pointer() { return this.cursor("pointer"); }
   child(value) { this.items.push(value); return this; }
   children(values) { for (const value of values) this.child(value); return this; }
   when(condition, build) { return condition ? build(this) ?? this : this; }
@@ -240,8 +253,9 @@ export async function image(path) {
   try {
     const result = await host.call("files.asset", { path, image: true });
     if (!result.ok) throw new Error(result.error.message);
-    const { width, height, pixels } = result.value;
-    return asset(width, height, pixels);
+    const element = div();
+    element.imageKey = result.value.key;
+    return element;
   } catch (error) {
     return div().child("Image unavailable: " + String(error.message).slice(0, 160));
   }

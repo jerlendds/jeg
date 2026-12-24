@@ -1,13 +1,18 @@
-mod local;
+pub(super) mod local;
 
 pub(super) fn program_icon(path: &str, cx: &App) -> std::io::Result<Value> {
     let path = local::resolve(paths::config_dir(), path)?;
-    local::image(&path, &cx.svg_renderer())
+    local::program_icon(&path, &cx.svg_renderer())
 }
 use super::{CommandError, ModView, Permission, Request};
 use gpui::{App, AppContext as _, Entity, PathPromptOptions, Task};
 use serde_json::{Value, json};
 use std::path::Path;
+
+// Each runtime owns its own images. A late load cannot populate a replacement runtime.
+pub(super) type Images = std::sync::Arc<
+    std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<gpui::RenderImage>>>,
+>;
 
 type Response = Result<Value, CommandError>;
 
@@ -65,6 +70,7 @@ fn start(view: &ModView, request: Request, cx: &mut App) -> Result<Task<Response
         "files.remoteRead" => ReadRemoteFiles,
         "files.remoteWatch" => WatchFiles,
         "files.asset" => ReadFiles,
+        "files.create" => CreateFiles,
         "files.write" => WriteFiles,
         "files.pick" => PickFiles,
         "files.watch" => WatchFiles,
@@ -151,7 +157,7 @@ fn start(view: &ModView, request: Request, cx: &mut App) -> Result<Task<Response
             .abs_path()
             .to_path_buf()
     };
-    let renderer = cx.svg_renderer();
+    let images = view.images.clone();
     Ok(cx.background_spawn(async move {
         if !definition.still_authorized(paths::config_dir()) {
             return Err(CommandError::denied());
@@ -166,10 +172,25 @@ fn start(view: &ModView, request: Request, cx: &mut App) -> Result<Task<Response
         if permission == WatchFiles && relative.split('/').any(ignored) {
             return Err(CommandError::denied());
         }
+        if permission == CreateFiles {
+            local::create(&root, relative, string("text")?).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    CommandError::new("file_exists", "File already exists")
+                } else {
+                    io_error(error)
+                }
+            })?;
+            return Ok(Value::Null);
+        }
         let path = local::resolve(&root, relative).map_err(io_error)?;
         match permission {
             ReadFiles if request.command == "files.asset" && args["image"] == true => {
-                local::image(&path, &renderer).map_err(io_error)
+                let image = local::load_image(&path).map_err(io_error)?;
+                images
+                    .lock()
+                    .map_err(|_| CommandError::stale())?
+                    .insert(relative.to_owned(), image);
+                Ok(json!({"key": relative}))
             }
             ReadFiles => Ok(json!(local::read(&path).map_err(io_error)?)),
             WriteFiles => {
@@ -353,6 +374,8 @@ mod tests {
         std::fs::write(root.join("main.js"), "export default class {}")?;
         for (name, allowed, denied) in [
             ("files.read", Permission::ReadFiles, Permission::WriteFiles),
+            ("files.create", Permission::CreateFiles, Permission::WriteFiles),
+            ("files.write", Permission::WriteFiles, Permission::CreateFiles),
             ("files.write", Permission::WriteFiles, Permission::ReadFiles),
             (
                 "files.remote_read",
@@ -365,7 +388,7 @@ mod tests {
                 json!({"name":"Review","permissions":[name]}).to_string(),
             )?;
             std::fs::write(
-                config.path().join("ui-mod-permissions.json"),
+                config.path().join("mod-permissions.json"),
                 json!({"review":[name]}).to_string(),
             )?;
             let catalog = Catalog::read(config.path());

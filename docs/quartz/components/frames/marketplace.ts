@@ -1,10 +1,19 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
+import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises"
 import { defaultProcessedContent, type ProcessedContent } from "../../plugins/vfile"
 import type { FullSlug } from "../../util/path"
 
 export const topic = "jeg-community-mod"
 const pageSize = 12
-const cache = ".quartz-cache/marketplace.json"
+const hour = 60 * 60 * 1000
+
+class RefreshBlocked extends Error {
+  constructor(
+    status: number,
+    readonly until: number,
+  ) {
+    super(`GitHub ${status}. Automatic refresh resumes at ${new Date(until).toISOString()}`)
+  }
+}
 
 interface Repo {
   owner: { login: string }
@@ -45,6 +54,13 @@ async function github(path: string) {
     signal: AbortSignal.timeout(12000),
   })
   if (response.status === 409 && path.endsWith("/commits/HEAD")) return null // empty repository
+  if (response.status === 403 || response.status === 429) {
+    const now = Date.now()
+    const retry = Number(response.headers.get("retry-after")) * 1000
+    const reset = Number(response.headers.get("x-ratelimit-reset")) * 1000
+    const until = retry > 0 ? now + retry : reset > now ? reset : now + 5 * 60 * 1000
+    throw new RefreshBlocked(response.status, until)
+  }
   if (!response.ok) throw new Error(`GitHub ${response.status} for ${path}`)
   return response.json()
 }
@@ -101,23 +117,51 @@ export async function discover(get = github): Promise<Mod[]> {
   )
 }
 
-async function snapshot(): Promise<Pick<Listing, "mods" | "status">> {
+export async function snapshot(
+  directory = ".quartz-cache",
+  force = process.env.JEG_MARKETPLACE_REFRESH === "1",
+): Promise<Pick<Listing, "mods" | "status">> {
+  const cache = directory + "/marketplace.json"
+  const cooldown = directory + "/marketplace-retry"
+  let previous: Mod[] | undefined
+  try {
+    const data = JSON.parse(await readFile(cache, "utf8"))
+    if (Array.isArray(data)) previous = data
+    if (!force && previous && Date.now() - (await stat(cache)).mtimeMs < hour)
+      return { mods: previous, status: "live" }
+  } catch {
+    // A missing or unreadable snapshot needs a fresh search.
+  }
+  const fallback = previous
+    ? { mods: previous, status: "cached" as const }
+    : { mods: [], status: "unavailable" as const }
+  if (!force && Number(await readFile(cooldown, "utf8").catch(() => "")) > Date.now())
+    return fallback
+
   let mods: Mod[]
   try {
     mods = await discover()
   } catch (error) {
-    console.warn("Marketplace refresh failed", error)
-    try {
-      return { mods: JSON.parse(await readFile(cache, "utf8")), status: "cached" }
-    } catch {
-      return { mods: [], status: "unavailable" }
+    if (error instanceof RefreshBlocked) {
+      try {
+        await mkdir(directory, { recursive: true })
+        await writeFile(cooldown, String(error.until))
+      } catch {
+        console.warn("Could not save marketplace retry time")
+      }
     }
+    const reason = error instanceof Error ? error.message : String(error)
+    console.warn(
+      `Marketplace: ${reason}. ${previous ? "Using saved listing" : "No saved listing"}.`,
+    )
+    return fallback
   }
   try {
-    await mkdir(".quartz-cache", { recursive: true })
+    await mkdir(directory, { recursive: true })
     const temp = cache + "." + process.pid
     await writeFile(temp, JSON.stringify(mods))
     await rename(temp, cache)
+    await unlink(cooldown).catch(() => {})
   } catch (error) {
     console.warn("Could not save marketplace cache", error)
   }

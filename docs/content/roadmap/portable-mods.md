@@ -10,7 +10,7 @@ tags:
 > [!warning] Not yet implemented
 > Portable mods, manifest v2, and the `jeg.*` host modules below are
 > **planned**. Today's mods are desktop-only. They run in the local QuickJS VM
-> and use the API in [[ui-mods|Native UI mods]]. That API keeps working.
+> and use the API in [[mods/index|Native UI mods]]. That API keeps working.
 
 ## Goal
 

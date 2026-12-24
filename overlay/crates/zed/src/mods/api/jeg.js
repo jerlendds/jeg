@@ -17,13 +17,14 @@ export function setAgentOrder(addresses) { run("agent.order", { addresses: [...a
 export function panes() { return snapshotTopic("panes"); }
 export { run };
 
-export { localStorage, props, shared, setShared, removeShared } from "@jeg/host";
+export { file, localStorage, props, shared, setShared, removeShared } from "@jeg/host";
 export { nextCommand } from "@jeg/queue";
 
 export const files = Object.freeze({
   read: path => call("files.read", { path }),
   remoteRead: path => call("files.remoteRead", { path }),
   asset: path => call("files.asset", { path }),
+  create: (path, text) => call("files.create", { path, text }),
   write: (path, expected, text) => call("files.write", { path, expected, text }),
   pick: (folder = false) => call("files.pick", { folder }),
   watch(cx, path, changed, remote = false) {
@@ -132,6 +133,9 @@ export function readTextFile(path, { on } = {}) {
   if (on === undefined || on === "local") return valueOf(files.read(path));
   if (on === "remote") return valueOf(files.remoteRead(path));
   throw new TypeError("Expected local or remote");
+}
+export function createTextFile(path, text) {
+  return valueOf(files.create(path, text));
 }
 export function writeTextFile(path, text, expected) {
   return valueOf(files.write(path, expected, text));

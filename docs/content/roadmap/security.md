@@ -10,7 +10,7 @@ tags:
 > [!warning] Not yet implemented
 > This is the **planned** security model for `jegd` and remote clients. None of
 > it is enforced today. Today's mods run in an in-process VM with resource
-> limits, which is not an OS sandbox. See [[ui-mods|Native UI mods]].
+> limits, which is not an OS sandbox. See [[mods/index|Native UI mods]].
 
 ## Threats considered
 

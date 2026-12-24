@@ -304,7 +304,18 @@ impl Bindings {
                 Event::Pinch=>el.on_pinch(listen!(e: gpui::PinchEvent, json!({"type":"pinch","delta":e.delta,"x":f32::from(e.position.x),"y":f32::from(e.position.y)}))),
                 Event::Wheel=>el.on_scroll(cx.listener(move |view,e: &gpui::ScrollEvent,window,cx|{
                     let delta=e.delta.pixel_delta(window.line_height());
-                    dispatch(view,json!({"type":"wheel","x":f32::from(e.position.x),"y":f32::from(e.position.y),"deltaX":f32::from(delta.x),"deltaY":f32::from(delta.y)}),window,cx)
+                    dispatch(view, json!({
+                        "type": "wheel",
+                        "x": f32::from(e.position.x),
+                        "y": f32::from(e.position.y),
+                        "deltaX": f32::from(delta.x),
+                        "deltaY": f32::from(delta.y),
+                        "control": e.modifiers.control,
+                        "shift": e.modifiers.shift,
+                        "alt": e.modifiers.alt,
+                        "platform": e.modifiers.platform,
+                        "function": e.modifiers.function,
+                    }), window, cx)
                 })),
                 Event::Drop=>el.on_drop(cx.listener(move |view: &mut ModView,external:&gpui::ExternalPaths,window,cx|{
                     if view.definition.allows(super::Permission::PickFiles)

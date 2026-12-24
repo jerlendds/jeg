@@ -18,7 +18,7 @@ A view runs one turn at a time. Repeated invalidations coalesce, and queued
 pointer moves can replace older moves. Mods can reuse subtrees with `memo`
 and virtualize either axis with fixed or variable item sizes. Lists can
 reuse items by key and revision within the visible range plus overscan. See
-[Native UI mods](../ui-mods.md#reusing-unchanged-sections).
+[Native UI mods](../mods/quickjs-ui.md#reusing-unchanged-sections).
 
 ## Planned work
 

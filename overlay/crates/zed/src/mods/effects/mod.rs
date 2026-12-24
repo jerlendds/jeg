@@ -36,7 +36,7 @@ fn lookup_at(root: &Path, def: &Definition, name: &str) -> Option<Profile> {
     if !def.allows(Permission::Effects) || !def.still_authorized(root) {
         return None;
     }
-    let raw = catalog::read_file(&root.join("ui-mod-effects.json"), 65536).ok()?;
+    let raw = catalog::read_file(&root.join("mod-effects.json"), 65536).ok()?;
     let mut profiles: BTreeMap<String, BTreeMap<String, Profile>> =
         serde_json::from_str(&raw).ok()?;
     profiles.get_mut(&def.id)?.remove(name)
@@ -194,7 +194,7 @@ mod tests {
         let grants = root.join(catalog::GRANTS_FILE);
         fs::write(&grants, r#"{"panel":["effects.run"]}"#)?;
         let def = catalog::Catalog::read(root).mods["panel"].clone();
-        let profile = root.join("ui-mod-effects.json");
+        let profile = root.join("mod-effects.json");
         let allow =
             r#"{"panel":{"clock":{"kind":"process","executable":"/bin/date","args":["-u"]}}}"#;
         assert!(lookup_at(root, &def, "clock").is_none());

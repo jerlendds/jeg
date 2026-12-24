@@ -188,6 +188,16 @@ impl Worker {
     }
 }
 
+// A selection drag emits a complete control snapshot at pointer frequency.
+// Only replace adjacent snapshots with identical text. Edits stay ordered.
+fn replaces_event(previous: &Value, next: &Value) -> bool {
+    (previous["type"] == "mouse_move" && next["type"] == "mouse_move")
+        || (previous.get("selection").is_some()
+            && next.get("selection").is_some()
+            && previous["value"].is_string()
+            && previous["value"] == next["value"])
+}
+
 impl ModView {
     pub(super) fn submit(&mut self, turn: Turn, cx: &mut Context<Self>) {
         self.submit_with_drag(turn, None, cx);
@@ -205,13 +215,13 @@ impl ModView {
         let item = (self.snapshot_generation, turn, on_drag);
         let replace = match (worker.queue.back(), &item.1) {
             (Some((_, Turn::Enqueue(a), _)), Turn::Enqueue(b))
-                if a == b && a.contains("\"editor.changed\"") => true,
+                if a == b && a.contains("\"editor.changed\"") =>
+            {
+                true
+            }
             (Some((_, Turn::Drag(..), _)), Turn::Drag(..)) => true,
             (Some((frame, Turn::Event(a, previous), _)), Turn::Event(b, next)) => {
-                *frame == item.0
-                    && a == b
-                    && previous["type"] == "mouse_move"
-                    && next["type"] == "mouse_move"
+                *frame == item.0 && a == b && replaces_event(previous, next)
             }
             _ => false,
         };
@@ -370,6 +380,34 @@ mod tests {
             panic!("missing label")
         };
         text
+    }
+
+    #[test]
+    fn selection_drag_keeps_final_range_and_all_text_edits() {
+        let mut pending = VecDeque::new();
+        for (text, end) in
+            (0..1000)
+                .map(|i| ("cell", i % 5))
+                .chain([("cell!", 5), ("cell!", 0), ("cell", 4)])
+        {
+            let next = json!({"value":text,"selection":{"start":0,"end":end}});
+            if pending
+                .back()
+                .is_some_and(|last| replaces_event(last, &next))
+            {
+                pending.pop_back();
+            }
+            pending.push_back(next);
+            assert!(pending.len() < 64);
+        }
+        assert_eq!(pending.len(), 3);
+        assert_eq!(pending[0]["selection"]["end"], 4);
+        assert_eq!(pending[1]["value"], "cell!");
+        assert_eq!(pending[1]["selection"]["end"], 0);
+        assert_eq!(pending[2]["value"], "cell");
+        let click = json!({"type":"click"});
+        assert!(!replaces_event(&click, &click));
+        assert!(!replaces_event(&pending[0], &click));
     }
 
     #[test]
