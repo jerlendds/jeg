@@ -52,7 +52,15 @@ sets a theme, a pick is remembered for that layout until you edit its `theme`
 or reset it. Otherwise the pick goes to `settings.json`. Zoom applies on top of
 the layout's `font_size`.
 
-Every theme has the same short color names:
+Put `.ttf` and `.otf` files in `fonts/`, or in an approved mod's `fonts/`
+folder. They load at startup and when the layout's look changes.
+
+## Portable themes
+
+Jeg desktop and Android share two bundled themes, **Jeg Dark** and **Jeg
+Light**, and the same 39 color names. On desktop, open the command palette
+and run **theme selector: toggle**. On Android, use **⋮ → Appearance** in
+the terminal, the editor's palette button or **Theme** in the preview.
 
 | Names | Used for |
 | --- | --- |
@@ -64,11 +72,16 @@ Every theme has the same short color names:
 | `working`, `blocked`, `done`, `idle`, `unknown` | Agent status |
 | `ansi0` to `ansi15` | Terminal colors |
 
-Native theme names such as `panel.background` work too. Overrides of `input`,
-`accent_foreground`, the button colors, and the status colors reach only layout
-fields and mods, because the editor has no matching color.
+Native fields such as `panel.background` and `terminal.foreground` work too.
+The more specific field wins when a short name sets several fields. For
+example, set `foreground` for all text, then `terminal.foreground` to give the
+terminal a different color. Overrides of `input`, `accent_foreground`, the
+button colors and the status colors reach layouts, QuickJS and mobile controls.
 
-To add a theme, save `themes/<name>.json` in the config directory:
+To add a compact theme named **Ink**, save this as `themes/Ink.json` in the
+desktop config directory. Use **Import JSON theme** to load the same file
+on Android. Alternatively, open it in the mobile editor and tap **Apply
+theme** to copy the current text to the phone.
 
 ```json
 { "background": "#101020", "foreground": "#e0e0f0", "selection": "#334466",
@@ -78,11 +91,25 @@ To add a theme, save `themes/<name>.json` in the config directory:
   "colors": { "accent": "#ffcc66" } }
 ```
 
-`cursor` and `colors` are optional. Panel colors are derived from the background
-and foreground. Themes in Zed's own format also work.
+`background`, `foreground`, `selection`, the optional `cursor` and all 16
+`ansi` entries use `#rrggbb`. The provider derives the appearance, panel fills,
+syntax colors and status colors. The optional `colors` overrides also accept
+`#rrggbbaa` with alpha last. Both formats allow comments and trailing commas.
+Zed theme families keep their named light and dark variants. Omitted native
+colors use the desktop defaults for that appearance.
 
-Put `.ttf` and `.otf` files in `fonts/`, or in an approved mod's `fonts/`
-folder. They load at startup and when the layout's look changes.
+Each device watches its own theme files. In desktop `settings.json` or in
+`$HOME/appearance.json` in the phone's local shell, select a single theme
+with `"theme": "Ink"` or choose a light/dark pair.
+
+```json
+{ "theme": { "mode": "system", "light": "Jeg Light", "dark": "Ink" } }
+```
+
+In a QuickJS view, import `theme` and `snapshot` from `"jeg"`. Call
+`theme()` in `render` to read the active colors. `snapshot("theme")` includes
+`name`, `appearance` and `colors`. Desktop mods declare `settings.read`.
+Desktop layout and settings overrides stay on the desktop.
 
 ## Window
 

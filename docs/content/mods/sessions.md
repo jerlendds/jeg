@@ -10,7 +10,9 @@ Manage workspace sessions and connect to remote machines.
 A space links a saved workspace to a machine. A session tab remembers a
 group of center panes in that workspace. File tabs and their unsaved buffers
 remain under editor control. Closing a session tab removes its saved grouping
-and leaves the editor items open.
+and leaves file tabs open. On Linux, closing a session tab or a space also
+ends its open [local terminal shells](terminal-service.md) once no other
+saved tab references them. Switching tabs or spaces keeps the shells alive.
 
 Use the native `jeg::SessionCommand` action in your editor keymap. These
 example bindings register the current local workspace, save another group

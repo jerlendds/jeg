@@ -26,7 +26,7 @@ Declare permissions in `mod.json` and approve them in `mod-permissions.json` as 
 | `project.read` | `snapshot("project")` exposes visible root names and whether the project is remote. |
 | `workspace.read` | `workspace` and `focus` snapshots report pane count and actual center-pane focus. |
 | `window.read` | `window` reports the window ID, visibility, maximized and fullscreen state. |
-| `settings.read` | `settings` and `theme` expose configured font sizes, theme name and appearance, not raw settings. |
+| `settings.read` | `settings()` returns font sizes and dark mode. `theme()` returns the [active colors](settings.md#portable-themes). `snapshot("theme")` includes the theme name, appearance and colors. |
 | `layouts.read`, `keys.read` | `layouts` lists native center-pane IDs and the active layout name when available; `keys` reports binding count and revision, not keybinding arguments. |
 | `features.read` | `features` contains the public read models registered by optional feature providers. |
 

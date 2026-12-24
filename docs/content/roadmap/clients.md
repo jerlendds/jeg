@@ -6,10 +6,10 @@ tags:
   - planned
 ---
 
-> [!warning] Not yet implemented
-> There is no mobile client yet, and the desktop has none of the features
-> below. Only **Project Health** ships today, in its current desktop form. See
-> [[mods/getting-started#open-the-bundled-mod|Open the bundled mod]].
+> [!info] Planned workspace clients
+> Jeg for Android can already [[mods/terminal-service|connect to Linux terminals]]
+> and edit files. It also includes a local shell and a GPUI/QuickJS preview.
+> This page describes the broader workspace and mod experience under consideration.
 
 ## Desktop
 

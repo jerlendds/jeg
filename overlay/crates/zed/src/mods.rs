@@ -36,6 +36,12 @@ pub(super) mod keymap;
 mod layout;
 #[path = "mods/links/mod.rs"]
 mod links;
+#[cfg(target_os = "linux")]
+#[path = "mods/mobile.rs"]
+mod mobile;
+#[cfg(target_os = "linux")]
+#[path = "mods/daemon.rs"]
+mod daemon;
 #[path = "mods/motion/mod.rs"]
 mod motion;
 #[path = "mods/overlays.rs"]
@@ -127,6 +133,10 @@ pub(super) fn config_error(path: &Path, error: Option<String>, cx: &mut App) {
 }
 
 pub fn init(fs: Arc<dyn fs::Fs>, cx: &mut App) {
+    #[cfg(target_os = "linux")]
+    if !fs.is_fake() {
+        daemon::init(cx);
+    }
     cx.set_global(terminal_view::TerminalLinkHandler(links::open));
     layout::init(!fs.is_fake(), cx);
     let state_ready = Store::start(fs.clone(), cx);
@@ -205,6 +215,11 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     cx.observe(&layouts_registry, |_, _, cx| cx.notify())
         .detach();
     alerts::register(workspace, window, cx);
+    #[cfg(target_os = "linux")]
+    {
+        mobile::register(workspace);
+        daemon::register(workspace, cx);
+    }
     commands::register(workspace);
     keymap::register(workspace);
     workspace.register_action(|workspace, _: &Toggle, window, cx| {

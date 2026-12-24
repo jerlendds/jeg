@@ -11,14 +11,14 @@ mod tests;
 mod theme;
 
 pub(super) use self::chrome::{Pressed, drag_region, pressed};
-pub(crate) use self::{
-    corners::{Cut, Line},
-    paint::{Frame, within},
-};
 pub use self::{
     corners::Corners,
     paint::{Border, Fill, FocusLook, Padding, Paint, Shadow},
-    theme::{load as load_theme, tokens},
+    theme::{load as load_theme, theme_snapshot, tokens},
+};
+pub(crate) use self::{
+    corners::{Cut, Line},
+    paint::{Frame, within},
 };
 
 use super::{

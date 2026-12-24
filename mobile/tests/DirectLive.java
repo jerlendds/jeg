@@ -1,0 +1,192 @@
+package dev.jeg.mobile;
+
+import com.google.zxing.*;
+import com.google.zxing.common.HybridBinarizer;
+import com.google.zxing.qrcode.QRCodeReader;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicReference;
+
+/** Isolated loopback test using the actual Android wire client and the Linux daemon. */
+public class DirectLive {
+    private static Path bin,home,project;
+    private static Process local,network;
+
+    private static Process start(String cmd,String... args) throws Exception {
+        List<String> argv=new ArrayList<>();
+        argv.add(bin.resolve(cmd).toString());
+        argv.addAll(Arrays.asList(args));
+        return new ProcessBuilder(argv).redirectError(ProcessBuilder.Redirect.INHERIT).start();
+    }
+    private static String run(String cmd,String... args) throws Exception {
+        Process p=start(cmd,args);
+        if(!p.waitFor(6,TimeUnit.SECONDS)) {
+            p.destroyForcibly(); throw new AssertionError("Timeout: "+cmd);
+        }
+        if(p.exitValue()!=0) throw new AssertionError(cmd+" failed");
+        return new String(p.getInputStream().readAllBytes(),StandardCharsets.UTF_8).trim();
+    }
+
+    private static void awaitSocket(Process server,String socket) throws Exception {
+        for(int n=0;n<200;n++) {
+            if(!server.isAlive()) throw new AssertionError("Server stopped");
+            if(Files.exists(home.resolve(socket))) return;
+            Thread.sleep(25);
+        }
+        throw new AssertionError("No "+socket);
+    }
+    private static void listen(int port) throws Exception {
+        Files.deleteIfExists(home.resolve("mobile.sock"));
+        network=start("jegd","listen","--bind","127.0.0.1:"+port,"--project",project.toString());
+        awaitSocket(network,"mobile.sock");
+    }
+    private static void stop(Process server) throws Exception {
+        if(server!=null && server.isAlive()) {
+            server.destroy();
+            if(!server.waitFor(3,TimeUnit.SECONDS)) server.destroyForcibly().waitFor();
+        }
+    }
+
+    private static String ticket() throws Exception {
+        String output=run("jegd","pair");
+        String[] lines=output.split("\n");
+        String text=lines[lines.length-1];
+        // Turn the terminal's black-on-white half-blocks back into an image
+        // and decode with the same library as the phone.
+        List<String> rows=new ArrayList<>();
+        for(String line:lines) if(line.startsWith("\033[30;107m"))
+            rows.add(line.replace("\033[30;107m","").replace("\033[0m",""));
+        int scale=5, width=rows.get(0).length()*scale, height=rows.size()*2*scale;
+        int[] pixels=new int[width*height];
+        for(int y=0;y<height;y++) for(int x=0;x<width;x++) {
+            char ch=rows.get(y/(scale*2)).charAt(x/scale);
+            boolean black=ch=='█' || ch==(y/scale%2==0?'▀':'▄');
+            pixels[y*width+x]=black?0:0xffffff;
+        }
+        BinaryBitmap bitmap=new BinaryBitmap(new HybridBinarizer(new RGBLuminanceSource(width,height,pixels)));
+        assert text.equals(new QRCodeReader().decode(bitmap).getText()) : "QR payload mismatch";
+        return text;
+    }
+
+    interface Op {void run() throws Exception;}
+    private static void expect(String code,Op op) throws Exception {
+        try {op.run(); throw new AssertionError("Expected "+code);}
+        catch(Direct.Failure e) {if(!code.equals(e.code)) throw e;}
+    }
+
+    private static void newShell(Direct client,Path folder) throws Exception {
+        String address=client.openShell(folder.toString()).getString("address");
+        CountDownLatch attached=new CountDownLatch(1), moved=new CountDownLatch(1),
+                color=new CountDownLatch(1), ended=new CountDownLatch(1);
+        AtomicReference<Exception> failure=new AtomicReference<>();
+        Direct.Listener sink=new Direct.Listener() {
+            private final StringBuilder live=new StringBuilder();
+            public void frame(byte[] data,int history,String cwd,boolean reset,boolean first,boolean lost,boolean closed) {
+                if(first && reset && folder.toString().equals(cwd)) attached.countDown();
+                if(folder.getParent().toString().equals(cwd)) moved.countDown();
+                live.append(new String(data,history,data.length-history,StandardCharsets.UTF_8));
+                if(live.indexOf("xterm-256color/truecolor")>=0) color.countDown();
+                if(closed) ended.countDown();
+            }
+            public void failed(Exception error) { failure.set(error); }
+            public void retry(int seconds,IOException error) { failure.set(error); }
+        };
+        try (Direct.Subscription stream=client.new Subscription(address,sink)) {
+            stream.start();
+            assert attached.await(4,TimeUnit.SECONDS) : failure.get();
+            client.send(address,"cd .. && echo \"$TERM/$COLORTERM\"\r");
+            assert color.await(4,TimeUnit.SECONDS) : failure.get();
+            assert moved.await(4,TimeUnit.SECONDS) : failure.get();
+            client.send(address,"exit\r");
+            assert ended.await(4,TimeUnit.SECONDS) : failure.get();
+        }
+        assert failure.get()==null : failure.get();
+    }
+
+    public static void main(String[] args) throws Exception {
+        bin=Path.of(args[0]).toAbsolutePath();
+        home=Path.of(System.getenv("JEG_CORE_HOME"));
+        project=Files.createDirectory(home.getParent().resolve("files"));
+        Path sibling=Files.writeString(project.getParent().resolve("sibling.txt"),"original");
+        String path=sibling.toString();
+        try {
+            local=start("jegd","serve"); awaitSocket(local,"core.sock");
+            String id=run("ja","run","--cwd",project.toString(),"--","/bin/sh","-c",
+                    "stty -echo; echo ready; while read -r input; do echo got-$input; stty size; done");
+            listen(0);
+            String pairing=ticket();
+            Direct.Ticket ticket=new Direct.Ticket(pairing);
+            String wrong=pairing.replace(ticket.target.fingerprint,"A".repeat(43));
+            expect("identity",()->Direct.pair(new Direct.Ticket(wrong),"wrong"));
+            Direct.Grant grant=Direct.pair(ticket,"GrapheneOS test");
+            expect("pair",()->Direct.pair(ticket,"replay"));
+            assert run("jegd","devices").contains(grant.device);
+            assert !Files.readString(home.resolve("mobile-devices.json")).contains(grant.forEncryption().getString("token"));
+            System.out.println("QR decode, pinned TLS, one-time pairing and device listing passed");
+
+            try(Direct d=new Direct(new Direct.Grant(grant.forEncryption()))) {
+                assert d.sessions().getJSONObject(0).getString("address").equals(id);
+                assert d.locations().contains(project.toString());
+                assert d.locations().contains("/");
+                assert d.list(project.resolve("..").toString()).contains("sibling.txt");
+                Remote.Document original=d.open(path);
+                assert original.text.equals("original");
+                String revision=d.save(path,original.revision,"phone edit ✓");
+                assert Files.readString(sibling).equals("phone edit ✓");
+                Files.writeString(sibling,"desktop change");
+                expect("conflict",()->d.save(path,revision,"stale phone edit"));
+                assert Files.readString(sibling).equals("desktop change");
+                System.out.println("Parent navigation, editing and conflict detection passed");
+                newShell(d,project);
+                for(int i=0;i<35;i++) {
+                    try(Direct next=new Direct(grant)) {assert next.locations().contains("/");}
+                }
+                System.out.println("New shell, truecolor, live directory changes and repeated logins passed");
+
+                CountDownLatch attached=new CountDownLatch(1), gotSize=new CountDownLatch(1),
+                        retry=new CountDownLatch(1), resumed=new CountDownLatch(1), revoked=new CountDownLatch(1);
+                AtomicReference<Exception> error=new AtomicReference<>();
+                StringBuilder output=new StringBuilder();
+                Direct.Listener reader=new Direct.Listener() {
+                    public void frame(byte[] data,int history,String cwd,boolean reset,boolean first,boolean lost,boolean ended) {
+                        if(reset) output.setLength(0);
+                        output.append(new String(data,StandardCharsets.UTF_8));
+                        if(output.indexOf("ready")!=-1) attached.countDown();
+                        if(output.indexOf("got-live")!=-1 && output.indexOf("34 91")!=-1) gotSize.countDown();
+                        if(output.indexOf("got-offline")!=-1) resumed.countDown();
+                    }
+                    public void retry(int seconds,IOException e) {retry.countDown();}
+                    public void failed(Exception e) {error.set(e);revoked.countDown();}
+                };
+                try(Direct.Subscription sub=d.new Subscription(id,reader)) {
+                    sub.start();
+                    assert attached.await(5,TimeUnit.SECONDS) : error.get();
+                    d.resize(id,34,91);
+                    d.send(id,"live\r");
+                    assert gotSize.await(5,TimeUnit.SECONDS) : error.get();
+                    stop(network);
+                    assert retry.await(6,TimeUnit.SECONDS) : error.get();
+                    run("ja","send",id,"offline\r");
+                    listen(ticket.target.port);
+                    assert resumed.await(12,TimeUnit.SECONDS) : error.get();
+                    assert d.sessions().length()==1;
+                    run("jegd","revoke",grant.device);
+                    assert revoked.await(6,TimeUnit.SECONDS) : "revocation missed subscription";
+                    assert error.get() instanceof Direct.Failure f && f.code.equals("revoked") : error.get();
+                    expect("revoked",d::sessions);
+                }
+                stop(network);
+                listen(ticket.target.port);
+                expect("revoked",d::sessions);
+                assert !run("jegd","devices").contains(grant.device);
+                System.out.println("Terminal push, resize, listener restart, reconnect and durable revocation passed");
+            }
+        } finally {
+            stop(network);
+            stop(local);
+        }
+    }
+}

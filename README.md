@@ -30,11 +30,17 @@ The persistent service requires Linux. macOS and Windows omit `ja` and `jegd` an
 
 The Linux installer links `~/.local/bin/ja` unless that name is already taken. Run `jeg --skill` for editor automation and `ja --skill` for terminals and machines. See the [command mapping](docs/content/mods/cli.md).
 
-Manual Linux builds also produce `ja` and `jegd` in `zed/target/release/`. Install them beside the editor for [persistent local terminals](docs/content/mods/terminal-service.md). Set `JEG_TERMINAL_SERVICE=0` to use native terminals.
+Manual Linux builds also produce `ja` and `jegd` alongside the editor. Keep all three together. On launch, Jeg installs or updates [the local terminal service](docs/content/mods/terminal-service.md) for your Linux account and enables it immediately with systemd. A notification appears when something changes. Existing shells can keep running while an update waits. Set `JEG_TERMINAL_SERVICE=0` before launch to skip setup and use native terminals.
+
+Press **Ctrl+Shift+P** and run **jeg: terminal sessions** to find a running shell. Use **jeg: restart shell** for one terminal or **jeg: restart daemon** for all local terminals. Both ask before stopping programs. Closing a terminal tab ends its shell. Hiding the panel or quitting Jeg leaves kept shells running.
+
+[Jeg for Android](mobile/README.md) includes a local shell, a truecolor terminal for Linux sessions, a file editor and a GPUI/QuickJS preview. On Linux, press **Ctrl+Shift+P** in Jeg and run **jeg: pair mobile device**. Choose a shared network and start access. On your phone, open **⋮ → LAN settings** in Jeg and scan the QR code. Paired phones can use your shells and edit files as your Linux user. Reopen the same command to revoke a device or stop mobile access.
+
+The editor, Android app and QuickJS views share [portable themes](docs/content/mods/settings.md#portable-themes). Choose **Jeg Dark** or **Jeg Light**, or import a compact palette or Zed theme family. On the phone, open **⋮ → Appearance** in the terminal.
 
 Run `./dev/test-install.sh` after Linux preparation to check install, upgrade and uninstall for all four channels. For a native smoke test, also build the packaged CLI with `(cd zed && cargo build --locked -p cli)` after a debug build. Run `./dev/test-install.sh zed/target/debug --window` from this repository to stage the binaries in a temporary profile, check help, reconnect a PTY and verify an editor window. Omit `--window` on headless hosts. Debug builds read assets from the checkout.
 
-To check the service after a Linux release build, run `cargo test --locked --manifest-path zed/Cargo.toml -p jeg_core` and `python3 overlay/crates/jeg_core/tests/live.py zed/target/release`. The live test uses a temporary profile and real PTYs.
+To check the service after a Linux release build, run `cargo test --locked --manifest-path zed/Cargo.toml -p jeg_core`, `python3 overlay/crates/jeg_core/tests/live.py zed/target/release` and `python3 overlay/crates/jeg_core/tests/service.py zed/target/release`. The scripts exercise real PTYs and a private installation with a simulated systemd user manager.
 
 `get-repo.sh` resolves the tag in `upstream/stable.json` through the public GitHub API, verifies that it points to the pinned commit, and fetches only that commit at depth 1. The detached checkout lives in the ignored `zed/` directory. Jeg never merges or vendors Zed's history.
 

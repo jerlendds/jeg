@@ -49,6 +49,49 @@ fn lifecycle() {
 }
 
 #[test]
+fn shell_restart_preserves_identity_and_resets_the_stream() {
+    let mut core = Memory::default();
+    let mut run = |parent: Option<&str>, independent| {
+        core.call(Request::Run(Run {
+            parent: parent.map(String::from),
+            outlive_parent: independent,
+            cwd: "/tmp/project".into(),
+            keep: true,
+            labels: [("task".into(), "review".into())].into(),
+            ..Default::default()
+        }))
+        .unwrap()
+        .frame()
+        .unwrap()
+        .info
+    };
+    let parent = run(None, false);
+    let dependent = run(Some(&parent.address), false);
+    let independent = run(Some(&parent.address), true);
+    let id = parent.address.clone();
+    let old = b"old output\x1b]7501;codex;done\x07";
+    core.output(&id, old);
+    core.call(Request::Restart(id.clone())).unwrap();
+    let frame = core
+        .call(Request::Read(id.clone(), old.len() as u64))
+        .unwrap()
+        .frame()
+        .unwrap();
+    assert_eq!(frame.info.address, id);
+    assert_eq!(frame.info.cwd, parent.cwd);
+    assert_eq!(frame.info.labels, parent.labels);
+    assert!(frame.info.keep && frame.info.agent.is_none());
+    assert_eq!(frame.bytes, b"\x1bc");
+    assert!(!frame.truncated);
+    assert_eq!(frame.next, old.len() as u64 + 2);
+    let fresh = core.call(Request::Attach(id)).unwrap().frame().unwrap();
+    assert_eq!(fresh.bytes, frame.bytes);
+    assert_eq!(core.entries[&dependent.address].status, Status::Killed);
+    assert_eq!(core.entries[&independent.address].status, Status::Running);
+    assert!(core.call(Request::Restart(dependent.address)).is_err());
+}
+
+#[test]
 fn completion_is_shared_without_sharing_focus() {
     let mut core = Memory::default();
     let id = core

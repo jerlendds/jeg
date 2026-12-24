@@ -278,11 +278,10 @@ pub(super) fn terminals(workspace: &Workspace, window: &Window, cx: &App) -> Val
 
 /// Focus a terminal where a layout shows it, or else in its pane.
 pub(super) fn terminal_target(
-    owner: &Entity<Workspace>,
+    workspace: &Workspace,
     terminal: &str,
     cx: &App,
 ) -> Result<(Entity<Pane>, Entity<TerminalView>, bool), CommandError> {
-    let workspace = owner.read(cx);
     let find = |pane: &Entity<Pane>| {
         let mut views = pane.read(cx).items_of_type::<TerminalView>();
         let view = views.find(|view| {
@@ -310,7 +309,7 @@ pub(super) fn focus_terminal(
     cx: &mut App,
 ) -> Result<(), CommandError> {
     let workspace = owner.read(cx);
-    let (pane, view, is_in_center) = terminal_target(owner, terminal, cx)?;
+    let (pane, view, is_in_center) = terminal_target(workspace, terminal, cx)?;
     if jeg_layout::contains_view(workspace, view.entity_id()) {
         window.focus(&view.focus_handle(cx), cx);
         return Ok(());

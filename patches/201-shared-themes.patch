@@ -1,0 +1,122 @@
+diff --git a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -202,6 +202,7 @@
+     "crates/telemetry",
+     "crates/telemetry_events",
+     "crates/jeg_core",
++    "crates/jeg_theme",
+     "crates/terminal",
+     "crates/terminal_view",
+     "crates/text",
+diff --git a/Cargo.lock b/Cargo.lock
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -9244,6 +9244,16 @@
+ ]
+ 
+ [[package]]
++name = "jeg_theme"
++version = "0.1.0"
++dependencies = [
++ "anyhow",
++ "serde",
++ "serde_json",
++ "serde_json_lenient",
++]
++
++[[package]]
+ name = "jiff"
+ version = "0.2.15"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -18899,6 +18909,7 @@
+  "collections",
+  "gpui",
+  "gpui_util",
++ "jeg_theme",
+  "log",
+  "palette",
+  "refineable",
+@@ -22680,6 +22691,7 @@
+  "gpui",
+  "http_client",
+  "itertools 0.14.0",
++ "jeg_theme",
+  "language",
+  "log",
+  "lsp",
+diff --git a/crates/theme_settings/Cargo.toml b/crates/theme_settings/Cargo.toml
+--- a/crates/theme_settings/Cargo.toml
++++ b/crates/theme_settings/Cargo.toml
+@@ -17,6 +17,7 @@
+ doctest = false
+ 
+ [dependencies]
++jeg_theme = { path = "../jeg_theme" }
+ anyhow.workspace = true
+ collections.workspace = true
+ gpui.workspace = true
+diff --git a/crates/workspace/Cargo.toml b/crates/workspace/Cargo.toml
+--- a/crates/workspace/Cargo.toml
++++ b/crates/workspace/Cargo.toml
+@@ -26,6 +26,7 @@
+ ]
+ 
+ [dependencies]
++jeg_theme = { path = "../jeg_theme" }
+ any_vec.workspace = true
+ agent_settings.workspace = true
+ anyhow.workspace = true
+diff --git a/crates/theme/src/theme.rs b/crates/theme/src/theme.rs
+--- a/crates/theme/src/theme.rs
++++ b/crates/theme/src/theme.rs
+@@ -241,6 +241,8 @@
+     pub name: SharedString,
+     /// The appearance of the theme (light or dark).
+     pub appearance: Appearance,
++    /// Portable color overrides without a native editor color field.
++    pub jeg_colors: std::collections::BTreeMap<String, String>,
+     /// The colors and other styles for the theme.
+     pub styles: ThemeStyles,
+ }
+diff --git a/crates/theme/src/fallback_themes.rs b/crates/theme/src/fallback_themes.rs
+--- a/crates/theme/src/fallback_themes.rs
++++ b/crates/theme/src/fallback_themes.rs
+@@ -106,6 +106,7 @@
+     let player = PlayerColors::dark();
+     Theme {
+         id: "one_dark".to_string(),
++        jeg_colors: Default::default(),
+         name: DEFAULT_DARK_THEME.into(),
+         appearance: Appearance::Dark,
+         styles: ThemeStyles {
+diff --git a/crates/theme_settings/src/theme_settings.rs b/crates/theme_settings/src/theme_settings.rs
+--- a/crates/theme_settings/src/theme_settings.rs
++++ b/crates/theme_settings/src/theme_settings.rs
+@@ -5,6 +5,8 @@
+ //! This crate provides theme settings integration for Zed,
+ //! bridging the theme system with the settings infrastructure.
+ 
++mod jeg;
++pub use jeg::load_jeg_theme;
+ mod schema;
+ mod settings;
+ 
+@@ -216,6 +218,9 @@
+ 
+ /// Loads the themes bundled with the Zed binary into the registry.
+ pub fn load_bundled_themes(registry: &ThemeRegistry) {
++    for (name, bytes) in jeg_theme::BUILTINS {
++        load_jeg_theme(registry, name, bytes).log_err();
++    }
+     let theme_paths = registry
+         .assets()
+         .list("themes/")
+@@ -358,6 +363,7 @@
+     Theme {
+         id: uuid::Uuid::new_v4().to_string(),
+         name: theme.name.clone().into(),
++        jeg_colors: Default::default(),
+         appearance,
+         styles: ThemeStyles {
+             system: SystemColors::default(),

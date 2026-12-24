@@ -1,4 +1,7 @@
 use super::*;
+use anyhow::Context as _;
+pub mod mobile;
+pub mod service;
 use std::{
     env,
     fs::{self, DirBuilder, File},
@@ -30,7 +33,7 @@ pub fn home() -> Result<PathBuf> {
     );
     Ok(dir)
 }
-fn authenticate(s: &UnixStream) -> Result<()> {
+fn authenticate(s: &UnixStream) -> Result<libc::pid_t> {
     let timeout = Some(Duration::from_secs(1));
     s.set_read_timeout(timeout)?;
     s.set_write_timeout(timeout)?;
@@ -49,8 +52,8 @@ fn authenticate(s: &UnixStream) -> Result<()> {
                 && peer.uid == libc::geteuid(),
             "wrong core peer"
         );
+        Ok(peer.pid)
     }
-    Ok(())
 }
 fn send(s: &mut UnixStream, v: impl Serialize) -> Result<()> {
     let bytes = serde_json::to_vec(&v)?;
@@ -87,25 +90,36 @@ fn probe() -> Result<Option<u32>> {
     }
 }
 
-/// Serialize spawn through readiness, independently of the daemon's lifetime lock.
-pub fn ready() -> Result<u32> {
-    use anyhow::Context;
-    use std::process::Stdio;
+/// Serialize installation and spawn independently of the daemon's lifetime lock.
+fn startup_lock() -> Result<File> {
     let dir = home()?;
     let lock = File::create(dir.join("startup.lock"))?;
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         match lock.try_lock() {
-            Ok(()) => break,
+            Ok(()) => return Ok(lock),
             Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(10))
             }
             Err(e) => return Err(e.into()),
         }
     }
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Standalone startup runs synchronously on the CLI or a background worker"
+)]
+pub fn ready() -> Result<u32> {
+    use std::process::Stdio;
+    let _lock = startup_lock()?;
     if let Some(pid) = probe()? {
         return Ok(pid);
     }
+    if service::start_enabled() {
+        return service::wait_ready();
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
     let mut child = Command::new(env::current_exe()?.with_file_name("jegd"))
         .arg("serve")
         .stdin(Stdio::null())
@@ -152,14 +166,49 @@ pub fn shell(restore: Option<String>, mut run: Run) -> Result<Frame> {
 }
 
 pub struct Client;
-impl Backend for Client {
-    fn call(&mut self, req: Request) -> Result<Reply> {
+impl Client {
+    pub fn disconnected(error: &anyhow::Error) -> bool {
+        error.downcast_ref::<io::Error>().is_some_and(|e| {
+            matches!(
+                e.kind(),
+                io::ErrorKind::NotFound
+                    | io::ErrorKind::ConnectionRefused
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::UnexpectedEof
+                    | io::ErrorKind::BrokenPipe
+            )
+        })
+    }
+
+    /// A recovered terminal can keep its address but have a new, unrelated
+    /// output history. Stream consumers distinguish those by the daemon PID.
+    pub fn call_with_pid(&self, req: Request) -> Result<(libc::pid_t, Reply)> {
+        self.exchange(None, req)
+    }
+
+    pub fn call_for_pid(&self, owner: libc::pid_t, req: Request) -> Result<Reply> {
+        self.exchange(Some(owner), req).map(|(_, reply)| reply)
+    }
+
+    fn exchange(
+        &self,
+        expected: Option<libc::pid_t>,
+        req: Request,
+    ) -> Result<(libc::pid_t, Reply)> {
         let mut socket = UnixStream::connect(home()?.join("core.sock"))?;
-        authenticate(&socket)?;
+        let pid = authenticate(&socket)?;
+        if expected.is_some_and(|previous| previous != pid) {
+            return Err(io::Error::new(io::ErrorKind::ConnectionReset, "jegd restarted").into());
+        }
         send(&mut socket, (VERSION, req))?;
         let (version, result): (u8, Result<Reply, String>) = receive(&mut socket)?;
         ensure!(version == VERSION, "incompatible jegd");
-        result.map_err(anyhow::Error::msg)
+        Ok((pid, result.map_err(anyhow::Error::msg)?))
+    }
+}
+impl Backend for Client {
+    fn call(&mut self, req: Request) -> Result<Reply> {
+        self.call_with_pid(req).map(|(_, reply)| reply)
     }
 }
 
@@ -169,6 +218,10 @@ struct Pty {
     input: VecDeque<u8>,
 }
 impl Pty {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "The synchronous PTY owner sets the controlling terminal before exec"
+    )]
     fn open(id: &str, run: &Run) -> Result<Self> {
         let mut m = -1;
         let mut s = -1;
@@ -211,6 +264,7 @@ impl Pty {
             .env("JEG_TERMINAL", id)
             .env("JEG_CORE_HOME", home()?)
             .env("TERM", "xterm-256color")
+            .env("COLORTERM", "truecolor")
             .stdin(slave.try_clone()?)
             .stdout(slave.try_clone()?)
             .stderr(slave);
@@ -283,6 +337,7 @@ impl Pty {
 struct Server {
     state: Memory,
     ptys: BTreeMap<String, Pty>,
+    retiring: Vec<Child>,
     dir: PathBuf,
 }
 impl Server {
@@ -312,6 +367,7 @@ impl Server {
         let mut server = Self {
             state,
             ptys: BTreeMap::new(),
+            retiring: Vec::new(),
             dir,
         };
         for id in server.state.entries.keys().cloned().collect::<Vec<_>>() {
@@ -344,6 +400,8 @@ impl Server {
         Ok(())
     }
     fn tick(&mut self, refresh: bool) -> Result<()> {
+        self.retiring
+            .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
         let mut dirty = false;
         for id in self.ptys.keys().cloned().collect::<Vec<_>>() {
             let pty = self.ptys.get_mut(&id).unwrap();
@@ -403,6 +461,49 @@ impl Server {
                 pty.input.extend(b);
                 self.state.call(Read(id, u64::MAX))
             }
+            Restart(id) => {
+                let pty = self.ptys.get_mut(&id).context("terminal closed")?;
+                let info = self
+                    .state
+                    .entries
+                    .get_mut(&id)
+                    .context("unknown terminal")?;
+                ensure!(info.status.live(), "terminal closed");
+                pty.refresh(info);
+                let mut size = libc::winsize {
+                    ws_row: 24,
+                    ws_col: 80,
+                    ws_xpixel: 0,
+                    ws_ypixel: 0,
+                };
+                // SAFETY: Both PTY descriptors stay open for their respective ioctls.
+                let sized =
+                    unsafe { libc::ioctl(pty.master.as_raw_fd(), libc::TIOCGWINSZ, &mut size) }
+                        == 0;
+                // Only start a fresh shell. Never replay the original command.
+                let next = Pty::open(
+                    &id,
+                    &crate::Run {
+                        cwd: info.cwd.clone(),
+                        ..Default::default()
+                    },
+                )?;
+                if sized {
+                    unsafe { libc::ioctl(next.master.as_raw_fd(), libc::TIOCSWINSZ, &size) };
+                }
+                let mut old = std::mem::replace(pty, next);
+                old.stop();
+                self.retiring.push(old.child);
+                self.state.call(Restart(id.clone()))?;
+                pty.refresh(
+                    self.state
+                        .entries
+                        .get_mut(&id)
+                        .context("unknown terminal")?,
+                );
+                self.commit()?;
+                self.state.call(Read(id, u64::MAX))
+            }
             Resize(id, rows, cols) => {
                 let pty = self
                     .ptys
@@ -436,9 +537,22 @@ extern "C" fn request_shutdown(_: libc::c_int) {
 }
 
 pub fn serve() -> Result<()> {
+    serve_inner(false)
+}
+
+fn serve_inner(managed: bool) -> Result<()> {
     let dir = home()?;
     let lock = File::create(dir.join("lock"))?;
-    lock.try_lock()?;
+    if managed {
+        // A pre-systemd daemon may still own live terminals. Take over when
+        // it exits without ever replacing its socket or restarting the PTYs.
+        lock.lock()?;
+        if service::binary_replaced() {
+            return Ok(());
+        }
+    } else {
+        lock.try_lock()?;
+    }
     let path = dir.join("core.sock");
     if path.exists() {
         fs::remove_file(&path)?
@@ -454,16 +568,42 @@ pub fn serve() -> Result<()> {
     }
     let mut server = Server::start(dir)?;
     let mut last = Instant::now();
+    let mut update_check = Instant::now();
     while !STOP.load(Ordering::Relaxed) {
         let refresh = last.elapsed() >= Duration::from_millis(250);
         if refresh {
             last = Instant::now()
         }
         server.tick(refresh)?;
+        if managed && server.ptys.is_empty() && update_check.elapsed() >= Duration::from_secs(1) {
+            update_check = Instant::now();
+            if service::binary_replaced() {
+                // systemd restarts the service from the new binary. No live
+                // master descriptors are dropped during an editor update.
+                return Ok(());
+            }
+        }
         let mut socket = match listener.accept() {
             Ok((s, _)) => s,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(5));
+                if server.ptys.is_empty() && server.retiring.is_empty() {
+                    // An enabled service may sit idle all day. Wake immediately
+                    // on a client, or once a second to check for an update.
+                    let mut poll = libc::pollfd {
+                        fd: listener.as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    };
+                    // SAFETY: The listener outlives the initialized descriptor.
+                    if unsafe { libc::poll(&mut poll, 1, 1000) } < 0 {
+                        let error = io::Error::last_os_error();
+                        if error.kind() != io::ErrorKind::Interrupted {
+                            return Err(error.into());
+                        }
+                    }
+                } else {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
                 continue;
             }
             Err(e) => return Err(e.into()),

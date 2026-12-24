@@ -1,0 +1,14 @@
+--- a/terminal-view/src/main/java/com/termux/view/TerminalRenderer.java
++++ b/terminal-view/src/main/java/com/termux/view/TerminalRenderer.java
+@@ -41,7 +41,10 @@
+         mTextPaint.setAntiAlias(true);
+         mTextPaint.setTextSize(textSize);
+ 
+-        mFontLineSpacing = (int) Math.ceil(mTextPaint.getFontSpacing());
++        // Keep touch coordinates, row counts, selections and PTY pixel sizes
++        // aligned with the more open line spacing on a phone.
++        mFontLineSpacing = (int) Math.ceil(Math.max(
++                mTextPaint.getFontSpacing(), textSize * 1.40f));
+         mFontAscent = (int) Math.ceil(mTextPaint.ascent());
+         mFontLineSpacingAndAscent = mFontLineSpacing + mFontAscent;
+         mFontWidth = mTextPaint.measureText("X");

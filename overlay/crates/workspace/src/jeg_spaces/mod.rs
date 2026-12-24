@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 mod document;
 use document::Document;
 
-pub struct TerminalReference(pub fn(&Pane, &App) -> Option<Content>);
+pub struct TerminalReference(pub fn(&dyn crate::item::ItemHandle, &App) -> Option<Content>);
 impl gpui::Global for TerminalReference {}
 
 #[derive(Default)]
@@ -59,7 +59,7 @@ impl Binding {
     }
 }
 fn terminal(p: &Entity<Pane>, cx: &App) -> Option<Content> {
-    (cx.try_global::<TerminalReference>()?.0)(p.read(cx), cx)
+    (cx.try_global::<TerminalReference>()?.0)(p.read(cx).active_item()?.as_ref(), cx)
 }
 
 impl Session {

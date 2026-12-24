@@ -167,12 +167,7 @@ pub(in crate::zed::mods) fn collect(
         },
     );
     insert("theme", Topic::Theme, Permission::ReadSettings, &|| {
-        let theme = cx.theme();
-        json!({
-            "name": &*theme.name,
-            "appearance": format!("{:?}", theme.appearance()).to_lowercase(),
-            "colors": workspace::jeg_layout::appearance::tokens(cx),
-        })
+        json!(workspace::jeg_layout::appearance::theme_snapshot(Some(cx)))
     });
     insert("layouts", Topic::Layouts, Permission::ReadLayout, &|| {
         live.map(|(workspace, _)| {

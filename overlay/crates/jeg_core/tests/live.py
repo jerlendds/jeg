@@ -9,6 +9,7 @@ import socket
 import struct
 import subprocess
 import sys
+import termios
 import tempfile
 import time
 
@@ -191,3 +192,68 @@ with tempfile.TemporaryDirectory() as home, socket.socket(socket.AF_UNIX) as lis
         peer.sendall(struct.pack(">I", len(reply)) + reply)
     assert b"incompatible jegd" in client.communicate(timeout=3)[1]
     assert client.returncode != 0
+
+# Shell restart keeps the stream and address, and never replays a command.
+# The same interactive relay also follows a kept session across daemon restart.
+with tempfile.TemporaryDirectory() as home:
+    env = dict(os.environ, JEG_CORE_HOME=home, SHELL="/bin/sh")
+    env.pop("JEG_TERMINAL", None)
+    daemon = start()
+    master, slave = pty.openpty()
+    relay = None
+
+    def receive_until(expected):
+        output = b""
+        until = time.monotonic() + 5
+        while expected not in output:
+            remaining = until - time.monotonic()
+            assert remaining > 0 and select.select([master], [], [], remaining)[0], output
+            output += os.read(master, 4096)
+        return output
+
+    try:
+        folder = Path(home, "shell dir")
+        folder.mkdir()
+        address = ja("run", "--keep", "--cwd", str(folder), "--label", "purpose=test", "--",
+                     "sh", "-c", "echo original >> marker; echo ready; exec cat").stdout.strip()
+        other = ja("run", "--keep").stdout.strip()
+        before = info(address)["pid"]
+        other_pid = info(other)["pid"]
+        termios.tcsetwinsize(slave, (32, 116))
+        relay = subprocess.Popen([bins / "ja", "attach", address], stdin=slave,
+                                 stdout=slave, env=env)
+        receive_until(b"ready")
+        time.sleep(.1)
+        ja("restart", address)
+        receive_until(b"\x1bc")
+        fresh = info(address)
+        assert fresh["pid"] != before and fresh["status"] == "Running"
+        assert fresh["labels"]["purpose"] == "test" and fresh["keep"]
+        assert info(other)["pid"] == other_pid
+        assert b"ready" not in ja("read", address).stdout.encode()
+        os.write(master, b"stty size; pwd; printf 'shell-%s\\n' \"$JEG_TERMINAL\"\n")
+        result = receive_until(b"shell-t1")
+        assert b"32 116" in result and str(folder).encode() in result, result
+        assert (folder / "marker").read_text() == "original\n"
+        daemon.terminate()
+        daemon.wait(timeout=2)
+        os.write(master, b"touch should-not-replay\n")
+        daemon = start()
+        receive_until(b"\x1bc")
+        os.write(master, b"printf 'back-%s\\n' \"$JEG_TERMINAL\"\n")
+        receive_until(b"back-t1")
+        assert not (folder / "should-not-replay").exists()
+        assert info(address)["status"] == "Recovered"
+        assert info(address)["pid"] != fresh["pid"]
+        ja("kill", address)
+        assert relay.wait(timeout=3) == 0
+        assert ja("restart", address, check=False).returncode
+        print("In-place shell restart, resize, daemon reconnect and stale input rejection passed")
+    finally:
+        os.close(master)
+        os.close(slave)
+        if relay and relay.poll() is None:
+            relay.terminate()
+            relay.wait(timeout=3)
+        daemon.terminate()
+        daemon.wait(timeout=3)

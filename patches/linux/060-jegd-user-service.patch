@@ -1,0 +1,15 @@
+diff --git a/script/uninstall.sh b/script/uninstall.sh
+--- a/script/uninstall.sh
++++ b/script/uninstall.sh
+@@ -13,6 +13,11 @@
+     Linux)
+         app="$prefix/jeg$suffix.app"
+         cli="$app/bin/jeg"
++        if [ "$(readlink "$prefix/libexec/jeg/source" || true)" = "$app/libexec/jegd" ] &&
++                [ -x "$app/libexec/jegd" ]; then
++            "$app/libexec/jegd" uninstall ||
++                echo "Could not remove the user service. Run ~/.local/libexec/jeg/jegd uninstall to retry." >&2
++        fi
+         if [ "$(readlink "$prefix/bin/ja" || true)" = "$app/libexec/ja" ]; then
+             rm "$prefix/bin/ja"
+         fi

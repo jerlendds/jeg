@@ -7,10 +7,11 @@ tags:
   - security
 ---
 
-> [!warning] Not yet implemented
-> This is the **planned** security model for `jegd` and remote clients. None of
-> it is enforced today. Today's mods run in an in-process VM with resource
-> limits, which is not an OS sandbox. See [[mods/index|Native UI mods]].
+> [!warning] Planned permissions
+> The current [[mods/terminal-service|Android connection]] uses pinned TLS
+> and revocable device credentials. Pairing grants account-wide terminal
+> and file access. The finer restrictions below are proposals. Today's
+> [[mods/index|native UI mods]] run in a resource-limited in-process VM.
 
 ## Threats considered
 

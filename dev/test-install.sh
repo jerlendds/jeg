@@ -58,7 +58,19 @@ for channel in stable preview nightly dev; do
     done
     grep -Fqx "Exec=\"$HOME/.local/$app/bin/jeg\" %U" "$desktop/$entry"
   done
+  # Only the bundle that installed the shared user service may remove it.
+  owner="$HOME/.local/libexec/jeg/source"
+  mkdir -p "${owner%/*}"
+  ln -s "$HOME/.local/jeg.app/libexec/jegd" "$owner"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "$HOME/service-command"\n' > "$HOME/.local/$app/libexec/jegd"
   sh "$scripts/uninstall.sh"
+  if [[ $channel == stable ]]; then
+    [[ $(cat "$HOME/service-command") == uninstall ]]
+    rm "$HOME/service-command"
+  else
+    [[ ! -e "$HOME/service-command" ]]
+  fi
+  rm "$owner"
   [[ ! -L "$bin/jeg" && ! -e "$desktop/$entry" && ! -d "$HOME/.local/$app" ]]
   [[ ! -L "$bin/ja" && ! -e "$bin/ja" ]]
   check_profile

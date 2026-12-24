@@ -48,7 +48,24 @@ mod cli {
         }
     }
 
-    fn attach(id: String, mut frame: Frame) -> Result<()> {
+    fn reconnect(id: &str) -> Result<(libc::pid_t, Frame)> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match Client.call_with_pid(Request::Attach(id.to_owned())) {
+                Ok((pid, reply)) => return Ok((pid, reply.frame()?)),
+                Err(error)
+                    if Client::disconnected(&error) && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(80));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    fn attach(id: String) -> Result<()> {
+        let (mut owner, first) = Client.call_with_pid(Request::Attach(id.clone()))?;
+        let mut frame = first.frame()?;
         let _tty = Raw::enter()?;
         let mut last = (0, 0);
         let mut out = io::stdout().lock();
@@ -58,32 +75,61 @@ mod cli {
             if frame.bytes.is_empty() && !frame.info.status.live() {
                 return Ok(());
             }
-            let mut size: libc::winsize = unsafe { std::mem::zeroed() };
-            if unsafe { libc::ioctl(0, libc::TIOCGWINSZ, &mut size) } == 0
-                && last != (size.ws_row, size.ws_col)
-                && frame.info.status.live()
-            {
-                last = (size.ws_row, size.ws_col);
-                Client.call(Request::Resize(id.clone(), last.0, last.1))?;
-            }
-            let mut fd = libc::pollfd {
-                fd: 0,
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            let delay = if frame.bytes.is_empty() { 20 } else { 0 };
-            if unsafe { libc::poll(&mut fd, 1, delay) } > 0 {
-                let mut b = [0; 4096];
-                let n = io::stdin().read(&mut b)?;
-                if n == 0 {
-                    return Ok(());
+            match relay(&id, &frame, owner, &mut last) {
+                Ok(Some(next)) => frame = next,
+                Ok(None) => return Ok(()),
+                Err(error) if frame.info.keep && Client::disconnected(&error) => {
+                    let previous = owner;
+                    (owner, frame) = reconnect(&id)?;
+                    if owner == previous {
+                        return Err(error);
+                    }
+                    // Discard keys buffered during the outage. Never replay a
+                    // command intended for a previous process in a fresh shell.
+                    unsafe {
+                        libc::tcflush(0, libc::TCIFLUSH);
+                    }
+                    out.write_all(b"\x1bc")?;
+                    last = (0, 0);
                 }
-                Client.call(Request::Send(id.clone(), b[..n].to_vec()))?;
+                Err(error) => return Err(error),
             }
-            frame = Client
-                .call(Request::Read(id.clone(), frame.next))?
-                .frame()?;
         }
+    }
+
+    fn relay(
+        id: &str,
+        frame: &Frame,
+        owner: libc::pid_t,
+        last: &mut (u16, u16),
+    ) -> Result<Option<Frame>> {
+        let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+        if unsafe { libc::ioctl(0, libc::TIOCGWINSZ, &mut size) } == 0
+            && *last != (size.ws_row, size.ws_col)
+            && frame.info.status.live()
+        {
+            *last = (size.ws_row, size.ws_col);
+            Client.call_for_pid(owner, Request::Resize(id.to_owned(), last.0, last.1))?;
+        }
+        let mut fd = libc::pollfd {
+            fd: 0,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let delay = if frame.bytes.is_empty() { 20 } else { 0 };
+        if unsafe { libc::poll(&mut fd, 1, delay) } > 0 {
+            let mut b = [0; 4096];
+            let n = io::stdin().read(&mut b)?;
+            if n == 0 {
+                return Ok(None);
+            }
+            Client.call_for_pid(owner, Request::Send(id.to_owned(), b[..n].to_vec()))?;
+        }
+        Ok(Some(
+            Client
+                .call_for_pid(owner, Request::Read(id.to_owned(), frame.next))?
+                .frame()?,
+        ))
     }
 
     fn label(labels: &mut Labels, s: String) -> Result<()> {
@@ -120,7 +166,7 @@ mod cli {
 ja ready | shell [ID]
 ja run [--json] [--cwd DIR] [--keep] [--outlive-parent] [--label KEY=VALUE]... [-- PROGRAM ARG...]
 ja attach ID | read ID [--lines N] | send ID TEXT | wait ID
-ja label ID KEY=VALUE | keep ID | park ID | kill ID
+ja label ID KEY=VALUE | keep ID | park ID | restart ID | kill ID
 ja machine ls | machine login HOST
 ja run --on HOST [RUN OPTIONS] -- PROGRAM ARG...
 ja exec --on HOST PROGRAM ARG...
@@ -157,7 +203,7 @@ ja commands [ID] | check DIR | status | do ID [JSON] | shot FILE.png"
                     ..Default::default()
                 };
                 match linux::shell(restore, run) {
-                    Ok(frame) => return attach(frame.info.address.clone(), frame),
+                    Ok(frame) => return attach(frame.info.address),
                     Err(error) => {
                         eprintln!("Using native terminal because jegd failed: {error:#}");
                         return Err(std::process::Command::new(
@@ -205,6 +251,7 @@ ja commands [ID] | check DIR | status | do ID [JSON] | shot FILE.png"
                 let id = args.next().context("expected terminal address")?;
                 match op.as_str() {
                     "kill" => Request::Kill(id),
+                    "restart" => Request::Restart(id),
                     "keep" => Request::Keep(id),
                     "park" => Request::Park(id),
                     "label" => {
@@ -217,10 +264,7 @@ ja commands [ID] | check DIR | status | do ID [JSON] | shot FILE.png"
                         println!("{:?}", Client.wait(&id, Duration::from_secs(86400))?);
                         return Ok(());
                     }
-                    "attach" => {
-                        let first = Client.call(Request::Attach(id.clone()))?.frame()?;
-                        return attach(id, first);
-                    }
+                    "attach" => return attach(id),
                     "read" => {
                         let lines = if let Some(opt) = args.next() {
                             ensure!(opt == "--lines", "expected --lines");

@@ -1,70 +1,38 @@
 diff --git a/src/android/java/dev/gpui/mobile/GpuiInputActivity.java b/src/android/java/dev/gpui/mobile/GpuiInputActivity.java
-index f653eaa..7dc1ce8 100644
+index f653eaa..859da45 100644
 --- a/src/android/java/dev/gpui/mobile/GpuiInputActivity.java
 +++ b/src/android/java/dev/gpui/mobile/GpuiInputActivity.java
-@@ -47,6 +47,46 @@ public class GpuiInputActivity extends NativeActivity {
-         if (manager != null) manager.addAccessibilityStateChangeListener(a11yListener);
-     }
+@@ -49,2 +49,6 @@ public class GpuiInputActivity extends NativeActivity {
  
-+    public void editQuickJsView() {
-+        runOnUiThread(() -> {
-+            java.io.File file = new java.io.File(getFilesDir(), "view.js");
-+            EditText source = new EditText(this);
-+            source.setTypeface(android.graphics.Typeface.MONOSPACE);
-+            source.setTextSize(14);
-+            source.setGravity(android.view.Gravity.TOP);
-+            source.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
-+                    | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-+            source.setHorizontallyScrolling(true);
-+            try {
-+                source.setText(new String(java.nio.file.Files.readAllBytes(file.toPath()),
-+                        java.nio.charset.StandardCharsets.UTF_8));
-+            } catch (java.io.IOException error) {
-+                android.widget.Toast.makeText(this, error.toString(), 1).show();
-+                return;
-+            }
-+            android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
-+                    .setTitle("view.js")
-+                    .setView(source)
-+                    .setNegativeButton("Cancel", null)
-+                    .setPositiveButton("Save", null).show();
-+            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-+                byte[] bytes = source.getText().toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
-+                if (bytes.length > 65536) {
-+                    source.setError("Maximum size is 64 KiB");
-+                    return;
-+                }
-+                try {
-+                    java.nio.file.Path tmp = new java.io.File(getFilesDir(), "view.tmp").toPath();
-+                    java.nio.file.Files.write(tmp, bytes);
-+                    java.nio.file.Files.move(tmp, file.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE);
-+                    dialog.dismiss();
-+                } catch (java.io.IOException error) {
-+                    source.setError(error.toString());
-+                }
-+            });
-+        });
++    public void closePreview() {
++        runOnUiThread(this::finish);
 +    }
 +
      @Override protected void onDestroy() {
-         if (a11yHost != null && a11yHostLayout != null) {
-             ViewTreeObserver observer = a11yHost.getViewTreeObserver();
+@@ -59,2 +63,9 @@ public class GpuiInputActivity extends NativeActivity {
+         super.onDestroy();
++        // GPUI keeps process-wide AndroidApp and platform singletons.
++        // Only the dedicated preview process owns this NativeActivity.
++        if (isFinishing() && "dev.jeg.mobile".equals(getPackageName())
++                && (android.os.Build.VERSION.SDK_INT < 28
++                    || "dev.jeg.mobile:preview".equals(android.app.Application.getProcessName()))) {
++            android.os.Process.killProcess(android.os.Process.myPid());
++        }
+     }
 diff --git a/src/android/jni.rs b/src/android/jni.rs
-index e2bc9a6..88eef8c 100644
+index e2bc9a6..c3beea9 100644
 --- a/src/android/jni.rs
 +++ b/src/android/jni.rs
-@@ -2293,3 +2293,21 @@ mod tests {
-         assert_eq!(claim_chrome_style(&mut state, navigation_dark), None);
-     }
+@@ -2295 +2295,19 @@ mod tests {
  }
 +
-+/// Open Jeg's local source editor on the Android UI thread.
-+pub fn edit_quickjs_view() -> Result<(), String> {
++/// Close Jeg's preview on the Android UI thread.
++pub fn close_preview() -> Result<(), String> {
 +    with_env(|env| {
 +        let activity = activity(env)?;
 +        env.call_method(
 +            &activity,
-+            jni::jni_str!("editQuickJsView"),
++            jni::jni_str!("closePreview"),
 +            jni::jni_sig!("()V"),
 +            &[],
 +        )

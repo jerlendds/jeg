@@ -27,17 +27,15 @@ fn fixtures(definition: &Definition) -> Value {
             "settings",
             json!({"dark":true,"uiFontSize":14,"bufferFontSize":14}),
         ),
-        (
-            ReadSettings,
-            "theme",
-            json!({"name":"Check","appearance":"dark","colors":{}}),
-        ),
         (ReadKeys, "keys", json!({"bindingCount":0,"revision":0})),
         (ReadFeatures, "features", json!({})),
     ] {
         if definition.allows(permission) {
             host[name] = value;
         }
+    }
+    if definition.allows(ReadSettings) {
+        host["theme"] = json!(workspace::jeg_layout::appearance::theme_snapshot(None));
     }
     host
 }

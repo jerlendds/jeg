@@ -65,6 +65,7 @@ pub enum Request {
     Keep(String),
     Park(String),
     Kill(String),
+    Restart(String),
     Resize(String, u16, u16),
 }
 #[derive(Debug, Serialize, Deserialize)]
@@ -270,6 +271,30 @@ impl Backend for Memory {
             }
             Kill(id) => {
                 self.finish(&id, Status::Killed);
+                id
+            }
+            Restart(id) => {
+                let mut fresh = self
+                    .entries
+                    .get(&id)
+                    .filter(|info| info.status.live())
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("terminal closed"))?;
+                // Preserve the session address and labels. Children that depend
+                // on the outgoing shell end just as they would on shell exit.
+                self.finish(&id, Status::Killed);
+                fresh.status = Status::Running;
+                fresh.pid = None;
+                fresh.process.clear();
+                fresh.agent = None;
+                self.entries.insert(id.clone(), fresh);
+                let history = self.history.entry(id.clone()).or_default();
+                *history = History {
+                    end: history.end,
+                    ..History::default()
+                };
+                // Keep stream offsets monotonic for already attached clients.
+                history.push(b"\x1bc");
                 id
             }
             Keep(ref id)

@@ -1,7 +1,44 @@
-//! The editor owns a relay PTY only. Dropping the relay never kills a core session.
+//! The editor owns a relay PTY. A committed tab close also ends the shell in jegd.
 #[cfg(target_os = "linux")]
 pub use jeg_core::linux::Client;
 pub use jeg_core::*;
+
+#[cfg(target_os = "linux")]
+impl crate::Terminal {
+    pub fn close_service_shell(&self, cx: &gpui::App) {
+        // A relay that exited on its own may have lost the connection to a
+        // previous daemon. Never kill the recovered shell in that case.
+        if self.child_exited.is_some() {
+            return;
+        }
+        let Some(address) = self.service_address.clone() else {
+            return;
+        };
+        let executor = cx.background_executor().clone();
+        cx.background_executor()
+            .spawn(async move {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                loop {
+                    match Client.call(Request::Kill(address.clone())) {
+                        Ok(_) => break,
+                        // Closing a tab during a daemon restart must also close
+                        // its recovered shell. Never start a daemon just to kill.
+                        Err(error)
+                            if Client::disconnected(&error)
+                                && std::time::Instant::now() < deadline =>
+                        {
+                            executor.timer(std::time::Duration::from_millis(100)).await;
+                        }
+                        Err(error) => {
+                            log::warn!("Failed to close jegd shell {address}: {error:#}");
+                            break;
+                        }
+                    }
+                }
+            })
+            .detach();
+    }
+}
 
 #[cfg(target_os = "linux")]
 pub(crate) fn connect(

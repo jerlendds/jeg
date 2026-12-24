@@ -1,17 +1,16 @@
 ---
 title: Roadmap
-tagline: Planned, not shipped.
-description: Planned work for Jeg as an Agent Work Environment. Nothing in this section is implemented yet.
+tagline: Planned workspace features.
+description: Existing foundations and plans for Jeg as an Agent Work Environment.
 tags:
   - roadmap
   - planned
 ---
 
-> [!warning] Not yet implemented
-> Everything in this section is **planned**. It describes proposed
-> architecture, protocols, module names, and targets, not features you can use
-> today. Names, schemas, and commands will change as the work lands. For what
-> ships now, see [[mods/index|Native UI mods]].
+> [!info] Roadmap
+> Names, schemas and commands in these proposals may change. For current
+> features, see [[mods/index|Native UI mods]] and
+> [[mods/terminal-service|persistent terminals and Android access]].
 
 ## Where Jeg is going
 
@@ -39,20 +38,22 @@ not replace it:
   includes local, ID-keyed permission grants and the bundled **Project Health**
   mod.
 
-The [Marketplace](../marketplace.md) lists public GitHub repositories. The signed registry and mobile client are planned.
+The [Marketplace](../marketplace.md) lists public GitHub repositories. A signed
+registry is planned. The Android client includes a terminal, file editor and
+GPUI/QuickJS preview.
 
 ## Planned areas
 
 | Area | Page | Status |
 | --- | --- | --- |
 | How the system fits together | [[roadmap/architecture\|Target architecture]] | Planned |
-| `jegd` daemon, `jegctl`, and the wire protocol | [[roadmap/jegd\|jegd and the protocol]] | Planned |
-| Pairing, authorization, sandboxing, approvals, and audit | [[roadmap/security\|Security model]] | Planned |
+| `jegd` daemon, `jegctl`, and the wire protocol | [[roadmap/jegd\|jegd and the protocol]] | Linux terminal and mobile protocols available |
+| Pairing, authorization, sandboxing, approvals, and audit | [[roadmap/security\|Security model]] | Android pairing and revocation available |
 | Durable workspaces, the file API, Git, and Zed interop | [[roadmap/workspaces\|Workspaces and files]] | Planned |
 | Agent adapters, runs, approvals, and tasks | [[roadmap/agents\|Agent runtime]] | Planned |
 | Mods that run on desktop and mobile | [[roadmap/portable-mods\|Portable mods]] | Planned |
 | View IR primitives, performance, and animation | [[roadmap/rendering\|Rendering and performance]] | Planned |
-| Desktop and mobile clients, and first-party mods | [[roadmap/clients\|Clients and first-party mods]] | Planned |
+| Desktop and mobile clients, and first-party mods | [[roadmap/clients\|Clients and first-party mods]] | Android terminal and editor available |
 | Signed registry, SDK CLI, and paid tiers | [[roadmap/marketplace\|Marketplace and SDK]] | Planned |
 | Ordered delivery and exit criteria | [[roadmap/milestones\|Milestones]] | Planned |
 

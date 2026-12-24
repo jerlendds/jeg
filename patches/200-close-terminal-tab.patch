@@ -1,0 +1,75 @@
+diff --git a/crates/workspace/src/item.rs b/crates/workspace/src/item.rs
+--- a/crates/workspace/src/item.rs
++++ b/crates/workspace/src/item.rs
+@@ -215,6 +215,8 @@
+ 
+     fn deactivated(&mut self, _window: &mut Window, _: &mut Context<Self>) {}
+     fn discarded(&self, _project: Entity<Project>, _window: &mut Window, _cx: &mut Context<Self>) {}
++    /// Committed tab close only. Moving an item or releasing a window skips this hook.
++    fn on_tab_closed(&self, _cx: &App) {}
+     fn on_removed(&self, _cx: &mut Context<Self>) {}
+     fn workspace_deactivated(&mut self, _window: &mut Window, _: &mut Context<Self>) {}
+     fn pane_changed(&mut self, _new_pane_id: EntityId, _cx: &mut Context<Self>) {}
+@@ -522,6 +524,7 @@
+         cx: &mut Context<Workspace>,
+     );
+     fn deactivated(&self, window: &mut Window, cx: &mut App);
++    fn on_tab_closed(&self, cx: &App);
+     fn on_removed(&self, cx: &mut App);
+     fn workspace_deactivated(&self, window: &mut Window, cx: &mut App);
+     fn navigate(&self, data: Arc<dyn Any + Send>, window: &mut Window, cx: &mut App) -> bool;
+@@ -1027,6 +1030,10 @@
+ 
+     fn deactivated(&self, window: &mut Window, cx: &mut App) {
+         self.update(cx, |this, cx| this.deactivated(window, cx));
++    }
++
++    fn on_tab_closed(&self, cx: &App) {
++        self.read(cx).on_tab_closed(cx);
+     }
+ 
+     fn on_removed(&self, cx: &mut App) {
+diff --git a/crates/workspace/src/pane.rs b/crates/workspace/src/pane.rs
+--- a/crates/workspace/src/pane.rs
++++ b/crates/workspace/src/pane.rs
+@@ -2071,7 +2071,11 @@
+                 // Remove the item from the pane.
+                 if should_close {
+                     pane.update_in(cx, |pane, window, cx| {
+-                        pane.remove_item(item_to_close.item_id(), false, true, window, cx);
++                        let id = item_to_close.item_id();
++                        if pane.index_for_item_id(id).is_some() {
++                            item_to_close.on_tab_closed(cx);
++                            pane.remove_item(id, false, true, window, cx);
++                        }
+                     })
+                     .ok();
+                 }
+diff --git a/crates/terminal_view/src/terminal_view.rs b/crates/terminal_view/src/terminal_view.rs
+--- a/crates/terminal_view/src/terminal_view.rs
++++ b/crates/terminal_view/src/terminal_view.rs
+@@ -108,8 +108,8 @@
+ pub struct RenameTerminal;
+ 
+ pub fn init(cx: &mut App) {
+-    cx.set_global(workspace::jeg_spaces::TerminalReference(|pane, cx| {
+-        let view = pane.active_item()?.downcast::<TerminalView>()?;
++    cx.set_global(workspace::jeg_spaces::TerminalReference(|item, cx| {
++        let view = item.downcast::<TerminalView>()?;
+         let view = view.read(cx);
+         Some(workspace::jeg_spaces::Content::Terminal {
+             address: view.terminal().read(cx).service_address.clone()?,
+@@ -1711,6 +1711,13 @@
+ impl Item for TerminalView {
+     type Event = ItemEvent;
+ 
++    #[cfg(target_os = "linux")]
++    fn on_tab_closed(&self, cx: &App) {
++        if !self.read_only {
++            self.terminal().read(cx).close_service_shell(cx);
++        }
++    }
++
+     fn tab_tooltip_content(&self, cx: &App) -> Option<TabTooltipContent> {
+         Some(TabTooltipContent::Custom(Box::new(Tooltip::element({
+             let terminal = self.terminal().read(cx);

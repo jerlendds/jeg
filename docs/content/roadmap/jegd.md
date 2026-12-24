@@ -6,9 +6,10 @@ tags:
   - planned
 ---
 
-> [!warning] Not yet implemented
-> `jegd`, `jegctl`, and the Jeg protocol do not exist yet. Method names,
-> message shapes, and commands on this page are **proposals**.
+> [!info] Planned workspace protocol
+> The existing Linux `jegd` and `ja` support [[mods/terminal-service|persistent terminals and Android access]].
+> The broader workspace methods, message shapes and `jegctl` commands on
+> this page are proposals.
 
 ## Transport
 
@@ -108,10 +109,9 @@ jegctl logs
 
 Safe upgrade, backup and export, and restore are also planned.
 
-The first service target is a systemd user unit. launchd and a Windows service
-may follow if there is demand. By default the daemon listens only on a local
-Unix socket protected by filesystem permissions. It never opens an
-unauthenticated listener. Standalone desktop use without the daemon stays
-supported.
+The Linux editor already installs and updates the terminal daemon as a
+systemd user unit. It uses a private Unix socket by default. Mobile access
+requires starting a separate listener and pairing a device. The broader
+workspace service may add launchd and Windows support in the future.
 
 See also [[roadmap/security|Security model]].

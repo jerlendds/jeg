@@ -56,13 +56,12 @@ home:
         link:
           label: Read the patches
           href: https://github.com/jerlendds/jeg/tree/main/patches
-      - title: Your machines, one workspace
-        status: Planned
-        body: jegd will manage remote workspaces over your LAN or Tailscale, with Secure Sync as an optional paid service.
+      - title: Take a terminal with you
+        body: Pair an Android phone with your Linux computer over a LAN or VPN. Open a running shell, browse directories and edit files in Jeg on your phone.
         visual: remote
         link:
-          label: See the plan
-          href: roadmap/jegd
+          label: Pair a phone
+          href: mods/terminal-service#connect-an-android-phone
   plans:
     title: "Free editor.\nOptional sync."
     items:
@@ -129,5 +128,5 @@ Browse [community mods](marketplace.md) or start with the
 
 ## Planned
 
-The [[roadmap/index|roadmap]] covers signed packages, remote workspaces
-over a LAN or Tailscale, and Secure Sync.
+The [roadmap](https://github.com/jerlendds/jeg/blob/main/docs/content/roadmap/index.md)
+covers signed packages, remote workspaces and Secure Sync.

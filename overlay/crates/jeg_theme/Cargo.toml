@@ -1,0 +1,16 @@
+[package]
+name = "jeg_theme"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+
+# Also built directly from the mobile workspace, without Zed or GPUI.
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_json_lenient = "0.2.4"
+
+[lints.rust]
+unsafe_code = "forbid"

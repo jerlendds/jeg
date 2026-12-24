@@ -505,3 +505,92 @@ async fn a_focus_border_follows_the_keyboard(cx: &mut TestAppContext) {
     });
     assert_border("#070809", "#040506", cx);
 }
+
+#[test]
+fn mobile_and_desktop_accept_the_same_native_color_overrides() {
+    let schema = schemars::schema_for!(settings::ThemeColorsContent);
+    let expected = schema.get("properties").unwrap().as_object().unwrap();
+    let mut fields: Vec<_> = expected.keys().map(String::as_str).collect();
+    fields.sort_unstable();
+    assert_eq!(fields, jeg_theme::NATIVE_FIELDS.lines().collect::<Vec<_>>());
+}
+
+#[gpui::test]
+fn zed_theme_families_have_the_same_colors_on_mobile(cx: &mut TestAppContext) {
+    setup(cx);
+    cx.update(|cx| {
+        let registry = ThemeRegistry::global(cx);
+        for family in ["ayu", "gruvbox", "one"] {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../../assets/themes/{family}/{family}.json"));
+            let bytes = std::fs::read(&path).unwrap();
+            load_theme(&registry, &path, &bytes).unwrap();
+            for member in jeg_theme::parse(family, &bytes).unwrap() {
+                user_settings(json!({"theme": member.name}), cx);
+                theme_settings::reload_theme(cx);
+                let portable = member.resolve().unwrap();
+                assert_eq!(cx.theme().name.as_ref(), member.name.as_str());
+                for (role, color) in tokens(cx) {
+                    assert_eq!(
+                        color, portable.snapshot.colors[&role],
+                        "{} {role}",
+                        member.name
+                    );
+                }
+            }
+        }
+    });
+}
+
+#[gpui::test]
+fn desktop_and_mobile_share_the_complete_live_palette(cx: &mut TestAppContext) {
+    setup(cx);
+    cx.update(|cx| {
+        let registry = ThemeRegistry::global(cx);
+        for (name, bytes) in jeg_theme::BUILTINS {
+            theme_settings::load_jeg_theme(&registry, name, bytes).unwrap();
+            user_settings(json!({ "theme": name }), cx);
+            theme_settings::reload_theme(cx);
+            let portable = jeg_theme::parse(name, bytes)
+                .unwrap()
+                .remove(0)
+                .resolve()
+                .unwrap();
+            assert_eq!(cx.theme().name.as_ref(), *name);
+            assert_eq!(theme_snapshot(Some(cx)), portable.snapshot);
+            if *name == jeg_theme::DARK {
+                assert_eq!(theme_snapshot(None), portable.snapshot);
+            }
+        }
+
+        // Editing a file must replace extra roles alongside its native colors.
+        let mut file: Value = serde_json::from_slice(jeg_theme::BUILTINS[0].1).unwrap();
+        file["colors"]["working"] = json!("#fab123");
+        file["colors"]["input"] = json!("#abcdef80");
+        file["colors"]["panel.background"] = json!("#123456");
+        let bytes = serde_json::to_vec(&file).unwrap();
+        load_theme(&registry, Path::new("themes/live.json"), &bytes).unwrap();
+        user_settings(json!({"theme": "live"}), cx);
+        theme_settings::reload_theme(cx);
+        let palette = jeg_theme::parse("live", &bytes)
+            .unwrap()
+            .remove(0)
+            .resolve()
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(tokens(cx)).unwrap(),
+            json!(palette.snapshot.colors)
+        );
+        assert_eq!(tokens(cx)["input"], "#abcdef80");
+        assert_eq!(tokens(cx)["chrome"], "#123456");
+        load_theme(
+            &registry,
+            Path::new("themes/live.json"),
+            jeg_theme::BUILTINS[1].1,
+        )
+        .unwrap();
+        theme_settings::reload_theme(cx);
+        assert_eq!(tokens(cx)["input"], tokens(cx)["border"]);
+        assert_eq!(tokens(cx)["working"], tokens(cx)["ansi4"]);
+    });
+}

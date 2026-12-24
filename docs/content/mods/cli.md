@@ -50,7 +50,9 @@ and result types. Pass an ID to see one entry. Both schema lookup and
 Checking a directory explicitly evaluates its modules in QuickJS. Use
 trusted code. The checker reads the manifest, probes any required
 `handleLink` export without calling it, and validates the initial render
-with null props, empty state and no live workspace. It discards staged
+with null props, empty state and no live workspace. For mods declaring
+`settings.read`, the checker supplies the bundled **Jeg Dark** theme and
+its [39 named colors](settings.md#portable-themes). It discards staged
 writes and skips jobs and host actions. See `value.deferred` for untested
 behavior. This command grants no permissions and ignores profile selectors.
 

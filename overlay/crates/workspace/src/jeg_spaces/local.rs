@@ -1,6 +1,6 @@
 //! Explicit local commands. Merely opening a native workspace does not enroll it.
 use super::*;
-use gpui::{Action as GpuiAction, Global, PromptLevel, Task};
+use gpui::{Action as GpuiAction, Global, PromptLevel, Task, TaskExt};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use util::ResultExt as _;
@@ -51,6 +51,7 @@ pub enum Command {
 struct Local {
     document: Document,
     cwd: Option<String>,
+    removed: BTreeMap<String, bool>,
 }
 impl Host for Local {
     fn live_cwd(&self, _: &Tab, _: &str) -> Option<String> {
@@ -69,10 +70,11 @@ impl Host for Local {
         &mut self,
         expected: u64,
         next: &Tree,
-        _removed: &BTreeMap<String, bool>,
+        removed: &BTreeMap<String, bool>,
     ) -> Result<(), Error> {
-        // Native items stay open, including terminals whose reference was removed.
-        self.document.commit(expected, next)
+        self.document.commit(expected, next)?;
+        self.removed.clone_from(removed);
+        Ok(())
     }
 }
 
@@ -199,6 +201,7 @@ impl MultiWorkspace {
             .and_then(|info| (info.0)(ws, cx));
         let mut host = Local {
             document: Document::local(cx),
+            removed: BTreeMap::new(),
             cwd: terminal
                 .as_ref()
                 .map(|(cwd, _)| cwd.to_string_lossy().into_owned()),
@@ -312,7 +315,7 @@ impl MultiWorkspace {
                     let answer = window.prompt(
                         PromptLevel::Warning,
                         "Remove this space and its session tabs?",
-                        Some("Editor items will stay open."),
+                        Some("Terminal tabs used only here will close and end their shells. Files stay open."),
                         &["Remove", "Cancel"],
                         cx,
                     );
@@ -358,7 +361,16 @@ impl MultiWorkspace {
         {
             session.apply(&win, Action::Select(t.id.clone()), &mut host)?;
         }
+        let closing = match &action {
+            Action::Close { id, .. } => session.tree().lookup(id).map(|(s, _)| s.workspace.clone()),
+            _ => None,
+        };
         self.apply_jeg_session(&mut session, &win, action, &mut host, cx)?;
+        if let Some(workspace) = closing
+            && !host.removed.is_empty()
+        {
+            self.close_session_terminals(&workspace, &host.removed, window, cx);
+        }
         if request.focus && matches!(request.command, NewSpace | NewTab) {
             remember(&mut session, &mut host)?;
         }
@@ -389,6 +401,53 @@ impl MultiWorkspace {
         self.watch_session(window, cx);
         Self::store_session(session, win, cx);
         Ok(())
+    }
+
+    // Only close real tabs in the matching workspace after the revision commits.
+    // Never send kill requests using addresses from a saved layout alone.
+    fn close_session_terminals(
+        &self,
+        key: &str,
+        removed: &BTreeMap<String, bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(&TerminalReference(describe)) = cx.try_global::<TerminalReference>() else {
+            return;
+        };
+        let Some(workspace) = self
+            .workspaces()
+            .chain(std::iter::once(self.workspace()))
+            .find(|w| w.read(cx).jeg_space_key().as_deref() == Some(key))
+        else {
+            return;
+        };
+        for pane in workspace
+            .read(cx)
+            .center_panes()
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>()
+        {
+            let ids = pane
+                .read(cx)
+                .items()
+                .filter_map(|item| {
+                    let Content::Terminal { address, .. } = describe(item.as_ref(), cx)? else {
+                        return None;
+                    };
+                    (removed.get(&address) == Some(&false)).then(|| item.item_id())
+                })
+                .collect::<Vec<_>>();
+            if !ids.is_empty() {
+                pane.update(cx, |pane, cx| {
+                    pane.close_items(window, cx, crate::SaveIntent::Close, &|id| {
+                        ids.contains(&id)
+                    })
+                })
+                .detach_and_log_err(cx);
+            }
+        }
     }
 
     fn watch_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -427,6 +486,7 @@ impl MultiWorkspace {
         let mut host = Local {
             document: Document::local(cx),
             cwd: None,
+            removed: BTreeMap::new(),
         };
         let ws = self.workspace().read(cx);
         if !ws.project().read(cx).is_local() {

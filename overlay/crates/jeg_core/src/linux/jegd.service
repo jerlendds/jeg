@@ -1,0 +1,15 @@
+# Managed by Jeg. Use systemctl --user edit jegd.service for local overrides.
+[Unit]
+Description=Jeg terminal service
+
+[Service]
+Type=exec
+ExecStart=%h/.local/libexec/jeg/jegd serve --managed
+UnsetEnvironment=JEG_CORE_HOME JEG_TERMINAL
+# Let jegd journal kept sessions before shutting down the shell processes.
+KillMode=mixed
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=default.target
