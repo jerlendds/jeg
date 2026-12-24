@@ -15,6 +15,33 @@ use std::{
 };
 
 pub const LOCAL_CONTROL: &str = "mobile.sock";
+const RECENT: &str = "mobile-recent.json";
+
+pub fn publish_recent(roots: Vec<PathBuf>) -> Result<()> {
+    let mut recent = Vec::new();
+    for root in roots {
+        if root.is_absolute() && root.to_str().is_some() && !recent.contains(&root) && root.is_dir() {
+            recent.push(root);
+            if recent.len() == 24 {
+                break;
+            }
+        }
+    }
+    let dir = home()?;
+    let path = dir.join(RECENT);
+    let data = serde_json::to_vec(&recent)?;
+    if std::fs::read(&path).ok().as_ref() != Some(&data) {
+        let file = tempfile::NamedTempFile::new_in(dir)?;
+        io::Write::write_all(&mut file.as_file(), &data)?;
+        file.persist(path)?;
+    }
+    Ok(())
+}
+
+pub fn recent_folders() -> Result<Vec<PathBuf>> {
+    Ok(serde_json::from_slice(&std::fs::read(home()?.join(RECENT))?)?)
+}
+
 pub const DEFAULT_PORT: u16 = 7643;
 
 #[derive(Serialize, Deserialize)]

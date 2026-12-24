@@ -4,14 +4,17 @@ Install `mobile/target/jeg.apk` on an ARM64 phone running Android 8 or newer.
 The main screen is a terminal. The subtitle **Local** means you are using
 the phone’s `/system/bin/sh` under the app’s UID. Its home is the app’s files
 directory. A project and host in the subtitle identify a remote PTY. Programs
-can change the title above it. Tap the stack icon to switch sessions.
+can change the title above it. Swipe right from the middle of the left
+edge, or tap the sidebar or stack icon to switch terminals. The checkmark
+shows the current terminal. Swipe left, tap outside the drawer, or press
+Back to dismiss it. The shortcut strip keeps its own horizontal gestures.
 
 ## Open the command palette
 
-Start on the **middle of Jeg’s title bar**, below the Android status bar.
-Drag down about a fifth of the screen with one finger and release. You can
-also use **⋮ → Command palette** in the terminal or press **Ctrl+Shift+P**.
-Drags inside a document or terminal continue to scroll it.
+Swipe up from the **bottom center of Jeg**, just above Android’s navigation
+bar or the keyboard. Start on the shortcut strip and swipe up about two key
+heights. You can also tap **⌘** in the terminal header or press **Ctrl+Shift+P**.
+Swipes starting above the bottom 88 dp still scroll the document or terminal.
 
 The drawer slides up from the bottom and fills two thirds of the screen
 when space permits. Type in the bottom field to filter the commands for the
@@ -139,6 +142,18 @@ prompts.
 - Swipe the left group for Home, End, Page Up, Page Down, Delete, Insert and
   F1–F12. The dots show the current page.
 
+Tap the bottom-right **pencil** and choose **Paste clipboard image** or
+**Choose image…**. Jeg inserts the image path without pressing Enter. Use a
+coding TUI that accepts pasted file paths. The phone-code button beside the
+pencil opens the editor.
+
+Local images go in the app cache. Remote images go to a private temporary
+file under `/tmp` on the computer using the updated `jegd` for LAN or SFTP
+for SSH. Update and restart the host daemon before using LAN image paste.
+Files remain available for the TUI to read until removed or cleaned up by
+the system. Jeg samples large images to at most 2048 pixels per side and
+uses JPEG if the PNG exceeds 2 MiB.
+
 The terminal uses Termux’s emulator and Android canvas renderer with UTF-8,
 ANSI styles, indexed and 24-bit colors, scrollback, bracketed paste and an
 alternate screen for apps such as Vim. New shells advertise
@@ -152,7 +167,11 @@ size** to fit the screen again.
 Resizing affects any desktop attached to the same PTY. The local terminal
 keeps up to 3,000 rows. The Linux daemon retains the last 256 KiB of output
 for replay. Old output may be truncated, especially in full-screen programs.
-Use **⋮ → Reload terminal** on a remote shell to replay the available output.
+During a direct connection, Android keeps the three most recent terminal grids
+and their scrollback in memory. Returning to one resumes at the last displayed
+byte. A host restart or a gap larger than the host replay buffer requires a
+fresh grid. Disconnecting or closing the activity discards the cache.
+**⋮ → Reload terminal** discards that grid and replays the available host output.
 
 Android screenshots include terminal output, project files, and previews.
 Check for sensitive information before sharing. The live pairing camera
@@ -166,6 +185,16 @@ Choose **Light** or **Dark** to keep one appearance. **System** remembers a
 theme for each and follows Android. Changes keep the terminal, unsaved editor
 buffer and running QuickJS view in place. Indexed ANSI colors follow the
 palette. Programs keep the explicit RGB colors they printed.
+
+With a Linux desktop connected, choose **Appearance → Import from desktop Zed**.
+For direct pairing, select your Linux home folder. SSH uses your SFTP home.
+Pick `.config/zed/themes` for custom themes or
+`.local/share/zed/extensions/installed` for an installed extension, then
+choose its JSON file (up to 512 KiB). Only extensions with a `themes` folder
+containing JSON files work. Built-in Zed themes aren't listed. Jeg saves a
+local copy, asks before replacing an existing file, and applies the first
+variant matching the current appearance when available. Import again to
+refresh the copy.
 
 **Import JSON theme** copies a file up to 1 MiB from Android Files. You can
 also open a Linux project's JSON file and tap **Apply theme**. This uses the
@@ -193,6 +222,19 @@ The same `theme` field works in Jeg’s desktop `settings.json`.
 
 A single name such as `{ "theme": "Jeg Dark" }` also works. Theme choices
 are local to each device.
+
+## Choose a terminal folder
+
+On a paired LAN connection, tap **New terminal** or **Places** in Files.
+Tap a workspace to open it, or its arrow to browse inside. Type any absolute
+host directory and tap **Browse** to inspect its subfolders, or use **Open
+terminal** or **Open folder** to go straight there. **Parent** moves up a
+level and **Locations** returns to the shortcuts.
+
+The Linux editor publishes up to 24 local folders from Jeg’s recent projects
+when a workspace opens or regains focus. The listener reads that list on each
+request. Update both Jeg and the listener to see recents. Without that list
+you can still use the current folder, configured shortcuts, home and root.
 
 ## Browse and edit host files
 
@@ -229,7 +271,7 @@ fingerprint. Passwords and private keys are used only for the current login.
 
 ## Edit a GPUI view
 
-Tap the **pencil** or **⋮ → Edit view.js** to edit the app-private `view.js`. **Save**
+Tap the **phone with code brackets** beside the pencil or **⋮ → Edit view.js** to edit the app-private `view.js`. **Save**
 writes it atomically. **Run** saves and launches a fresh QuickJS preview.
 A failed reload shows the error and preserves the last successful preview.
 Only run trusted code. Editing files on the Linux host does not automatically
@@ -294,7 +336,7 @@ The test checks a system screenshot in memory. The optional appearance test
 temporarily selects a test theme, edits its JSON live, verifies the shell
 and editor selection, and restores the original appearance file.
 The optional command palette checks use Android 10 or newer. They exercise
-the title-bar gesture, filtering, input isolation, terminal dimensions,
+the bottom-center swipe, filtering, input isolation, terminal dimensions,
 and the editor’s discard prompt.
 
 To test the remote grid including Vim, pair that emulator with a disposable

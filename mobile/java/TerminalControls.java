@@ -46,7 +46,7 @@ final class TerminalControls {
         body.addView(dock);
         pages=new Pages();
         pages.setClipToOutline(true);
-        dock.addView(pages,new LinearLayout.LayoutParams(0,dp(46),2.1f));
+        dock.addView(pages,new LinearLayout.LayoutParams(0,dp(48),1.7f));
         LinearLayout keys=page();
         key(keys,"esc","Escape",KEYCODE_ESCAPE);
         ctrl=modifier(keys,"ctrl","Control");
@@ -79,14 +79,16 @@ final class TerminalControls {
 
         LinearLayout tools=host.row();
         tools.setClipToOutline(true);
-        LinearLayout.LayoutParams actions=new LinearLayout.LayoutParams(0,dp(46),1);
+        LinearLayout.LayoutParams actions=new LinearLayout.LayoutParams(0,dp(48),1);
         actions.leftMargin=dp(7);
         dock.addView(tools,actions);
         ImageButton enter=icon(tools,R.drawable.enter,"Enter",()->pane.key(KEYCODE_ENTER));
         separator(tools);
         icon(tools,R.drawable.keyboard,"Toggle keyboard",pane::toggleKeyboard);
         separator(tools);
-        icon(tools,R.drawable.pencil,"Edit view.js",host::editor);
+        icon(tools,R.drawable.mobile_code,"Edit view.js",host::editor);
+        separator(tools);
+        icon(tools,R.drawable.pencil,"Paste image",pane::imageMenu);
 
         pad=host.column();
         pad.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
@@ -111,13 +113,14 @@ final class TerminalControls {
         grid.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->placePad());
         host.style(p->{
             for(View group:new View[]{pages,tools}) {
-                GradientDrawable background=round(p.get("surface"),24);
+                GradientDrawable background=round(p.get("surface"),16);
                 background.setStroke(Math.max(1,dp(1)),p.get("border"));
                 group.setBackground(background);
             }
             dimensions.setTextColor(p.get("foreground"));
             dimensions.setBackground(round(p.get("popover"),16));
             pad.setBackground(round(p.get("popover"),16));
+            enter.setBackground(touch(p,p.get("selected"),14));
             enter.setColorFilter(p.get("accent"));
             updateDots(p);
             styleDirections(p);

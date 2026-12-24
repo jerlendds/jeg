@@ -205,6 +205,12 @@ final class Direct extends Remote {
         for(int i=0;i<data.length();i++) values.add(data.getString(i));
         return values;
     }
+    record Places(List<String> recent,List<String> shortcuts) {}
+    Places places() throws Exception {
+        JSONObject data=request(command("locations"),true);
+        JSONArray recent=data.optJSONArray("recent");
+        return new Places(recent==null?Collections.emptyList():strings(recent),strings(data.getJSONArray("paths")));
+    }
     List<String> locations() throws Exception {
         return strings(request(command("locations"),true).getJSONArray("paths"));
     }
@@ -215,13 +221,23 @@ final class Direct extends Remote {
         JSONObject value=request(command("read_file").put("path",path),true);
         return new Document(value.getString("text"),value.getString("revision"));
     }
+    @Override String uploadImage(byte[] bytes,String extension) throws Exception {
+        try {
+            return request(command("paste_image").put("data",Base64.getEncoder().encodeToString(bytes)),false)
+                    .getString("path");
+        } catch(EOFException e) {
+            throw new IOException("Image upload unavailable. Update jegd on the computer and reconnect.",e);
+        }
+    }
     String save(String path,String revision,String text) throws Exception {
         return request(command("save_file").put("path",path).put("revision",revision).put("text",text),false)
                 .getString("revision");
     }
 
+    record Position(String epoch,long cursor) {}
+
     interface Listener {
-        void frame(byte[] data, int history, String cwd, boolean reset, boolean first, boolean truncated, boolean ended) throws Exception;
+        void frame(byte[] data, int history, String cwd, boolean reset, boolean first, boolean truncated, boolean ended, Position position) throws Exception;
         void retry(int seconds, IOException error);
         void failed(Exception error);
     }
@@ -237,7 +253,14 @@ final class Direct extends Remote {
         private long cursor;
 
         Subscription(String id,Listener listener) {
+            this(id,listener,null);
+        }
+        Subscription(String id,Listener listener,Position resume) {
             this.id=id; this.listener=listener;
+            if(resume!=null) {
+                epoch=resume.epoch();
+                cursor=resume.cursor();
+            }
             thread=new Thread(this,"jegd-stream");
         }
         void start() { thread.start(); }
@@ -255,11 +278,12 @@ final class Direct extends Remote {
                     if (stopped || closed) return;
                     int history=event.getInt("history");
                     if (history<0 || history>data.length) throw new Failure("protocol","Invalid terminal history.");
-                    if (first) epoch=event.getString("epoch");
+                    Position next=new Position(first ? event.getString("epoch") : epoch,event.getLong("next"));
                     listener.frame(data,history,event.optString("cwd",""),event.getBoolean("reset"),
-                            first,event.getBoolean("truncated"),ended);
+                            first,event.getBoolean("truncated"),ended,next);
                     first=false;
-                    cursor=event.getLong("next");
+                    epoch=next.epoch();
+                    cursor=next.cursor();
                     failures=0;
                     if (ended) return;
                 }

@@ -22,7 +22,39 @@ gpui::actions!(
     ]
 );
 
-pub(super) fn register(workspace: &mut Workspace) {
+// Publish only local folders, in the same order as Jeg's recent project picker.
+fn refresh_recent(workspace: &Workspace, cx: &mut Context<Workspace>) {
+    let db = workspace::WorkspaceDb::global(cx);
+    let fs = workspace.project().read(cx).fs().clone();
+    cx.spawn(async move |_, cx| {
+        cx.background_executor().timer(Duration::from_secs(2)).await;
+        let Ok(entries) = db.recent_project_workspaces(fs.as_ref()).await else {
+            return;
+        };
+        let roots = entries
+            .into_iter()
+            .filter(|entry| matches!(entry.location, workspace::SerializedWorkspaceLocation::Local))
+            .flat_map(|entry| entry.paths.paths().to_vec())
+            .collect::<Vec<_>>();
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(error) = mobile::publish_recent(roots) {
+                    log::warn!("Cannot publish mobile workspace folders: {error}");
+                }
+            })
+            .await;
+    })
+    .detach();
+}
+
+pub(super) fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    refresh_recent(workspace, cx);
+    cx.observe_window_activation(window, |workspace, window, cx| {
+        if window.is_window_active() {
+            refresh_recent(workspace, cx);
+        }
+    })
+    .detach();
     workspace.register_action(|workspace, _: &PairMobileDevice, window, cx| {
         let project = workspace.project().read(cx);
         let projects = if project.is_local() && !project.is_via_remote_server() {

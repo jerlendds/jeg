@@ -12,6 +12,19 @@ abstract class Remote implements AutoCloseable {
     abstract void send(String id, byte[] bytes) throws Exception;
     abstract void resize(String id, int rows, int cols) throws Exception;
     abstract List<String> list(String directory) throws Exception;
+    final String[] themeEntries(String directory,boolean extensions) throws Exception {
+        java.util.ArrayList<String> names=new java.util.ArrayList<>();
+        for(String entry:list(directory)) {
+            if(!entry.endsWith(extensions?"/":".json")) continue;
+            String name=extensions?entry.substring(0,entry.length()-1):entry;
+            if(name.isEmpty() || name.startsWith(".") || name.contains("/") || name.contains("\\")
+                    || name.chars().anyMatch(Character::isISOControl)) continue;
+            names.add(name);
+        }
+        return names.toArray(new String[0]);
+    }
+
+    abstract String uploadImage(byte[] bytes,String extension) throws Exception;
     abstract Document open(String path) throws Exception;
     @Override public abstract void close();
 

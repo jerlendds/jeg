@@ -1,0 +1,8 @@
+Jeg for Android uses terminal-emulator, terminal-view and the Android PTY JNI code
+from Termux v0.118.3, revision 5b657c6adf4304e5198951ce815fe0205dcac29c.
+Source: https://github.com/termux/termux-app
+See Termux.md, GPL-3.0-only.txt and Apache-2.0.txt for licensing.
+Jeg provides its own TerminalSession implementation and PTY adapters.
+
+The QR reader uses ZXing core 3.5.4, Copyright ZXing authors, Apache 2.0.
+Source: https://github.com/zxing/zxing

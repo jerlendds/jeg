@@ -35,6 +35,8 @@ final class TerminalPane implements TerminalSession.Client, TerminalViewClient {
     private volatile int generation;
     private volatile boolean attached;
     int token;
+    // Only advance alongside the emulator on the UI thread.
+    Direct.Position position;
 
     private static String rgb(int color) {
         return String.format(java.util.Locale.ROOT, "#%06x",color & 0xffffff);
@@ -108,6 +110,9 @@ final class TerminalPane implements TerminalSession.Client, TerminalViewClient {
     @Override public boolean local() { return connection == null; }
     private boolean current() { return token == host.page; }
 
+    // The system picker can stop the activity and suspend the direct stream.
+    private android.net.Uri pickedImage;
+
     void setAttached(boolean value) {
         if (!value) {
             generation++;
@@ -116,6 +121,12 @@ final class TerminalPane implements TerminalSession.Client, TerminalViewClient {
             if(controls!=null) { controls.control(); controls.alt(); }
         }
         attached = value;
+        if(pickedImage!=null) {
+            android.net.Uri uri=pickedImage;
+            pickedImage=null;
+            if(value && current()) pasteImage(uri);
+            else if(current()) host.toast("Terminal disconnected. Choose the image again.");
+        }
     }
 
     void unmount() {
@@ -126,6 +137,9 @@ final class TerminalPane implements TerminalSession.Client, TerminalViewClient {
         host.ui.removeCallbacks(resize);
         host.ui.removeCallbacks(persistFont);
         if(zoomed) saveFont();
+        // A retained grid must not keep the entire previous page alive.
+        if(connection instanceof Direct && view.getParent() instanceof ViewGroup parent)
+            parent.removeView(view);
     }
 
     void close() {
@@ -310,6 +324,66 @@ final class TerminalPane implements TerminalSession.Client, TerminalViewClient {
         view.handleKeyCode(code,mode);
     }
     void paste() { onPasteTextFromClipboard(session); }
+
+    void imageMenu() {
+        if(!attached) { host.toast("Wait for the terminal to connect."); return; }
+        host.dialog().setTitle(local()?"Paste image":"Send image to "+host.hostName)
+                .setItems(new String[]{"Paste clipboard image","Choose image…"},(dialog,index)->{
+                    if(!current()) return;
+                    if(index==1) { host.pickImage(); return; }
+                    view.post(this::pasteClipboardImage);
+                }).setNegativeButton("Cancel",null).show();
+    }
+
+    private void pasteClipboardImage() {
+        if(!current() || !attached) return;
+        ClipData clip=host.getSystemService(ClipboardManager.class).getPrimaryClip();
+        if(clip!=null && clip.getDescription().hasMimeType("image/*")) {
+            for(int i=0;i<clip.getItemCount();i++) {
+                android.net.Uri uri=clip.getItemAt(i).getUri();
+                if(uri!=null) { pasteImage(uri); return; }
+            }
+        }
+        host.toast("No clipboard image. Try Choose image.");
+    }
+
+    void imagePicked(android.net.Uri uri) {
+        if(!attached && connection instanceof Direct && !ended) {
+            pickedImage=uri;
+            return;
+        }
+        if(!attached) { host.toast("Terminal disconnected."); return; }
+        pasteImage(uri);
+    }
+
+    private boolean uploading;
+    private void pasteImage(android.net.Uri uri) {
+        if(uri==null || !"content".equals(uri.getScheme())) {
+            host.toast("Choose an image from an Android content provider.");
+            return;
+        }
+        if(uploading) { host.toast("An image is already uploading."); return; }
+        int page=token,version=generation;
+        uploading=true;
+        host.worker.execute(()->{
+            try {
+                if(page!=host.page || generation!=version) return;
+                String path=TerminalImage.store(host,connection,uri);
+                host.ui.post(()->{
+                    if(page!=host.page) return;
+                    if(version!=generation || !attached || ended) {
+                        host.toast("Terminal disconnected. Image saved at "+path);
+                        return;
+                    }
+                    session.getEmulator().paste(path);
+                });
+            } catch(Exception error) {
+                host.ui.post(()->{
+                    if(page==host.page) host.problem("Cannot paste image",error);
+                });
+            } finally { host.ui.post(()->uploading=false); }
+        });
+    }
 
     @Override public void onCopyTextToClipboard(TerminalSession source,String text) {
         if(current()) host.getSystemService(ClipboardManager.class)

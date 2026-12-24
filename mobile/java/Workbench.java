@@ -34,6 +34,8 @@ public class Workbench extends Activity {
     private Button connect, networkSettings;
     private TextView connectionStatus, terminalHeading, stackCount;
     private PopupWindow terminalMenu;
+    private TerminalDrawer drawer;
+    private int drawerRequest;
     private CommandPalette palette;
     private View keyboardTarget;
     Commands commands;
@@ -81,8 +83,26 @@ public class Workbench extends Activity {
     private TerminalPane livePane, localPane;
     private LinearLayout header;
     private Direct.Subscription subscription;
+    // UI-thread only. Retain decoded scrollback, never a log on disk.
+    private final LinkedHashMap<String,TerminalPane> recentPanes=new LinkedHashMap<>(4,0.75f,true);
+
+    private TerminalPane directPane(Direct connection,String address) {
+        TerminalPane pane=recentPanes.get(address);
+        if(pane==null || pane.connection!=connection) {
+            pane=new TerminalPane(this,prefs,connection,address);
+            recentPanes.put(address,pane);
+            if(recentPanes.size()>3) recentPanes.remove(recentPanes.keySet().iterator().next());
+        } else pane.recolor(appearance.active);
+        return pane;
+    }
+
+    private void reloadTerminal() {
+        recentPanes.remove(id);
+        terminal();
+    }
 
     void disconnect() {
+        recentPanes.clear();
         stopStream();
         store.disconnect();
         Remote old=daemon;
@@ -137,7 +157,7 @@ public class Workbench extends Activity {
         class Sink implements Direct.Listener {
             Direct.Subscription own;
             boolean current() { return page==pane.token && own==subscription; }
-            public void frame(byte[] bytes,int history,String cwd,boolean reset,boolean first,boolean truncated,boolean ended) throws Exception {
+            public void frame(byte[] bytes,int history,String cwd,boolean reset,boolean first,boolean truncated,boolean ended,Direct.Position next) throws Exception {
                 // Bound queued UI work even when the host produces a lot of output.
                 FutureTask<Void> apply=new FutureTask<>(()->{
                     if(!current()) return null;
@@ -148,8 +168,11 @@ public class Workbench extends Activity {
                     }
                     if(first || !cwd.isEmpty()) showDirectory(cwd);
                     if(first || bytes.length>0 || reset) pane.receive(bytes,history,reset);
-                    if(truncated) message("Older output is no longer available on the host.");
+                    if(truncated && pane.position!=null)
+                        toast("Some output was missed while disconnected.");
+                    pane.position=next;
                     if(ended) {
+                        recentPanes.remove(pane.target);
                         pane.setAttached(false);
                         terminalEnded();
                         message("Terminal ended. Open Sessions to select another one.");
@@ -178,7 +201,7 @@ public class Workbench extends Activity {
             }
         }
         Sink sink=new Sink();
-        subscription=sink.own=direct.new Subscription(pane.target,sink);
+        subscription=sink.own=direct.new Subscription(pane.target,sink,pane.position);
         subscription.start();
     }
 
@@ -287,7 +310,16 @@ public class Workbench extends Activity {
         startActivityForResult(new Intent(this,PreviewActivity.class),PREVIEW);
     }
 
-    private static final int PREVIEW=73;
+    private static final int PREVIEW=73, PICK_IMAGE=74;
+    private int imagePage=-1;
+
+    void pickImage() {
+        imagePage=page;
+        try {
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"),PICK_IMAGE);
+        } catch(ActivityNotFoundException e) { toast("No image picker available."); }
+    }
 
     private void showCommands() {
         if(palette!=null || isFinishing() || isDestroyed()) return;
@@ -360,6 +392,7 @@ public class Workbench extends Activity {
         super.onContextMenuClosed(menu);
     }
     @Override public void onBackPressed() {
+        if(drawer!=null && drawer.close()) return;
         if(livePane!=null && livePane.hidePad()) return;
         if(back==null) finish(); else back.run();
     }
@@ -404,13 +437,13 @@ public class Workbench extends Activity {
         bg.setColor(color); bg.setCornerRadius(dp(radius));
         return bg;
     }
-    private void touch(View v, int color, int accent) {
+    void touch(View v, int color, int accent) {
         v.setStateListAnimator(null);
         v.setBackground(new android.graphics.drawable.RippleDrawable(
-                android.content.res.ColorStateList.valueOf(0x33000000 | (accent & 0xffffff)),surface(color,10),null));
+                android.content.res.ColorStateList.valueOf(0x33000000 | (accent & 0xffffff)),surface(color,14),null));
         v.setMinimumHeight(dp(48));
     }
-    private ImageButton icon(int image, String description, Runnable action) {
+    ImageButton icon(int image, String description, Runnable action) {
         ImageButton b = new ImageButton(this);
         b.setImageResource(image); b.setContentDescription(description); b.setTooltipText(description);
         b.setMinimumWidth(dp(48)); b.setPadding(dp(12),dp(12),dp(12),dp(12));
@@ -423,6 +456,7 @@ public class Workbench extends Activity {
     }
     Button button(String name, Runnable action) {
         Button b = new Button(this);
+        b.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
         b.setText(name); b.setAllCaps(false); b.setTextSize(14);
         b.setMinWidth(0); b.setMinimumWidth(dp(48));
         style(p->styleButton(b,p));
@@ -445,7 +479,7 @@ public class Workbench extends Activity {
         style(p->{
             f.setTextColor(p.get("foreground")); f.setHintTextColor(p.get("muted"));
             Appearance.styleInput(f,p);
-            android.graphics.drawable.GradientDrawable shape=surface(p.get("surface"),10);
+            android.graphics.drawable.GradientDrawable shape=surface(p.get("surface"),14);
             shape.setStroke(dp(1),p.get("input"));
             f.setBackground(shape); f.setPadding(dp(14),dp(12),dp(14),dp(12));
         });
@@ -463,9 +497,9 @@ public class Workbench extends Activity {
         if(terminalMenu!=null) terminalMenu.dismiss();
         page++; back=previous; connectionStatus=null; terminalHeading=null; stackCount=null; connect=null;
         styles.clear();
-        body = column();
+        body = new CommandPalette.Page(this,this::showCommands);
         commands=pageCommands(screen);
-        LinearLayout bar = header = new CommandPalette.Header(this,this::showCommands);
+        LinearLayout bar = header = row();
         bar.setGravity(Gravity.CENTER_VERTICAL);
         style(p->{
             body.setBackgroundColor(previous==null?p.terminalBackground:p.get("background"));
@@ -478,7 +512,8 @@ public class Workbench extends Activity {
             TextView heading=label(title,"foreground");
             heading.setSingleLine();
             heading.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
-            heading.setTextSize(17);
+            heading.setTextSize(19);
+            heading.setLetterSpacing(-.025f);
             heading.setTypeface(Typeface.DEFAULT_BOLD);
             fill(bar,heading);
             body.addView(divider(),-1,dp(1));
@@ -492,7 +527,12 @@ public class Workbench extends Activity {
         });
         networkSettings.setVisibility(View.GONE);
         body.addView(networkSettings);
-        setContentView(body);
+        drawer=null;
+        if(screen==Screen.TERMINAL) {
+            drawer=new TerminalDrawer(this,body,this::refreshDrawer,this::settings,
+                    daemon instanceof Direct direct ? ()->{drawer.close(); chooseFolder(direct);} : null);
+        }
+        setContentView(drawer==null?body:drawer);
         return body;
     }
     boolean hasInternetPermission() {
@@ -509,6 +549,7 @@ public class Workbench extends Activity {
         boolean needsPairing=e instanceof Direct.Failure failure &&
                 (failure.code.equals("revoked") || failure.code.equals("identity"));
         if(needsPairing && !operation.equals("Cannot connect") && !operation.equals("Cannot pair")) {
+            recentPanes.clear();
             if(daemon instanceof Direct && hostName.equals(store.lastHost())) store.disconnect();
         }
         boolean denied = Problems.socketDenied(e) || (operation.equals("Cannot connect") && !hasInternetPermission());
@@ -543,6 +584,12 @@ public class Workbench extends Activity {
     private void clearKey() { if (key != null) Arrays.fill(key, (byte)0); key = null; }
     @Override protected void onActivityResult(int req, int result, Intent data) {
         super.onActivityResult(req, result, data);
+        if(req==PICK_IMAGE) {
+            if(result==RESULT_OK && data!=null && imagePage==page && livePane!=null)
+                livePane.imagePicked(data.getData());
+            imagePage=-1;
+            return;
+        }
         if(req==PREVIEW) {
             if(result==RESULT_OK) editor();
             return;
@@ -685,6 +732,7 @@ public class Workbench extends Activity {
                         if (page!=token) { new Thread(next::close).start(); return; }
                         Remote old=daemon;
                         store.disconnect();
+                        recentPanes.clear();
                         daemon=next; hostName=values[0]; activeEndpoint=endpoint; id=null; root=null;
                         if(old!=null) worker.execute(old::close);
                         sessions();
@@ -729,62 +777,111 @@ public class Workbench extends Activity {
     }
 
     private void switchSession() {
-        if(daemon!=null) { sessions(); return; }
-        dialog().setTitle("Sessions")
-                .setItems(new String[]{"Android shell  ·  This device","Connect a computer"},(d,i)->{
-                    if(i==1) settings();
-                }).show();
+        if(drawer!=null) drawer.show();
+        else if(daemon!=null) sessions();
+        else { terminal(); drawer.show(); }
+    }
+
+    private record Shell(String address,String cwd,String process) {
+        String title() { return process.trim().isEmpty()?address:process+"  ·  "+address; }
+    }
+
+    private static List<Shell> shells(Remote source) throws Exception {
+        JSONArray rows=source.sessions();
+        List<Shell> result=new ArrayList<>();
+        for(int i=0;i<rows.length();i++) {
+            JSONObject row=rows.getJSONObject(i);
+            if(running(row)) result.add(new Shell(row.getString("address"),row.getString("cwd"),
+                    row.optString("process")));
+        }
+        return result;
+    }
+
+    private void selectShell(Shell shell) {
+        String address=shell==null?null:shell.address();
+        if(drawer!=null && Objects.equals(id,address) && !livePane.finished()) {
+            drawer.close();
+            return;
+        }
+        chooseSession(address,shell==null?null:shell.cwd());
+    }
+
+    private void drawShells(TerminalDrawer panel,List<Shell> rows,String message) {
+        panel.reset();
+        panel.caption("This device");
+        panel.add("Android shell",Build.MODEL,id==null,true,()->selectShell(null));
+        if(daemon==null) return;
+        panel.caption(hostName);
+        for(Shell shell:rows)
+            panel.add(shell.title(),shell.cwd(),shell.address().equals(id),false,()->selectShell(shell));
+        if(!message.isEmpty()) panel.caption(message);
+    }
+
+    private void refreshDrawer() {
+        TerminalDrawer panel=drawer;
+        Remote source=daemon;
+        int request=++drawerRequest;
+        drawShells(panel,Collections.emptyList(),"Loading terminals…");
+        if(source==null) return;
+        worker.execute(()->{
+            try {
+                List<Shell> rows=shells(source);
+                ui.post(()->{
+                    if(panel!=drawer || request!=drawerRequest || source!=daemon || isDestroyed()) return;
+                    remoteSessions=rows.size();
+                    updateCount();
+                    drawShells(panel,rows,rows.isEmpty()?"No running terminals":"");
+                });
+            } catch(Exception error) {
+                ui.post(()->{
+                    if(panel==drawer && request==drawerRequest && source==daemon && !isDestroyed())
+                        drawShells(panel,Collections.emptyList(),Problems.describe(error));
+                });
+            }
+        });
     }
 
     private void sessions() {
-        open(Screen.SESSIONS,"Sessions  /  "+hostName, this::terminal);
+        open(Screen.SESSIONS,"Terminals  /  "+hostName, this::terminal);
         commands.navigate("Terminal: Refresh sessions","reload list",this::sessions);
-        if (daemon instanceof Direct direct) headerButton("+ Terminal", () -> chooseFolder(direct));
+        if (daemon instanceof Direct direct) header.addView(primary("+ Terminal", () -> chooseFolder(direct)));
         LinearLayout actions=row();
+        actions.setPadding(dp(10),dp(8),dp(10),dp(8));
         fill(actions,button("Files",this::browse));
         fill(actions,button("Settings",this::settings));
         fill(actions,button("Refresh",this::sessions));
         body.addView(actions);
         message("Loading live terminals…");
+        Remote source=daemon;
         async("Cannot list sessions", () -> {
-            JSONArray rows = daemon.sessions();
-            List<String> names = new ArrayList<>(), ids = new ArrayList<>(), paths = new ArrayList<>();
-            for (int i=0; i<rows.length(); i++) {
-                JSONObject row = rows.getJSONObject(i);
-                if(!running(row)) continue;
-                ids.add(row.getString("address")); paths.add(row.getString("cwd"));
-                names.add(row.getString("address")+"   "+row.optString("process")+"\n"+row.getString("cwd"));
-            }
+            List<Shell> rows=shells(source);
             return () -> {
-                message(names.isEmpty() ? (daemon instanceof Direct ?
+                message(rows.isEmpty() ? (daemon instanceof Direct ?
                         "Tap + Terminal to start a shell, or open Files to pick a folder." :
                         "Open a service terminal in Jeg, then refresh.") : "");
-                remoteSessions=names.size();
-                names.add("Android shell  ·  This device");
-                choices(names,i->{
-                    if(i<ids.size()) chooseSession(ids.get(i),paths.get(i));
-                    else {
-                        id=null; root=null;
-                        if(daemon instanceof Direct) store.remember(hostName,null);
-                        terminal();
+                remoteSessions=rows.size();
+                rows.add(null);
+                ListView list=new ListView(this);
+                list.setPadding(dp(12),dp(4),dp(12),dp(12));
+                list.setDivider(null);
+                list.setDividerHeight(dp(6));
+                ArrayAdapter<Shell> adapter=new ArrayAdapter<Shell>(this,0,rows) {
+                    @Override public View getView(int index,View recycled,ViewGroup parent) {
+                        Shell shell=getItem(index);
+                        return TerminalDrawer.entry(Workbench.this,shell==null?"Android shell":shell.title(),
+                                shell==null?"This device":shell.cwd(),
+                                Objects.equals(id,shell==null?null:shell.address()),shell==null,()->selectShell(shell));
                     }
-                });
+                };
+                list.setAdapter(adapter);
+                style(p->adapter.notifyDataSetChanged());
+                fill(body,list);
             };
         });
     }
 
     private void chooseFolder(Direct direct) {
-        async("Cannot list locations", () -> {
-            LinkedHashSet<String> places=new LinkedHashSet<>();
-            if(root!=null) places.add(root);
-            places.addAll(direct.locations());
-            String[] names=places.toArray(new String[0]);
-            return () -> dialog()
-                    .setTitle("New terminal in…")
-                    .setItems(names,(d,i)->openShell(direct,names[i]))
-                    .setNeutralButton("Browse", (d,w)->browse())
-                    .setNegativeButton("Cancel",null).show();
-        });
+        new FolderPicker(this,direct,root,true,path->openShell(direct,path)).show();
     }
 
     private boolean starting;
@@ -851,22 +948,21 @@ public class Workbench extends Activity {
 
     private void terminalHeader(boolean remote,TerminalPane pane) {
         header.setPadding(dp(2),dp(4),dp(2),dp(4));
-        header.addView(icon(R.drawable.back,remote?"Back to sessions":"Connections",
-                remote?this::sessions:this::settings));
+        header.addView(icon(R.drawable.sidebar,"Show terminals",this::switchSession));
         LinearLayout center=column();
-        center.setGravity(Gravity.CENTER);
+        center.setGravity(Gravity.CENTER_VERTICAL);
         terminalHeading=label("","foreground");
-        terminalHeading.setTextSize(15);
+        terminalHeading.setTextSize(17);
         terminalHeading.setTypeface(Typeface.DEFAULT_BOLD);
         terminalHeading.setPadding(dp(3),0,dp(3),dp(3));
-        terminalHeading.setGravity(Gravity.CENTER);
+        terminalHeading.setGravity(Gravity.START);
         terminalHeading.setSingleLine();
         terminalHeading.setEllipsize(android.text.TextUtils.TruncateAt.END);
         terminalTitle(null);
         center.addView(terminalHeading,-1,-2);
         connectionStatus=label(remote?"Attaching  ·  "+hostName:"Local  ·  "+Build.MODEL,"muted");
         connectionStatus.setPadding(dp(2),0,dp(2),0);
-        connectionStatus.setGravity(Gravity.CENTER);
+        connectionStatus.setGravity(Gravity.START);
         connectionStatus.setSingleLine();
         connectionStatus.setTextSize(12);
         connectionStatus.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
@@ -893,6 +989,7 @@ public class Workbench extends Activity {
         sessions.setOnClickListener(v->switchSession());
         sessions.setTooltipText("Sessions");
         header.addView(sessions);
+        header.addView(icon(R.drawable.commands,"Command palette",this::showCommands));
         ImageButton more=icon(R.drawable.more,"Terminal menu",()->{});
         more.setOnClickListener(v->showTerminalMenu(v,pane));
         header.addView(more);
@@ -932,7 +1029,7 @@ public class Workbench extends Activity {
         item.add(R.drawable.editor,"Edit view.js",this::editor);
         item.add(R.drawable.folder,"Browse files",this::browse);
         item.add(R.drawable.settings,"LAN settings",this::settings);
-        if(!pane.local()) item.add(R.drawable.retry,"Reload terminal",this::terminal);
+        if(!pane.local()) item.add(R.drawable.retry,"Reload terminal",this::reloadTerminal);
         item.add(R.drawable.terminal,"Reset text size",pane::resetFont);
         TextView grid=new TextView(this);
         grid.setText(pane.dimensions());
@@ -947,7 +1044,8 @@ public class Workbench extends Activity {
         boolean remote=id!=null && daemon!=null;
         if(!remote && (localPane==null || localPane.finished()))
             localPane=new TerminalPane(this,prefs,null,null);
-        TerminalPane pane=remote ? new TerminalPane(this,prefs,daemon,id) : localPane;
+        TerminalPane pane=!remote ? localPane : daemon instanceof Direct direct
+                ? directPane(direct,id) : new TerminalPane(this,prefs,daemon,id);
         livePane=pane;
         terminalHeader(remote,pane);
         pane.mount(body);
@@ -957,7 +1055,7 @@ public class Workbench extends Activity {
         commands.add("Terminal: Zoom out","font smaller decrease text size",()->pane.onScale(1/1.15f));
         commands.add("Terminal: Show arrow keys","direction pad cursor",pane::showPad);
         commands.add("Terminal: Show keyboard","type input ime",pane::keyboard);
-        if(remote) commands.navigate("Terminal: Reload terminal","refresh reconnect",this::terminal);
+        if(remote) commands.navigate("Terminal: Reload terminal","refresh reconnect",this::reloadTerminal);
         if(remote) {
             if(daemon instanceof Direct) pane.view.post(()->watch(pane));
             else pane.view.post(()->poll(pane,-1,0));

@@ -90,6 +90,9 @@ enum Command {
     ReadFile {
         path: String,
     },
+    PasteImage {
+        data: String,
+    },
     SaveFile {
         path: String,
         revision: String,
@@ -255,7 +258,30 @@ fn execute(service: &Service, cmd: Command) -> Result<Value> {
             linux::Client.call(Request::Resize(id, rows, cols))?;
             Ok(json!({}))
         }
-        Command::Locations => Ok(json!({"paths":service.projects})),
+        Command::PasteImage { data } => {
+            use std::io::Write;
+            let bytes = B64.decode(data)?;
+            ensure!(bytes.len() <= 2 * 1024 * 1024, "image exceeds 2 MiB");
+            let extension = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                ".png"
+            } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+                ".jpg"
+            } else {
+                anyhow::bail!("expected PNG or JPEG");
+            };
+            // Keep the owner-only file available after the TUI receives its path.
+            let mut image = tempfile::Builder::new()
+                .prefix("jeg-image-")
+                .suffix(extension)
+                .tempfile_in("/tmp")?;
+            image.write_all(&bytes)?;
+            let (_, path) = image.keep()?;
+            Ok(json!({"path":path}))
+        }
+        Command::Locations => Ok(json!({
+            "paths":service.projects,
+            "recent":linux::mobile::recent_folders().unwrap_or_default(),
+        })),
         Command::Files { path } => service.files.list(&path),
         Command::ReadFile { path } => service.files.text(&path, None),
         Command::SaveFile {

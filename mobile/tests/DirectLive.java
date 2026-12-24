@@ -82,13 +82,22 @@ public class DirectLive {
         CountDownLatch attached=new CountDownLatch(1), moved=new CountDownLatch(1),
                 color=new CountDownLatch(1), ended=new CountDownLatch(1);
         AtomicReference<Exception> failure=new AtomicReference<>();
+        AtomicReference<Direct.Position> checkpoint=new AtomicReference<>();
+        CountDownLatch continued=new CountDownLatch(1), beyondReplay=new CountDownLatch(1);
         Direct.Listener sink=new Direct.Listener() {
             private final StringBuilder live=new StringBuilder();
-            public void frame(byte[] data,int history,String cwd,boolean reset,boolean first,boolean lost,boolean closed) {
+            public void frame(byte[] data,int history,String cwd,boolean reset,boolean first,boolean lost,boolean closed,Direct.Position position) {
+                if(first && checkpoint.get()!=null) {
+                    if(reset || lost || position.cursor()-data.length!=checkpoint.get().cursor())
+                        failure.set(new IOException("Unexpected replay on resume"));
+                    continued.countDown();
+                }
+                checkpoint.set(position);
                 if(first && reset && folder.toString().equals(cwd)) attached.countDown();
                 if(folder.getParent().toString().equals(cwd)) moved.countDown();
                 live.append(new String(data,history,data.length-history,StandardCharsets.UTF_8));
                 if(live.indexOf("xterm-256color/truecolor")>=0) color.countDown();
+                if(live.indexOf("cache-ready")>=0) beyondReplay.countDown();
                 if(closed) ended.countDown();
             }
             public void failed(Exception error) { failure.set(error); }
@@ -100,6 +109,14 @@ public class DirectLive {
             client.send(address,"cd .. && echo \"$TERM/$COLORTERM\"\r");
             assert color.await(4,TimeUnit.SECONDS) : failure.get();
             assert moved.await(4,TimeUnit.SECONDS) : failure.get();
+            // Exceed the 256 KiB host history while the phone is attached.
+            client.send(address,"for i in 1 2 3 4 5; do head -c 65536 /dev/zero; sleep 0.1; done; echo cache-''ready\r");
+            assert beyondReplay.await(6,TimeUnit.SECONDS) : failure.get();
+            assert checkpoint.get().cursor()>256*1024;
+        }
+        try (Direct.Subscription stream=client.new Subscription(address,sink,checkpoint.get())) {
+            stream.start();
+            assert continued.await(4,TimeUnit.SECONDS) : failure.get();
             client.send(address,"exit\r");
             assert ended.await(4,TimeUnit.SECONDS) : failure.get();
         }
@@ -131,7 +148,44 @@ public class DirectLive {
                 assert d.sessions().getJSONObject(0).getString("address").equals(id);
                 assert d.locations().contains(project.toString());
                 assert d.locations().contains("/");
+                assert d.places().recent().isEmpty();
+                Path recent=home.resolve("mobile-recent.json");
+                Path extra=Files.createDirectory(project.getParent().resolve("other workspace"));
+                Files.writeString(recent,new org.json.JSONArray(List.of(extra.toString(),project.toString())).toString());
+                assert d.places().recent().equals(List.of(extra.toString(),project.toString()));
+                assert d.places().shortcuts().contains("/");
+                Files.writeString(recent,"[]");
+                assert d.places().recent().isEmpty();
+                System.out.println("Live workspace ordering and location fallbacks passed");
                 assert d.list(project.resolve("..").toString()).contains("sibling.txt");
+                Path extensions=project.resolve(".local/share/zed/extensions/installed");
+                Path themes=Files.createDirectories(extensions.resolve("skies/themes"));
+                Files.writeString(extensions.resolve("index.json"),"{}");
+                Files.writeString(themes.resolve("README.md"),"ignored");
+                String family="{\"themes\":[{\"name\":\"Night\",\"appearance\":\"dark\",\"style\":{}}]}";
+                Files.writeString(themes.resolve("Night Sky.json"),family);
+                assert java.util.Arrays.equals(d.themeEntries(extensions.toString(),true),new String[]{"skies"});
+                String[] choices=d.themeEntries(themes.toString(),false);
+                assert java.util.Arrays.equals(choices,new String[]{"Night Sky.json"});
+                assert d.open(themes.resolve(choices[0]).toString()).text.equals(family);
+                System.out.println("Remote Zed extension and theme selection passed");
+                byte[] png=java.util.Base64.getDecoder().decode(
+                        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+                Path image=Path.of(d.uploadImage(png,"png"));
+                try {
+                    assert image.toString().matches("/tmp/jeg-image-[a-zA-Z0-9_-]+[.]png");
+                    assert java.util.Arrays.equals(png,Files.readAllBytes(image));
+                    assert Files.getPosixFilePermissions(image).equals(
+                            java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+                } finally { Files.delete(image); }
+                byte[] large=Arrays.copyOf(png,2*1024*1024);
+                Arrays.fill(large,png.length,large.length,(byte)0x83);
+                Path full=Path.of(d.uploadImage(large,"png"));
+                try {
+                    assert Arrays.equals(large,Files.readAllBytes(full));
+                    assert d.locations().contains("/");
+                } finally { Files.delete(full); }
+                System.out.println("Private image upload and 2 MiB transfer passed");
                 Remote.Document original=d.open(path);
                 assert original.text.equals("original");
                 String revision=d.save(path,original.revision,"phone edit ✓");
@@ -151,7 +205,7 @@ public class DirectLive {
                 AtomicReference<Exception> error=new AtomicReference<>();
                 StringBuilder output=new StringBuilder();
                 Direct.Listener reader=new Direct.Listener() {
-                    public void frame(byte[] data,int history,String cwd,boolean reset,boolean first,boolean lost,boolean ended) {
+                    public void frame(byte[] data,int history,String cwd,boolean reset,boolean first,boolean lost,boolean ended,Direct.Position position) {
                         if(reset) output.setLength(0);
                         output.append(new String(data,StandardCharsets.UTF_8));
                         if(output.indexOf("ready")!=-1) attached.countDown();

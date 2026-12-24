@@ -203,6 +203,30 @@ final class Jegd extends Remote {
         return path.replace("\\", "\\\\").replace("*", "\\*").replace("?", "\\?");
     }
 
+    @Override String uploadImage(byte[] bytes,String extension) throws Exception {
+        ChannelSftp sftp=files("/tmp");
+        String folder="/tmp/jeg-image-"+UUID.randomUUID();
+        String path=folder+"/image."+extension;
+        try {
+            sftp.mkdir(folder);
+            try {
+                sftp.chmod(0700,folder);
+                sftp.put(new ByteArrayInputStream(bytes),path);
+                return path;
+            } catch(Exception error) {
+                try { sftp.rm(path); } catch(SftpException ignored) {}
+                try { sftp.rmdir(folder); } catch(SftpException ignored) {}
+                throw error;
+            }
+        } finally { sftp.disconnect(); }
+    }
+
+    String homeDirectory() throws Exception {
+        ChannelSftp sftp=files("/");
+        try { return sftp.getHome(); }
+        finally { sftp.disconnect(); }
+    }
+
     @Override List<String> list(String path) throws Exception {
         ChannelSftp sftp = files(path);
         try {

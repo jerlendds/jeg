@@ -156,7 +156,17 @@ final class Appearance implements AutoCloseable {
 
     void commands(Commands commands) {
         commands.add("Appearance: Change theme","colors palette light dark system settings",this::show);
+        if(supportsRemote()) commands.add("Appearance: Import from desktop Zed","remote theme extension",this::importRemote);
         commands.add("Appearance: Import JSON theme","colors file zed",this::browse);
+    }
+
+    boolean supportsRemote() { return host instanceof Workbench; }
+
+    void importRemote() {
+        Workbench workbench=(Workbench)host;
+        Remote connection=workbench.daemon;
+        if(connection==null) { toast("Connect to your Linux desktop first."); return; }
+        new RemoteThemes(workbench,connection).start();
     }
 
     void show() {

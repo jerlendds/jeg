@@ -217,7 +217,7 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     alerts::register(workspace, window, cx);
     #[cfg(target_os = "linux")]
     {
-        mobile::register(workspace);
+        mobile::register(workspace, window, cx);
         daemon::register(workspace, cx);
     }
     commands::register(workspace);

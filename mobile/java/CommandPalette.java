@@ -23,16 +23,15 @@ import dev.jeg.mobile.ThemeFiles.Palette;
 
 /** A separate input window keeps search text out of the PTY and the editor. */
 final class CommandPalette extends Dialog {
-    /** Only the app header watches for a pull. Touches in the grid, document
-     *  and system status bar keep their normal handlers. */
-    static final class Header extends LinearLayout {
+    /** Watch the bottom of the visible page, including when the IME is up. */
+    static final class Page extends LinearLayout {
         private final Runnable open;
         private final int slop;
-        private float x,y,distance;
-        private boolean tracking;
+        private final CommandSwipe swipe=new CommandSwipe();
 
-        Header(Context host,Runnable open) {
+        Page(Context host,Runnable open) {
             super(host);
+            setOrientation(VERTICAL);
             this.open=open;
             slop=ViewConfiguration.get(host).getScaledTouchSlop();
         }
@@ -40,30 +39,25 @@ final class CommandPalette extends Dialog {
         @Override public boolean dispatchTouchEvent(MotionEvent event) {
             int action=event.getActionMasked();
             if(action==MotionEvent.ACTION_DOWN) {
-                x=event.getX(); y=event.getY();
-                tracking=Math.abs(x-getWidth()/2f)<=getWidth()*.20f;
-                float density=getResources().getDisplayMetrics().density;
-                distance=Math.max(112*density,Math.min(184*density,getRootView().getHeight()*.2f));
+                swipe.start(event.getX(),event.getY(),getWidth(),getHeight(),
+                        getResources().getDisplayMetrics().density,slop);
             } else if(action==MotionEvent.ACTION_CANCEL || event.getPointerCount()!=1) {
-                tracking=false;
-            } else if(tracking) {
-                float dy=event.getY()-y, dx=Math.abs(event.getX()-x);
-                if(dy < -slop || (dx>2*slop && dx>dy*.65f)) tracking=false;
-                if(action==MotionEvent.ACTION_UP) {
-                    boolean accepted=tracking && dy>=distance;
-                    tracking=false;
-                    if(accepted) {
-                        MotionEvent cancel=MotionEvent.obtain(event);
-                        cancel.setAction(MotionEvent.ACTION_CANCEL);
-                        super.dispatchTouchEvent(cancel);
-                        cancel.recycle();
-                        performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-                        open.run();
-                        return true;
-                    }
+                swipe.cancel();
+            } else if(swipe.tracking()) {
+                boolean wasClaimed=swipe.claimed();
+                boolean ready=swipe.move(event.getX(),event.getY());
+                if(!wasClaimed && swipe.claimed()) {
+                    MotionEvent cancel=MotionEvent.obtain(event);
+                    cancel.setAction(MotionEvent.ACTION_CANCEL);
+                    super.dispatchTouchEvent(cancel);
+                    cancel.recycle();
+                }
+                if(ready && action==MotionEvent.ACTION_UP) {
+                    performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                    open.run();
                 }
             }
-            return super.dispatchTouchEvent(event) || tracking;
+            return swipe.claimed() || super.dispatchTouchEvent(event) || swipe.tracking();
         }
     }
 

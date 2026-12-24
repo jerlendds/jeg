@@ -253,7 +253,7 @@ public final class TerminalUi extends Instrumentation {
                         : cancel ? MotionEvent.ACTION_CANCEL : MotionEvent.ACTION_UP;
                 MotionEvent motion=MotionEvent.obtain(now,now+45*i,action,
                         origin[0]+(start+(end-start)*i/10)*content.getWidth(),
-                        origin[1]+(28+distance*i/10f)*density,0);
+                        origin[1]+(distance<0 ? content.getHeight()-28*density : 28*density)+distance*i/10f*density,0);
                 motion.setSource(InputDevice.SOURCE_TOUCHSCREEN);
                 activity.dispatchTouchEvent(motion);
                 motion.recycle();
@@ -276,8 +276,8 @@ public final class TerminalUi extends Instrumentation {
         return field!=null && "Select a command…".equals(String.valueOf(field.getHint())) ? field : null;
     }
 
-    private void pullCommands() {
-        drag(.5f,.52f,222,false);
+    private void swipeUpCommands() {
+        drag(.5f,.52f,-84,false);
         await("command drawer",()->query()!=null && query().hasWindowFocus() && query().hasFocus());
     }
 
@@ -297,17 +297,18 @@ public final class TerminalUi extends Instrumentation {
         check(android.os.Build.VERSION.SDK_INT>=29,"Palette instrumentation needs Android 10+");
         TerminalEmulator same=ui(this::grid);
         int rows=ui(()->grid().mRows),cols=ui(()->grid().mColumns);
-        drag(.5f,.5f,60,false);
-        drag(.22f,.22f,245,false);
-        drag(.5f,.97f,204,false);
-        drag(.5f,.5f,250,true);
-        check(ui(()->query()==null),"Short, side, diagonal or cancelled pull opened commands");
+        drag(.5f,.5f,222,false); // Former title-bar gesture
+        drag(.5f,.5f,-24,false);
+        drag(.22f,.22f,-245,false);
+        drag(.5f,.97f,-204,false);
+        drag(.5f,.5f,-250,true);
+        check(ui(()->query()==null),"Downward, short, side, diagonal or cancelled swipe opened commands");
         java.util.List<Integer> changes=new java.util.ArrayList<>();
         View.OnLayoutChangeListener resize=(v,l,t,r,b,ol,ot,or,ob)->{
             if(b-t!=ob-ot) changes.add(b-t);
         };
         ui(()->{terminal.addOnLayoutChangeListener(resize);return true;});
-        pullCommands();
+        swipeUpCommands();
         filter("no_such_entry",0);
         check(ui(()->otherWindow(TextView.class,"No matching commands")!=null),"Missing empty state");
         // Dispatch this pair through the dialog synchronously. An injected
@@ -363,22 +364,22 @@ public final class TerminalUi extends Instrumentation {
         SystemClock.sleep(360);
         ui(()->{terminal.removeOnLayoutChangeListener(resize);return true;});
         check(changes.isEmpty(),"Opening or closing the palette resized the terminal "+changes);
-        results.append("Command pull + filter + selection + IME + shortcut + cancel  ");
+        results.append("Command swipe + filter + selection + IME + shortcut + cancel  ");
         if(!expected.equals("local")) return;
-        pullCommands();
+        swipeUpCommands();
         filter("edit",1);
         sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER);
         await("open editor by command",()->find(root(),EditText.class,"import")!=null && activity.hasWindowFocus());
         EditText code=ui(()->(EditText)find(root(),EditText.class,"import"));
         ui(()->{code.append("// unsaved command test");code.setSelection(4,8);return true;});
-        pullCommands();
+        swipeUpCommands();
         filter("return",1);
         sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER);
         await("discard warning",()->otherWindow(Button.class,"Keep editing")!=null);
         ui(()->otherWindow(Button.class,"Keep editing").performClick());
         await("unsaved buffer",()->code.hasWindowFocus() && code.getSelectionStart()==4 &&
                 code.getSelectionEnd()==8 && code.getText().toString().endsWith("// unsaved command test"));
-        pullCommands();
+        swipeUpCommands();
         filter("return",1);
         sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER);
         await("discard command fixture",()->otherWindow(Button.class,"Discard")!=null);
@@ -443,6 +444,18 @@ public final class TerminalUi extends Instrumentation {
             pinch(false);
             await("pinch",()->grid().mColumns>larger);
             checkSize();
+            if(local) {
+                drag(.01f,.70f,0,false);
+                await("terminal drawer",()->{
+                    View title=find(root(),TextView.class,"Terminals");
+                    return title!=null && title.isShown() && title.getParent().getParent() instanceof View panel
+                            && panel.getTranslationX()==0;
+                });
+                drag(.65f,.04f,0,false);
+                await("drawer dismissed",()->!find(root(),TextView.class,"Terminals").isShown());
+                check(ui(()->terminal.isAttachedToWindow()),"Drawer replaced terminal");
+                results.append("drawer  ");
+            }
             if(local && checkCommands) commandCheck();
             if(local && checkAppearance) {
                 command("printf '\\033[2J\\033[H\\033[38;2;249;145;65;48;2;19;83;151mRGB_TEST██\\033[0m\\n'");

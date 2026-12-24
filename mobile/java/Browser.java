@@ -17,14 +17,8 @@ final class Browser {
 
     void start() {
         if (terminalDirectory!=null) visit(terminalDirectory);
-        else if (connection instanceof Direct direct) {
-            host.open(Workbench.Screen.FILES,"Locations",host::terminal);
-            host.message("Loading locations…");
-            host.async("Cannot list locations",()->{
-                List<String> places=direct.locations();
-                return ()->{host.message("");host.choices(places,i->visit(places.get(i)));};
-            });
-        } else visit("/");
+        else if(connection instanceof Direct) places();
+        else visit("/");
     }
 
     private void visit(String path) {
@@ -34,14 +28,7 @@ final class Browser {
 
     private void places() {
         if(!(connection instanceof Direct direct)) {visit("/");return;}
-        host.async("Cannot list locations",()->{
-            LinkedHashSet<String> values=new LinkedHashSet<>();
-            if(terminalDirectory!=null) values.add(terminalDirectory);
-            values.addAll(direct.locations());
-            String[] paths=values.toArray(new String[0]);
-            return ()->host.dialog().setTitle("Locations")
-                    .setItems(paths,(dialog,i)->visit(paths[i])).setNegativeButton("Cancel",null).show();
-        });
+        new FolderPicker(host,direct,history.isEmpty()?terminalDirectory:history.peek(),false,this::visit).show();
     }
 
     private void show() {
