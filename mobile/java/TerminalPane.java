@@ -5,7 +5,7 @@ import android.content.ClipboardManager;
 import android.content.SharedPreferences;
 import android.util.TypedValue;
 import android.view.*;
-import android.view.inputmethod.InputMethodManager;
+import android.view.inputmethod.*;
 import android.widget.*;
 import com.termux.terminal.*;
 import com.termux.view.TerminalView;
@@ -71,7 +71,31 @@ final class TerminalPane implements TerminalSession.Client, TerminalViewClient {
         this.prefs = prefs;
         this.connection = connection;
         this.target = target;
-        view = new TerminalView(host, null);
+        view = new TerminalView(host, null) {
+            @Override public InputConnection onCreateInputConnection(EditorInfo editor) {
+                InputConnection base=super.onCreateInputConnection(editor);
+                if(base==null) return null;
+                // TYPE_NULL requests raw keys and can disable the keyboard's
+                // rich clipboard even when contentMimeTypes is present.
+                editor.inputType=android.text.InputType.TYPE_CLASS_TEXT
+                        | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                        | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE;
+                editor.imeOptions|=EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING | EditorInfo.IME_ACTION_NONE;
+                editor.contentMimeTypes=new String[]{"image/*"};
+                return new InputConnectionWrapper(base,false) {
+                    @Override public boolean commitContent(InputContentInfo content,int flags,android.os.Bundle opts) {
+                        if(!content.getDescription().hasMimeType("image/*")) return false;
+                        boolean grant=(flags & INPUT_CONTENT_GRANT_READ_URI_PERMISSION)!=0;
+                        return pasteImage(content.getContentUri(),grant?content:null);
+                    }
+                    @Override public boolean performContextMenuAction(int action) {
+                        if(action!=android.R.id.paste) return super.performContextMenuAction(action);
+                        TerminalPane.this.paste();
+                        return true;
+                    }
+                };
+            }
+        };
         view.setTerminalViewClient(this);
         view.setFocusable(true);
         view.setFocusableInTouchMode(true);
@@ -113,23 +137,34 @@ final class TerminalPane implements TerminalSession.Client, TerminalViewClient {
     // The system picker can stop the activity and suspend the direct stream.
     private android.net.Uri pickedImage;
 
+    boolean isAttached() { return attached; }
+
     void setAttached(boolean value) {
         if (!value) {
             generation++;
             pending.reset();
             sending = false;
-            if(controls!=null) { controls.control(); controls.alt(); }
+            if(controls!=null) { controls.control(); controls.alt(); controls.resetShift(); }
         }
         attached = value;
-        if(pickedImage!=null) {
-            android.net.Uri uri=pickedImage;
-            pickedImage=null;
-            if(value && current()) pasteImage(uri);
-            else if(current()) host.toast("Terminal disconnected. Choose the image again.");
-        }
+    }
+
+    // Only consume a pending pick after the resumed grid has processed its
+    // first frame. Transient detach notifications can arrive more than once.
+    void resumeImage() {
+        if(pickedImage==null || !attached || !current()) return;
+        android.net.Uri uri=pickedImage;
+        pickedImage=null;
+        pasteImage(uri,null);
+    }
+
+    void cancelImage() {
+        if(pickedImage!=null && current()) host.toast("Terminal disconnected. Choose the image again.");
+        pickedImage=null;
     }
 
     void unmount() {
+        pickedImage=null;
         if (!local()) setAttached(false);
         if(controls!=null) controls.unmount();
         controls=null;
@@ -321,48 +356,75 @@ final class TerminalPane implements TerminalSession.Client, TerminalViewClient {
         if(!attached) return;
         view.requestFocus();
         int mode=(readControlKey()?KeyHandler.KEYMOD_CTRL:0) | (readAltKey()?KeyHandler.KEYMOD_ALT:0);
+        if(controls!=null && controls.shiftedArrow(code)) mode|=KeyHandler.KEYMOD_SHIFT;
         view.handleKeyCode(code,mode);
     }
     void paste() { onPasteTextFromClipboard(session); }
 
     void imageMenu() {
+        if(host.offerSharedImage(this)) return;
         if(!attached) { host.toast("Wait for the terminal to connect."); return; }
         host.dialog().setTitle(local()?"Paste image":"Send image to "+host.hostName)
                 .setItems(new String[]{"Paste clipboard image","Choose image…"},(dialog,index)->{
                     if(!current()) return;
                     if(index==1) { host.pickImage(); return; }
-                    view.post(this::pasteClipboardImage);
+                    // The dialog still has window focus here. Android can deny
+                    // clipboard reads during the transition back to the terminal.
+                    ClipData clip=clipboard();
+                    if(!pasteClipboardImage(clip,true)) host.toast("No clipboard image. Try Choose image.");
                 }).setNegativeButton("Cancel",null).show();
     }
 
-    private void pasteClipboardImage() {
-        if(!current() || !attached) return;
-        ClipData clip=host.getSystemService(ClipboardManager.class).getPrimaryClip();
-        if(clip!=null && clip.getDescription().hasMimeType("image/*")) {
-            for(int i=0;i<clip.getItemCount();i++) {
-                android.net.Uri uri=clip.getItemAt(i).getUri();
-                if(uri!=null) { pasteImage(uri); return; }
+    private ClipData clipboard() {
+        try { return host.getSystemService(ClipboardManager.class).getPrimaryClip(); }
+        catch(SecurityException denied) { return null; }
+    }
+
+    private boolean pasteClipboardImage(ClipData clip,boolean imageOnly) {
+        if(clip==null) return false;
+        for(int i=0;i<clip.getItemCount();i++) {
+            android.net.Uri uri=clip.getItemAt(i).getUri();
+            if(uri==null || !"content".equals(uri.getScheme())) continue;
+            boolean image=imageOnly || clip.getDescription().hasMimeType("image/*");
+            if(!image) {
+                try {
+                    String type=host.getContentResolver().getType(uri);
+                    image=type!=null && type.startsWith("image/");
+                } catch(SecurityException ignored) {}
+            }
+            if(image) {
+                pasteImage(uri,null);
+                return true;
             }
         }
-        host.toast("No clipboard image. Try Choose image.");
+        return false;
     }
 
     void imagePicked(android.net.Uri uri) {
         if(!attached && connection instanceof Direct && !ended) {
             pickedImage=uri;
+            host.message("Waiting for the terminal to reconnect before sending the image…");
             return;
         }
         if(!attached) { host.toast("Terminal disconnected."); return; }
-        pasteImage(uri);
+        pasteImage(uri,null);
     }
 
     private boolean uploading;
-    private void pasteImage(android.net.Uri uri) {
+    private boolean pasteImage(android.net.Uri uri,InputContentInfo permission) {
+        if(!current() || !attached || ended) return false;
         if(uri==null || !"content".equals(uri.getScheme())) {
             host.toast("Choose an image from an Android content provider.");
-            return;
+            return false;
         }
-        if(uploading) { host.toast("An image is already uploading."); return; }
+        if(uploading) { host.toast("An image is already uploading."); return false; }
+        if(permission!=null) {
+            try { permission.requestPermission(); }
+            catch(SecurityException denied) {
+                host.toast("Keyboard denied image access. Try Choose image.");
+                return false;
+            }
+        }
         int page=token,version=generation;
         uploading=true;
         host.worker.execute(()->{
@@ -379,10 +441,22 @@ final class TerminalPane implements TerminalSession.Client, TerminalViewClient {
                 });
             } catch(Exception error) {
                 host.ui.post(()->{
-                    if(page==host.page) host.problem("Cannot paste image",error);
+                    if(page!=host.page || version!=generation) return;
+                    if(error instanceof TerminalImage.Unavailable) {
+                        host.dialog().setTitle("Image unavailable")
+                            .setMessage("Android could not open the image. In Firefox, long-press it and use Share image → Jeg, then tap Paste here. Or choose a saved copy.")
+                            .setNegativeButton("Cancel",null)
+                            .setPositiveButton("Choose image",(dialog,which)->{
+                                if(current()) host.pickImage();
+                            }).show();
+                    } else host.problem("Cannot paste image",error);
                 });
-            } finally { host.ui.post(()->uploading=false); }
+            } finally {
+                host.ui.post(()->uploading=false);
+                if(permission!=null) permission.releasePermission();
+            }
         });
+        return true;
     }
 
     @Override public void onCopyTextToClipboard(TerminalSession source,String text) {
@@ -390,9 +464,14 @@ final class TerminalPane implements TerminalSession.Client, TerminalViewClient {
                 .setPrimaryClip(ClipData.newPlainText("Terminal",text));
     }
     @Override public void onPasteTextFromClipboard(TerminalSession source) {
-        if(!attached || !current()) return;
-        ClipData clip=host.getSystemService(ClipboardManager.class).getPrimaryClip();
-        if(clip==null || clip.getItemCount()==0 || clip.getItemAt(0).getText()==null) return;
+        if(!current() || host.offerSharedImage(this)) return;
+        if(!attached) { host.toast("Wait for the terminal to connect."); return; }
+        ClipData clip=clipboard();
+        if(pasteClipboardImage(clip,false)) return;
+        if(clip==null || clip.getItemCount()==0 || clip.getItemAt(0).getText()==null) {
+            host.toast("No readable clipboard text or image. Try Choose image.");
+            return;
+        }
         String text=clip.getItemAt(0).getText().toString();
         if(text.getBytes(StandardCharsets.UTF_8).length>MAX_INPUT-12) {
             host.toast("Paste a block smaller than 16 KiB.");
@@ -418,7 +497,7 @@ final class TerminalPane implements TerminalSession.Client, TerminalViewClient {
     @Override public boolean shouldBackButtonBeMappedToEscape() { return false; }
     @Override public boolean onKeyDown(int code, KeyEvent event, TerminalSession s) {
         if (ended && local() && code == KeyEvent.KEYCODE_ENTER) { host.terminal(); return true; }
-        if (event.isCtrlPressed() && event.isShiftPressed() && code == KeyEvent.KEYCODE_V) {
+        if (code==KeyEvent.KEYCODE_PASTE || (event.isCtrlPressed() && event.isShiftPressed() && code == KeyEvent.KEYCODE_V)) {
             onPasteTextFromClipboard(s);
             return true;
         }
@@ -426,7 +505,11 @@ final class TerminalPane implements TerminalSession.Client, TerminalViewClient {
     }
     @Override public boolean onKeyUp(int code, KeyEvent event) { return false; }
     @Override public boolean onLongPress(MotionEvent event) { return false; }
-    @Override public boolean onCodePoint(int point, boolean control, TerminalSession s) { return false; }
+    @Override public boolean onCodePoint(int point, boolean control, TerminalSession s) {
+        // Preserve terminal Ctrl+V (quoted insert) when there is no phone image.
+        return control && (point=='v' || point=='V') && s==session && current() && attached
+                && pasteClipboardImage(clipboard(),false);
+    }
     @Override public Integer getTerminalCursorStyle() { return TerminalEmulator.TERMINAL_CURSOR_STYLE_BLOCK; }
     @Override public void onBell(TerminalSession source) {
         if (current()) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);

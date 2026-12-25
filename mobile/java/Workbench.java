@@ -30,6 +30,7 @@ public class Workbench extends Activity {
     private byte[] key;
     private Button keyButton;
     private boolean active;
+    private final MobileMods mods=new MobileMods(this);
 
     private Button connect, networkSettings;
     private TextView connectionStatus, terminalHeading, stackCount;
@@ -49,8 +50,50 @@ public class Workbench extends Activity {
         migrateFingerprint();
         store=new DeviceStore(getSharedPreferences("direct",MODE_PRIVATE));
         connections=new Connections(this,store);
-        terminal();
+        home();
         connections.restore();
+        if(state==null) receiveImage(getIntent());
+        if(state==null && Intent.ACTION_MAIN.equals(getIntent().getAction())) LaunchPaw.show(this);
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        receiveImage(intent);
+    }
+
+    // Sharing only stages a URI. The user selects a terminal and confirms
+    // the destination before any provider is opened or bytes are uploaded.
+    private android.net.Uri sharedImage;
+    private void receiveImage(Intent intent) {
+        if(!Intent.ACTION_SEND.equals(intent.getAction()) || intent.getType()==null ||
+                !intent.getType().startsWith("image/")) return;
+        sharedImage=null;
+        android.os.Parcelable stream=intent.getParcelableExtra(Intent.EXTRA_STREAM);
+        android.net.Uri uri=stream instanceof android.net.Uri value?value:null;
+        ClipData clip=intent.getClipData();
+        if(uri==null && clip!=null && clip.getItemCount()>0) uri=clip.getItemAt(0).getUri();
+        if(uri==null || !"content".equals(uri.getScheme()) ||
+                (intent.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION)==0) {
+            toast("Image not shared with read access. Save it and use Choose image.");
+            return;
+        }
+        sharedImage=uri;
+        toast("Image ready. Open the target terminal and tap Paste.");
+    }
+
+    boolean offerSharedImage(TerminalPane pane) {
+        if(sharedImage==null || pane!=livePane) return false;
+        android.net.Uri uri=sharedImage;
+        String destination=pane.local()?"the phone shell":hostName+" · "+pane.target;
+        dialog().setTitle("Paste shared image into "+destination+"?")
+            .setPositiveButton("Paste",(dialog,which)->{
+                if(sharedImage!=uri || livePane!=pane) return;
+                sharedImage=null;
+                pane.imagePicked(uri);
+            }).setNegativeButton("Discard",(dialog,which)->{
+                if(sharedImage==uri) sharedImage=null;
+            }).show();
+        return true;
     }
 
     // Keep the existing view hierarchy, editor buffers and PTYs on changes.
@@ -81,7 +124,7 @@ public class Workbench extends Activity {
     private DeviceStore store;
     private Connections connections;
     private TerminalPane livePane, localPane;
-    private LinearLayout header;
+    LinearLayout header;
     private Direct.Subscription subscription;
     // UI-thread only. Retain decoded scrollback, never a log on disk.
     private final LinkedHashMap<String,TerminalPane> recentPanes=new LinkedHashMap<>(4,0.75f,true);
@@ -106,13 +149,14 @@ public class Workbench extends Activity {
         stopStream();
         store.disconnect();
         Remote old=daemon;
-        daemon=null; id=null; root=null; activeEndpoint=null; hostName=null; remoteSessions=0;
+        mods.stop(); daemon=null; id=null; root=null; activeEndpoint=null; hostName=null; remoteSessions=0;
         if(old!=null) worker.execute(old::close);
     }
 
     void connected(Direct next, JSONArray rows, String restore) {
         disconnect();
         daemon=next;
+        if(active) mods.start(next);
         hostName=next.grant.target.address();
         store.remember(hostName,null);
         remoteSessions=0;
@@ -123,11 +167,16 @@ public class Workbench extends Activity {
         for(int i=0;i<rows.length();i++) {
             JSONObject info=rows.optJSONObject(i);
             if(info!=null && running(info) && info.optString("address").equals(restore)) {
-                chooseSession(restore,info.optString("cwd","/"));
+                if(launcher!=null) {
+                    id=restore;
+                    root=info.optString("cwd","/");
+                    store.remember(hostName,id);
+                    home();
+                } else chooseSession(restore,info.optString("cwd","/"));
                 return;
             }
         }
-        sessions();
+        if(launcher!=null) home(); else sessions();
     }
 
     void chooseSession(String address,String cwd) {
@@ -136,11 +185,47 @@ public class Workbench extends Activity {
         terminal();
     }
 
-    private void settings() { connections.show(); }
+    private Launcher launcher;
+
+    Runnable returnPage() {
+        return launcher!=null?this::home:this::terminal;
+    }
+
+    void home() {
+        open(Screen.HOME,"Jeg",null);
+        header.setPadding(dp(14),dp(6),dp(6),dp(6));
+        ImageView logo=new ImageView(this);
+        logo.setImageResource(R.drawable.jeg_logo);
+        header.addView(logo,dp(32),dp(32));
+        TextView title=label("Jeg","foreground");
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextSize(23);
+        fill(header,title);
+        header.addView(icon(R.drawable.commands,"Command palette",this::showCommands));
+        appearanceButton();
+        header.addView(icon(R.drawable.settings,"LAN settings",this::settings));
+        launcher=new Launcher(this,body,mods,id!=null);
+        if(active) launcher.refresh();
+    }
+
+    void modsChanged() {
+        if(launcher!=null) launcher.shortcuts();
+    }
+
+    void settings() { connections.show(); }
 
     void headerButton(String title, Runnable click) { header.addView(button(title,click)); }
 
-    private void browse() {
+    void codeEditor() {
+        Remote source=daemon;
+        Runnable previous=returnPage();
+        if(source==null) { settings(); return; }
+        if(root!=null) new SourceEditor(this,source,root,previous);
+        else new FolderPicker(this,source,null,false,
+                folder->new SourceEditor(this,source,folder,previous)).show();
+    }
+
+    void browse() {
         if(daemon==null) { settings(); return; }
         new Browser(this,daemon,root).start();
     }
@@ -171,7 +256,9 @@ public class Workbench extends Activity {
                     if(truncated && pane.position!=null)
                         toast("Some output was missed while disconnected.");
                     pane.position=next;
+                    if(first && !ended) pane.resumeImage();
                     if(ended) {
+                        pane.cancelImage();
                         recentPanes.remove(pane.target);
                         pane.setAttached(false);
                         terminalEnded();
@@ -196,6 +283,7 @@ public class Workbench extends Activity {
                 ui.post(()->{
                     if(!current()) return;
                     pane.setAttached(false);
+                    pane.cancelImage();
                     problem("Terminal disconnected",failure);
                 });
             }
@@ -253,7 +341,7 @@ public class Workbench extends Activity {
                         edit.apply();
                     }
                     if (activeHost) {
-                        Remote old=daemon; daemon=null; id=null; activeEndpoint=null;
+                        Remote old=daemon; mods.stop(); daemon=null; id=null; activeEndpoint=null;
                         worker.execute(old::close);
                     }
                     sshSettings();
@@ -294,7 +382,7 @@ public class Workbench extends Activity {
                 if (!empty) SourceEditor.writeLocal(path,data);
             }
             new SourceEditor(this,"view.js",new String(data,
-                    java.nio.charset.StandardCharsets.UTF_8),path,this::terminal);
+                    java.nio.charset.StandardCharsets.UTF_8),path,returnPage());
             if (empty) message("view.js was empty. Save or Run to write this starter.");
         } catch (Exception e) { problem("Cannot open view.js", e); }
     }
@@ -306,8 +394,17 @@ public class Workbench extends Activity {
                 digest.equals("p3nb/bSz1IBrI1VuPmUUFkivKUM2zX27r84b2czWcR0="); // 0.10
     }
 
-    void preview() {
-        startActivityForResult(new Intent(this,PreviewActivity.class),PREVIEW);
+    void preview() { launchScreen(null,null,null); }
+
+    void launchScreen(String key,String source,JSONArray panes) {
+        Path selected=new File(getFilesDir(),"selected-screen.json").toPath();
+        try {
+            if(key==null) Files.deleteIfExists(selected);
+            else Files.write(selected,new JSONObject().put("key",key).put("source",source).put("panes",panes)
+                    .toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            startActivityForResult(new Intent(this,PreviewActivity.class).putExtra("mod",key!=null),PREVIEW);
+            if(key!=null) Launcher.record(this,"mod");
+        } catch(Exception e) { problem("Cannot launch screen",e); }
     }
 
     private static final int PREVIEW=73, PICK_IMAGE=74;
@@ -321,7 +418,7 @@ public class Workbench extends Activity {
         } catch(ActivityNotFoundException e) { toast("No image picker available."); }
     }
 
-    private void showCommands() {
+    void showCommands() {
         if(palette!=null || isFinishing() || isDestroyed()) return;
         if(terminalMenu!=null) terminalMenu.dismiss();
         if(livePane!=null) livePane.hidePad();
@@ -359,11 +456,14 @@ public class Workbench extends Activity {
         }
     }
 
-    enum Screen { TERMINAL, SESSIONS, CONNECTIONS, CONNECTING, SSH, FILES, VIEW, DOCUMENT }
+    enum Screen { HOME, TERMINAL, SESSIONS, CONNECTIONS, CONNECTING, SSH, FILES, VIEW, DOCUMENT }
 
     private Commands pageCommands(Screen screen) {
         Commands actions=new Commands();
         appearance.commands(actions);
+        if(screen!=Screen.HOME) actions.navigate("Jeg: Launcher","home activity mobile mods",this::home);
+        actions.navigate("Mobile mods: Code editor","xed lsp files remote",mods::editor);
+        actions.navigate("Mobile mods: Open screen","sync jegd js apps",mods::show);
         if(screen!=Screen.CONNECTIONS)
             actions.navigate("Connections: LAN settings","pair computer network jegd",this::settings);
         if(screen!=Screen.SSH)
@@ -372,8 +472,8 @@ public class Workbench extends Activity {
             actions.navigate("Editor: Edit view.js","quickjs gpui open code",this::editor);
         if(daemon!=null && screen!=Screen.FILES)
             actions.navigate("Files: Browse project","open folder directory",this::browse);
-        if(daemon instanceof Direct direct && screen!=Screen.FILES)
-            actions.navigate("Terminal: New shell","create open terminal folder",()->chooseFolder(direct));
+        if(daemon!=null && screen!=Screen.FILES)
+            actions.navigate("Terminal: New shell","create open terminal folder jegd",this::chooseFolder);
         if(screen!=Screen.SESSIONS)
             actions.navigate("Terminal: Switch sessions","tabs list connect",this::switchSession);
         if(screen!=Screen.TERMINAL)
@@ -382,11 +482,12 @@ public class Workbench extends Activity {
     }
 
     @Override protected void onResume() {
-        super.onResume(); active=true;
+        super.onResume(); active=true; mods.start(daemon);
+        if(launcher!=null) launcher.refresh();
         if(livePane!=null) watch(livePane);
     }
     @Override protected void onStop() { stopStream(); super.onStop(); }
-    @Override protected void onPause() { active = false; super.onPause(); }
+    @Override protected void onPause() { active = false; mods.stop(); super.onPause(); }
     @Override public void onContextMenuClosed(Menu menu) {
         if(livePane!=null) livePane.view.onContextMenuClosed(menu);
         super.onContextMenuClosed(menu);
@@ -404,6 +505,7 @@ public class Workbench extends Activity {
         stopStream();
         if(localPane!=null) localPane.close();
         appearance.close();
+        mods.close();
         worker.shutdownNow();
         Remote connection = daemon;
         if (connection != null) new Thread(connection::close).start();
@@ -487,8 +589,9 @@ public class Workbench extends Activity {
         f.setMinimumHeight(dp(48)); f.setHint(hint); f.setText(val);
         return f;
     }
-    private View divider() { View v = new View(this); style(p->v.setBackgroundColor(p.get("border"))); return v; }
+    View divider() { View v = new View(this); style(p->v.setBackgroundColor(p.get("border"))); return v; }
     LinearLayout open(Screen screen,String title,Runnable previous) {
+        launcher=null;
         keyboardTarget=null;
         if(palette!=null) { palette.dismiss(); palette=null; }
         stopStream();
@@ -502,11 +605,11 @@ public class Workbench extends Activity {
         LinearLayout bar = header = row();
         bar.setGravity(Gravity.CENTER_VERTICAL);
         style(p->{
-            body.setBackgroundColor(previous==null?p.terminalBackground:p.get("background"));
+            body.setBackgroundColor(screen==Screen.TERMINAL?p.terminalBackground:p.get("background"));
             bar.setBackgroundColor(p.get("chrome"));
         });
         body.addView(bar);
-        if(previous!=null) {
+        if(previous!=null && screen!=Screen.VIEW && screen!=Screen.DOCUMENT) {
             bar.setPadding(dp(6),dp(6),dp(6),dp(6));
             bar.addView(icon(R.drawable.back,"Back",this::onBackPressed));
             TextView heading=label(title,"foreground");
@@ -530,9 +633,10 @@ public class Workbench extends Activity {
         drawer=null;
         if(screen==Screen.TERMINAL) {
             drawer=new TerminalDrawer(this,body,this::refreshDrawer,this::settings,
-                    daemon instanceof Direct direct ? ()->{drawer.close(); chooseFolder(direct);} : null);
+                    daemon!=null ? ()->{drawer.close(); chooseFolder();} : null);
         }
-        setContentView(drawer==null?body:drawer);
+        // The editor installs its project drawer around this page.
+        if(screen!=Screen.DOCUMENT) setContentView(drawer==null?body:drawer);
         return body;
     }
     boolean hasInternetPermission() {
@@ -571,13 +675,16 @@ public class Workbench extends Activity {
 
     interface Task { Runnable work() throws Exception; }
     void async(String operation, Task task) {
+        async(task,e->problem(operation,e));
+    }
+    private void async(Task task, Consumer<Exception> failed) {
         int token = page;
         worker.execute(() -> {
             try {
                 Runnable done = task.work();
                 ui.post(() -> { if (token == page) done.run(); });
             } catch (Exception e) {
-                ui.post(() -> { if (token == page) problem(operation,e); });
+                ui.post(() -> { if (token == page) failed.accept(e); });
             }
         });
     }
@@ -627,7 +734,7 @@ public class Workbench extends Activity {
         clearKey();
         if (daemon != null) {
             body.addView(button("Disconnect from "+hostName,()->{
-                disconnect(); terminal();
+                disconnect(); home();
             }));
         }
         ScrollView scroll = new ScrollView(this);
@@ -734,6 +841,7 @@ public class Workbench extends Activity {
                         store.disconnect();
                         recentPanes.clear();
                         daemon=next; hostName=values[0]; activeEndpoint=endpoint; id=null; root=null;
+                        if(active) mods.start(next);
                         if(old!=null) worker.execute(old::close);
                         sessions();
                     });
@@ -841,10 +949,10 @@ public class Workbench extends Activity {
         });
     }
 
-    private void sessions() {
-        open(Screen.SESSIONS,"Terminals  /  "+hostName, this::terminal);
+    void sessions() {
+        open(Screen.SESSIONS,"Terminals  /  "+hostName, this::home);
         commands.navigate("Terminal: Refresh sessions","reload list",this::sessions);
-        if (daemon instanceof Direct direct) header.addView(primary("+ Terminal", () -> chooseFolder(direct)));
+        header.addView(primary("+ Terminal",this::chooseFolder));
         LinearLayout actions=row();
         actions.setPadding(dp(10),dp(8),dp(10),dp(8));
         fill(actions,button("Files",this::browse));
@@ -856,9 +964,7 @@ public class Workbench extends Activity {
         async("Cannot list sessions", () -> {
             List<Shell> rows=shells(source);
             return () -> {
-                message(rows.isEmpty() ? (daemon instanceof Direct ?
-                        "Tap + Terminal to start a shell, or open Files to pick a folder." :
-                        "Open a service terminal in Jeg, then refresh.") : "");
+                message(rows.isEmpty() ? "Tap + Terminal to start a shell, or open Files to pick a folder." : "");
                 remoteSessions=rows.size();
                 rows.add(null);
                 ListView list=new ListView(this);
@@ -880,23 +986,24 @@ public class Workbench extends Activity {
         });
     }
 
-    private void chooseFolder(Direct direct) {
-        new FolderPicker(this,direct,root,true,path->openShell(direct,path)).show();
+    void chooseFolder() {
+        Remote source=daemon;
+        if(source!=null) new FolderPicker(this,source,root,true,path->openShell(source,path)).show();
     }
 
     private boolean starting;
-    void openShell(Direct direct, String directory) {
-        if(starting || direct!=daemon) return;
+    void openShell(Remote source, String directory) {
+        if(starting || source!=daemon) return;
         starting=true;
         message("Starting shell in "+directory+"…");
         int token=page;
         worker.execute(()->{
             try {
-                JSONObject info=direct.openShell(directory);
+                JSONObject info=source.openShell(directory);
                 String address=info.getString("address"), cwd=info.getString("cwd");
                 ui.post(()->{
                     starting=false;
-                    if(direct==daemon) {
+                    if(source==daemon) {
                         remoteSessions++;
                         if(token==page) chooseSession(address,cwd);
                     }
@@ -1024,6 +1131,7 @@ public class Workbench extends Activity {
             }
         }
         Option item=new Option();
+        item.add(R.drawable.mobile_code,"Launcher",this::home);
         item.add(R.drawable.commands,"Command palette",this::showCommands);
         item.add(R.drawable.palette,"Appearance",appearance::show);
         item.add(R.drawable.editor,"Edit view.js",this::editor);
@@ -1041,6 +1149,8 @@ public class Workbench extends Activity {
 
     void terminal() {
         open(Screen.TERMINAL,"Terminal",null);
+        back=this::home;
+        Launcher.record(this,"shell");
         boolean remote=id!=null && daemon!=null;
         if(!remote && (localPane==null || localPane.finished()))
             localPane=new TerminalPane(this,prefs,null,null);
@@ -1058,15 +1168,15 @@ public class Workbench extends Activity {
         if(remote) commands.navigate("Terminal: Reload terminal","refresh reconnect",this::reloadTerminal);
         if(remote) {
             if(daemon instanceof Direct) pane.view.post(()->watch(pane));
-            else pane.view.post(()->poll(pane,-1,0));
+            else pane.view.post(()->poll(pane,-1,0,0));
         }
     }
 
-    private void poll(TerminalPane pane,long cursor,long historyEnd) {
+    private void poll(TerminalPane pane,long cursor,long historyEnd,int retries) {
         if(pane.token!=page) return;
-        if(!active) { ui.postDelayed(()->poll(pane,cursor,historyEnd),500); return; }
+        if(!active) { ui.postDelayed(()->poll(pane,cursor,historyEnd,retries),500); return; }
         if(!(pane.connection instanceof Jegd connection)) return;
-        async("Terminal disconnected", () -> {
+        async(() -> {
             long end=cursor<0 ? connection.read(pane.target,Long.MAX_VALUE).getLong("next") : historyEnd;
             JSONObject frame=connection.read(pane.target,cursor);
             long next=frame.getLong("next");
@@ -1079,11 +1189,13 @@ public class Workbench extends Activity {
             boolean running=state.equals("Running") || state.equals("Recovered");
             int history=(int)Math.min(bytes.length,Math.max(0,end-(next-bytes.length)));
             return () -> {
-                if(cursor<0) {
+                boolean attaching=cursor<0 || retries>0 || !pane.isAttached();
+                if(attaching) {
+                    connectionStatus.setOnClickListener(null);
                     pane.setAttached(running);
                     if(running) pane.syncGrid();
                 }
-                if(cursor<0 || !cwd.equals(root)) showDirectory(cwd);
+                if(attaching || !cwd.equals(root)) showDirectory(cwd);
                 if(cursor<0 || lost || bytes.length>0) {
                     pane.receive(bytes,history,cursor<0 || lost);
                     if(lost) message("Older terminal output was truncated");
@@ -1092,8 +1204,17 @@ public class Workbench extends Activity {
                     pane.setAttached(false);
                     terminalEnded();
                     message("Session ended. Open Sessions to select another terminal.");
-                } else ui.postDelayed(()->poll(pane,next,end),bytes.length==0 ? 65 : 8);
+                } else ui.postDelayed(()->poll(pane,next,end,0),bytes.length==0 ? 65 : 8);
             };
+        },error->{
+            if(retries>=4 || !Jegd.retryable(error)) {
+                problem("Terminal disconnected",error);
+                return;
+            }
+            pane.setAttached(false);
+            connectionStatus.setText("Reconnecting to "+hostName+"…");
+            tone(connectionStatus,"muted");
+            ui.postDelayed(()->poll(pane,cursor,historyEnd,retries+1),500L<<retries);
         });
     }
 }

@@ -146,7 +146,7 @@ final class ThemePicker extends Dialog {
         }
         gap(body,12);
         if(themes.supportsRemote()) {
-            body.addView(button("Import from desktop Zed",accent,p.get("raised"),themes::importRemote));
+            body.addView(button("Import desktop themes",accent,p.get("raised"),themes::importRemote));
             gap(body,8);
         }
         body.addView(button("Import JSON theme",accent,p.get("raised"),themes::browse));

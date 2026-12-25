@@ -1,13 +1,92 @@
 # Jeg for Android
 
 Install `mobile/target/jeg.apk` on an ARM64 phone running Android 8 or newer.
-The main screen is a terminal. The subtitle **Local** means you are using
+
+## Launcher
+
+Choose **Android shell** for a local terminal or **LAN settings** or **SSH settings**
+to connect a computer. Jeg reconnects to the last paired computer on startup.
+Choose **Resume terminal** if the saved session is running, or use **Sessions**,
+**New terminal** or **Files**. Press Back from the terminal or choose **⋮ → Launcher**
+to return. The command palette also has **Jeg: Launcher**.
+
+Activity shows terminal and mobile mod opens over the last seven calendar days.
+Each bar combines both counts for one day, with today on the right. Opening a
+terminal again counts as another open. Only daily totals are stored on the phone.
+The first four synced screens appear alphabetically under **Mobile mods**.
+Tap **All screens** for the full list or **Sync now** to request a refresh.
+
+## Terminal
+
+The subtitle **Local** means you are using
 the phone’s `/system/bin/sh` under the app’s UID. Its home is the app’s files
 directory. A project and host in the subtitle identify a remote PTY. Programs
 can change the title above it. Swipe right from the middle of the left
 edge, or tap the sidebar or stack icon to switch terminals. The checkmark
 shows the current terminal. Swipe left, tap outside the drawer, or press
 Back to dismiss it. The shortcut strip keeps its own horizontal gestures.
+
+## Code editor
+
+Open **Mobile mods → Code editor** on a paired LAN connection. The built-in
+editor works even when the mobile scripts directory is empty. Pick a folder
+if no terminal folder is active. Tap the menu icon or swipe right from the
+left edge to open the project tree. Expand folders, filter the expanded tree,
+or tap **Add** on the left rail to switch between project roots.
+
+Keep up to eight files open. Tabs retain edits, selections and undo history
+while switching. A dot marks unsaved changes. Long-press a tab to close it.
+Use the disk icon to save the active file. The padlock toggles read-only mode.
+Back closes the drawer or search first, then checks all files for unsaved edits.
+
+The bottom strip has the command palette, indent, Shift, arrows and punctuation.
+Tap Shift and then an arrow to extend the selection. Tap Shift again to move
+without selecting. Swipe the strip horizontally for more symbols.
+
+For language tools, open the containing project in the matching desktop Jeg
+build with its language server running. Use the updated jegd listener and CLI.
+Save the phone file, place the cursor and tap the **LSP** icon beside Save for completions, symbol
+info or diagnostics. Selecting a diagnostic moves the cursor. A completion
+edits the phone buffer and takes effect on disk when you save. Only plain
+text completions are supported. The desktop buffer must match disk.
+Synced JavaScript screens have no access to these requests.
+
+## Sync a mobile screen
+
+In a paired **desktop** terminal, an agent can edit
+`~/.config/jeg/mods/mobile/<name>.js` or `mobile/<name>/main.js` under the
+same mods directory. When both exist, the standalone file takes precedence.
+Desktop mods stay in
+`~/.config/jeg/mods/` and skip the reserved `mobile` directory.
+From this repository, try the [task list](examples/tasks.js).
+
+```sh
+mkdir -p ~/.config/jeg/mods/mobile
+cp -n mobile/examples/tasks.js ~/.config/jeg/mods/mobile/tasks.js
+```
+
+Connect via SSH with SFTP enabled or with direct TLS to the updated jegd. In the Android command palette
+choose **Mobile mods → Open screen** and select **tasks**. Tapping a task
+removes it and saves the list. Edit the JSON array in the phone's local
+terminal under `$HOME/mobile-data/<computer fingerprint>-tasks/tasks.json`
+and reopen the screen. On direct TLS, **Share panes** also supplies a read-only snapshot
+of the focused desktop window at launch via `jeg app do host.snapshot`.
+The jegd service needs the Jeg CLI on PATH for that option.
+
+Each screen is one self-contained QuickJS module with a default view class.
+Names accept 1–64 ASCII letters, digits, underscores and hyphens. Up to
+64 files can sync, 64 KiB each and 512 KiB combined. The foreground workbench
+checks at connection and resume, then every five seconds over direct TLS or every 30 seconds over SSH. A failed check keeps
+the previous cache and retries after 30 seconds. Reopen the screen to use a
+new version. Removing a source removes its launcher on the next successful
+sync. Phone data stays on the device. SSH reads the same folder under the SFTP home directory. Each SSH host key and login has separate phone storage from direct TLS. Use **Sync now** to refresh the open picker.
+
+Import `mobile` from `"jeg"` in a synced screen. `mobile.read(filename)`
+returns UTF-8 text or an empty optional value for a missing file.
+`mobile.write(filename, text)` replaces a file in that screen's own directory
+(up to 32 files of 256 KiB each). Use simple filenames without path separators.
+`mobile.panes` is null unless you shared the pane snapshot. The regular
+phone `view.js` has no mobile storage or desktop access.
 
 ## Open the command palette
 
@@ -17,9 +96,12 @@ heights. You can also tap **⌘** in the terminal header or press **Ctrl+Shift+P
 Swipes starting above the bottom 88 dp still scroll the document or terminal.
 
 The drawer slides up from the bottom and fills two thirds of the screen
-when space permits. Type in the bottom field to filter the commands for the
-current screen. Try `font` in a terminal, `find` in a file or `reload` in a GPUI
-preview. Search accepts words in any order. Tap a result or use **↑** and
+when space permits. The keyboard stays hidden until you tap the bottom
+search field. With a physical keyboard, start typing to filter commands for
+the current screen. Try `font` in a terminal, `find` in a file or `reload` in a GPUI
+preview. Search accepts words in any order. Recently run commands appear first,
+including in filtered results. Jeg remembers the last 64 distinct command
+titles locally across the workbench and preview. Tap a result or use **↑** and
 **↓** followed by **Enter** to run the highlighted command.
 
 Tap **×** to clear the query. With an empty field it closes the drawer.
@@ -35,7 +117,7 @@ discarding changes.
 2. Click **Start and show QR code**. If a matching listener is running,
    click **Show QR code**. Keep the dialog open. A new listener includes
    the current local workspace folders in **Files → Places**.
-3. In Jeg on your phone, open **⋮ → LAN settings**. Name your
+3. In Jeg on your phone, open **LAN settings**. Name your
    phone, tap **Scan QR code**, check the computer's address and tap **Pair**.
    To skip camera access, use **Copy code** on the computer, paste the full
    code into the phone and tap **Pair with code**.
@@ -136,23 +218,35 @@ events go directly to the PTY. The shell controls echo, including password
 prompts.
 
 - Tap the **four arrows** to open the direction pad over the grid. Hold a
-  direction to repeat. Tap the same button or the grid to close it.
+  direction to repeat. Tap **Shift** on the pad, then **←** to send Shift+Left.
+  Shift stays on for repeated arrows until you tap it again or close the pad.
+  Tap the four arrows again or the grid to close it.
 - **ctrl** and **alt** modify the next key. Tap the clipboard to paste and
   long-press terminal text to select it. The blue return arrow sends Enter.
 - Swipe the left group for Home, End, Page Up, Page Down, Delete, Insert and
   F1–F12. The dots show the current page.
 
-Tap the bottom-right **pencil** and choose **Paste clipboard image** or
-**Choose image…**. Jeg inserts the image path without pressing Enter. Use a
-coding TUI that accepts pasted file paths. The phone-code button beside the
-pencil opens the editor.
+Copy a screenshot, focus the Codex prompt and tap **Paste** on the shortcut
+strip. You can also tap a screenshot in a keyboard that supports image
+insertion. **Ctrl+Shift+V** pastes the clipboard. **Ctrl+V** uses a phone
+image when present and retains its terminal behavior otherwise.
+
+Wait for **[Image #1]** in Codex before submitting. Jeg uploads the image
+and pastes the resulting path without pressing Enter. If your phone only
+saved the screenshot, use **photo icon → Choose image…** to pick it from Files.
+The photo icon also offers **Paste clipboard image** for mislabelled URI clips.
+
+If Firefox reports an unavailable clipboard image, long-press the original
+and choose **Share image → Jeg**. Switch to the intended Codex terminal,
+tap **Paste** and confirm the destination. Sharing alone does not upload
+the image. Choose **Discard** to drop the pending share.
 
 Local images go in the app cache. Remote images go to a private temporary
 file under `/tmp` on the computer using the updated `jegd` for LAN or SFTP
 for SSH. Update and restart the host daemon before using LAN image paste.
 Files remain available for the TUI to read until removed or cleaned up by
 the system. Jeg samples large images to at most 2048 pixels per side and
-uses JPEG if the PNG exceeds 2 MiB.
+uses JPEG if the PNG exceeds 2 MiB. The source file limit is 64 MiB.
 
 The terminal uses Termux’s emulator and Android canvas renderer with UTF-8,
 ANSI styles, indexed and 24-bit colors, scrollback, bracketed paste and an
@@ -186,18 +280,19 @@ theme for each and follows Android. Changes keep the terminal, unsaved editor
 buffer and running QuickJS view in place. Indexed ANSI colors follow the
 palette. Programs keep the explicit RGB colors they printed.
 
-With a Linux desktop connected, choose **Appearance → Import from desktop Zed**.
-For direct pairing, select your Linux home folder. SSH uses your SFTP home.
-Pick `.config/zed/themes` for custom themes or
-`.local/share/zed/extensions/installed` for an installed extension, then
-choose its JSON file (up to 512 KiB). Only extensions with a `themes` folder
-containing JSON files work. Built-in Zed themes aren't listed. Jeg saves a
-local copy, asks before replacing an existing file, and applies the first
-variant matching the current appearance when available. Import again to
-refresh the copy.
+Connect to Linux and tap **Appearance → Import desktop themes**. Jeg finds
+your home in Places or uses the SFTP home over SSH. If the location is
+ambiguous, choose your home once for this import. The app scans both Jeg
+and Zed under `~/.config/{jeg,zed}/themes/` and
+`~/.local/share/{jeg,zed}/extensions/installed/*/themes/`. It copies JSON
+families up to 512 KiB each, keeps your current appearance, and reports
+installed, duplicate and skipped themes. Use **System** to see both light
+and dark variants. Built-in desktop themes without JSON files aren't included.
+Repeat to add new themes. Existing names are preserved. To replace a file,
+use the individual import below.
 
 **Import JSON theme** copies a file up to 1 MiB from Android Files. You can
-also open a Linux project's JSON file and tap **Apply theme**. This uses the
+also open a Linux project's JSON file and tap **⋮ → Apply theme**. This uses the
 current editor text and only updates the phone's copy. Use **Save** separately
 to write edits to Linux. Import again to pick up future changes on the host.
 
@@ -252,7 +347,7 @@ and a writable parent. The editor preserves ordinary permission bits and
 writes via a temporary file in that directory. If the content changed on the
 computer, review the disk version, reload or confirm replacing that version.
 A lost connection never automatically repeats a save or terminal input.
-Search with **Next**, or enter `:42` to jump to line 42.
+Open **⋮ → Find or go to line** and use the down arrow to find the next match, or enter `:42` to jump to line 42.
 
 ## Optional SSH connection
 
@@ -263,15 +358,24 @@ override blank for automatic discovery. The SSH relay uses Python 3, an
 ECDSA P-256 server key and SFTP. It supports the same terminal grid and
 read-only source review. For host editing and reconnects, use direct pairing.
 
+With jegd running, tap **+ Terminal** in the SSH session list, **New terminal**
+in the drawer, or **Terminal: New shell** in the palette. Choose the current
+folder, home, or another absolute path. In Files, **+ Terminal** starts in the
+displayed folder. The shell runs under jegd and stays available after SSH
+disconnects. Reconnect and select it from the session list to resume.
+
 SSH remembers a first-use fingerprint after successful login. A change
 shows both fingerprints. Verify the new key on the computer with
 `ssh-keygen -lf /etc/ssh/ssh_host_ecdsa_key.pub` before using
 **Accept risk and connect**. **Saved hosts → Forget host** clears a saved
-fingerprint. Passwords and private keys are used only for the current login.
+fingerprint. Jeg keeps the password or unlocked key in memory for the
+active SSH connection so it can sign back in after an app switch. It checks
+the same fingerprint and resumes reading the terminal without resending
+input. Disconnecting or Android killing the app ends automatic sign-in.
 
 ## Edit a GPUI view
 
-Tap the **phone with code brackets** beside the pencil or **⋮ → Edit view.js** to edit the app-private `view.js`. **Save**
+Tap the **phone with code brackets** beside the photo icon or **⋮ → Edit view.js** to edit the app-private `view.js`. **Save**
 writes it atomically. **Run** saves and launches a fresh QuickJS preview.
 A failed reload shows the error and preserves the last successful preview.
 Only run trusted code. Editing files on the Linux host does not automatically
@@ -282,6 +386,14 @@ It implements the shared desktop `gpui-kit` builders for `View`, `div`,
 `v_flex`, `h_flex`, text children, padding, gap, alignment, backgrounds, text
 size and color, rounded corners and synchronous click handlers with
 `cx.notify()`. Desktop host services, controls and virtual lists are unavailable.
+
+Use `canvas(width, height)` for lines, filled areas, dots, rectangles and
+gradients. A root canvas without explicit dimensions scales to the viewport
+width, up to 4×. Place labels or tap targets in its coordinate system with
+`div().absolute().left(x).top(y).w(width).h(height).on_click(handler)`.
+Use numeric dimensions. Stroke widths and radii stay in screen units.
+The canvas accepts up to 4,096 operations and 8,192 path points within the
+128 KiB view limit.
 
 Read `theme()` inside `render` to pick up the current colors on each change.
 `snapshot("theme")` also supplies the selected name and appearance. Mobile
@@ -312,6 +424,9 @@ rustup target add aarch64-linux-android
 ./prepare.sh
 cargo test --locked -p jeg-mobile -p jeg_theme
 bash tests/themes.sh
+mkdir -p target/command-tests
+javac --release 17 -d target/command-tests java/Commands.java tests/CommandsTest.java
+java -ea -cp target/command-tests dev.jeg.mobile.CommandsTest
 ./apk.sh
 bash tests/direct.sh
 bash tests/live.sh
@@ -320,6 +435,20 @@ bash tests/live.sh
 The integration suites use temporary server state, disposable PTYs and
 loopback listeners. Build the Linux binaries in `zed/target/debug` first.
 The optional SSH suite also requires OpenSSH and Python 3.
+
+To exercise the desktop bridge, open a disposable TypeScript project in Jeg
+with vtsls running. Create and save a file containing the following three lines.
+The last two deliberately exercise diagnostics and member completion.
+
+```ts
+const example = { count: 3 };
+example.missing;
+example.
+```
+
+Run `JEG_TEST_LANGUAGE_FILE=/absolute/path/to/test.ts bash tests/direct.sh`
+with the CLI connected to that profile. The test reads the fixture without saving
+changes. It checks symbol info, the suggested member edit and diagnostics.
 
 To exercise the signed app on a fresh ARM64-capable Android emulator with
 no saved host, build its separate instrumentation APK. Replace the example
@@ -331,6 +460,10 @@ adb -s emulator-5554 install -r target/jeg.apk
 adb -s emulator-5554 install -r -t target/terminal-tests.apk
 adb -s emulator-5554 shell am instrument -w -e expected local -e appearance true -e commands true dev.jeg.mobile.tests/.TerminalUi
 ```
+
+On a disposable Android 10+ emulator add `-e images true` before the test
+package to exercise clipboard, keyboard and shared image insertion. This replaces
+and clears the emulator clipboard.
 
 The test checks a system screenshot in memory. The optional appearance test
 temporarily selects a test theme, edits its JSON live, verifies the shell

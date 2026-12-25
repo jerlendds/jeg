@@ -189,7 +189,7 @@ final class Direct extends Remote {
     @Override JSONArray sessions() throws Exception {
         return request(command("sessions"),true).getJSONArray("sessions");
     }
-    JSONObject openShell(String path) throws Exception {
+    @Override JSONObject openShell(String path) throws Exception {
         return request(command("open_shell").put("path",path),false);
     }
     @Override void send(String id,byte[] bytes) throws Exception {
@@ -205,8 +205,16 @@ final class Direct extends Remote {
         for(int i=0;i<data.length();i++) values.add(data.getString(i));
         return values;
     }
-    record Places(List<String> recent,List<String> shortcuts) {}
-    Places places() throws Exception {
+    JSONArray editorPanes() throws Exception {
+        return request(command("editor_panes"),true).getJSONArray("panes");
+    }
+
+    @Override String screenScope() { return grant.target.fingerprint; }
+
+    @Override JSONObject mobileMods(String revision) throws Exception {
+        return request(command("mobile_mods").put("revision",revision),true);
+    }
+    @Override Places places() throws Exception {
         JSONObject data=request(command("locations"),true);
         JSONArray recent=data.optJSONArray("recent");
         return new Places(recent==null?Collections.emptyList():strings(recent),strings(data.getJSONArray("paths")));
@@ -221,14 +229,42 @@ final class Direct extends Remote {
         JSONObject value=request(command("read_file").put("path",path),true);
         return new Document(value.getString("text"),value.getString("revision"));
     }
-    @Override String uploadImage(byte[] bytes,String extension) throws Exception {
+    @Override synchronized String uploadImage(byte[] bytes,String extension) throws Exception {
+        if(closed) throw new Failure("closed","Disconnected.");
+        // The picker can suspend the terminal. A healthy watch stream says
+        // nothing about the old command socket. Authenticate before uploading
+        // and keep the new socket for the following (non-replayable) PTY input.
+        JSONObject upload=command("paste_image").put("data",Base64.getEncoder().encodeToString(bytes));
+        Channel fresh=new Channel(grant.target);
         try {
-            return request(command("paste_image").put("data",Base64.getEncoder().encodeToString(bytes)),false)
-                    .getString("path");
+            fresh.login(grant);
+            fresh.write(upload);
+            String path=fresh.read().getString("path");
+            if(commands!=null) commands.close();
+            commands=fresh;
+            lastUse=System.currentTimeMillis();
+            return path;
         } catch(EOFException e) {
-            throw new IOException("Image upload unavailable. Update jegd on the computer and reconnect.",e);
+            throw new IOException("Image upload interrupted. Check the connection and restart the updated jegd listener.",e);
+        } finally {
+            if(commands!=fresh) fresh.close();
         }
     }
+
+    JSONObject language(String path,String revision,int offset,String feature) throws Exception {
+        if(closed) throw new Failure("closed","Disconnected.");
+        // A cold language server must not monopolize the shared terminal channel.
+        try(Channel channel=new Channel(grant.target)) {
+            channel.login(grant);
+            channel.socket.setSoTimeout(35000);
+            channel.write(command("language").put("path",path).put("revision",revision)
+                    .put("offset",offset).put("feature",feature));
+            return channel.read();
+        } catch(EOFException e) {
+            throw new IOException("Update desktop Jeg and restart the jegd mobile listener.",e);
+        }
+    }
+
     String save(String path,String revision,String text) throws Exception {
         return request(command("save_file").put("path",path).put("revision",revision).put("text",text),false)
                 .getString("revision");

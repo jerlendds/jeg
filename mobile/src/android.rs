@@ -200,6 +200,18 @@ impl Preview {
 
     fn reload(&mut self, cx: &gpui::App) {
         let load = || {
+            let root = self.path.parent().unwrap();
+            let selected = root.join("selected-screen.json");
+            if selected.exists() {
+                let screen: crate::screens::Screen =
+                    serde_json::from_slice(&fs::read(selected).map_err(|e| e.to_string())?)
+                        .map_err(|e| e.to_string())?;
+                return View::with_screen(
+                    &screen.source,
+                    &cx.global::<ActiveTheme>().0,
+                    Some((&screen, root)),
+                );
+            }
             if !self.path.exists() {
                 fs::write(&self.path, include_str!("../view.js")).map_err(|e| e.to_string())?;
             }
@@ -214,24 +226,21 @@ impl Preview {
                 self.error = None;
                 self.generation += 1;
             }
-            Err(e) => {
-                self.error = Some(format!(
-                    "Could not run view.js. Check the source in Editor.\n{e}"
-                ))
-            }
+            Err(e) => self.error = Some(format!("Could not run this screen.\n{e}")),
         }
     }
 
-    fn element(&self, node: &Node, cx: &mut Context<Self>) -> AnyElement {
+    fn element(&self, node: &Node, scale: f32, cx: &mut Context<Self>) -> AnyElement {
         if let Some(text) = &node.text {
             return text.clone().into_any_element();
         }
         let style = &node.style;
+        let length = |value: f32| px(value.clamp(-10000., 10000.) * scale);
         let mut el = div()
             .flex()
-            .gap(px(node.spacing.clamp(0., 1024.)))
-            .p(px(node.padding.clamp(0., 1024.)))
-            .rounded(px(style.rounded.clamp(0., 1024.)));
+            .gap(length(node.spacing.clamp(0., 1024.)))
+            .p(length(node.padding.clamp(0., 1024.)))
+            .rounded(length(style.rounded.clamp(0., 1024.)));
         if node.column {
             el = el.flex_col()
         }
@@ -242,7 +251,7 @@ impl Preview {
             el = el.text_color(color)
         }
         if let Some(size) = style.text_size {
-            el = el.text_size(px(size.clamp(1., 256.)))
+            el = el.text_size(length(size.clamp(1., 256.)))
         }
         el = match style.align.as_deref() {
             Some("center") => el.items_center(),
@@ -250,8 +259,53 @@ impl Preview {
             Some("end") => el.items_end(),
             _ => el,
         };
+        el = match style.justify.as_deref() {
+            Some("center") => el.justify_center(),
+            Some("end") => el.justify_end(),
+            Some("between") => el.justify_between(),
+            _ => el,
+        };
+        if style.absolute {
+            el = el.absolute();
+        }
+        if style.nowrap {
+            el = el.whitespace_nowrap();
+        }
+        if style.clip {
+            el = el.overflow_hidden();
+        }
+        if let Some(x) = style.left {
+            el = el.left(length(x));
+        }
+        if let Some(y) = style.top {
+            el = el.top(length(y));
+        }
+        if let Some(w) = style.w {
+            el = el.w(length(w.max(0.)));
+        }
+        if let Some(h) = style.h {
+            el = el.h(length(h.max(0.)));
+        }
+        if let Some(drawing) = &node.drawing {
+            let [w, h] = drawing.view;
+            if style.w.is_none() {
+                el = el.w(length(w));
+            }
+            if style.h.is_none() {
+                el = el.h(length(h));
+            }
+            let drawing = drawing.clone();
+            el = el.flex_none().overflow_hidden().child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| drawing.paint(bounds, window),
+                )
+                .absolute()
+                .size_full(),
+            );
+        }
         for child in &node.items {
-            el = el.child(self.element(child, cx))
+            el = el.child(self.element(child, scale, cx))
         }
         if let Some(id) = node.action {
             let generation = self.generation;
@@ -279,7 +333,7 @@ impl Preview {
 }
 
 impl Render for Preview {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<ActiveTheme>();
         let raised = theme.color("raised");
         let background = theme.color("background");
@@ -296,7 +350,14 @@ impl Render for Preview {
             );
         }
         if let Some(view) = &self.view {
-            content = content.child(self.element(&view.tree, cx))
+            // A root canvas and its hit targets share one coordinate system.
+            let scale = match &view.tree.drawing {
+                Some(d) if view.tree.style.w.is_none() && view.tree.style.h.is_none() => {
+                    (f32::from(window.viewport_size().width) / d.view[0]).min(4.)
+                }
+                _ => 1.,
+            };
+            content = content.child(self.element(&view.tree, scale, cx))
         }
         div()
             .size_full()
@@ -312,7 +373,7 @@ impl Render for Preview {
                     .items_center()
                     .gap(px(12.))
                     .p(px(12.))
-                    .child(div().flex_1().child("view.js"))
+                    .child(div().flex_1().child("Preview"))
                     .child(button().id("theme").child("Theme").on_click(
                         cx.listener(|this, _, _, cx| this.open_dialog(Dialog::Themes, cx)),
                     ))

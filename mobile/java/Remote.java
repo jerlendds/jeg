@@ -5,6 +5,11 @@ import org.json.JSONArray;
 
 /** Operations shared by direct TLS and the existing SSH connection. */
 abstract class Remote implements AutoCloseable {
+    abstract String screenScope() throws Exception;
+    abstract org.json.JSONObject mobileMods(String revision) throws Exception;
+    record Places(List<String> recent,List<String> shortcuts) {}
+    abstract Places places() throws Exception;
+    abstract org.json.JSONObject openShell(String directory) throws Exception;
     abstract JSONArray sessions() throws Exception;
     final void send(String id, String text) throws Exception {
         send(id, text.getBytes(java.nio.charset.StandardCharsets.UTF_8));

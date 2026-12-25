@@ -84,6 +84,16 @@ enum Command {
         after: u64,
     },
     Locations,
+    EditorPanes,
+    Language {
+        path: String,
+        revision: String,
+        offset: usize,
+        feature: String,
+    },
+    MobileMods {
+        revision: String,
+    },
     Files {
         path: String,
     },
@@ -278,6 +288,45 @@ fn execute(service: &Service, cmd: Command) -> Result<Value> {
             let (_, path) = image.keep()?;
             Ok(json!({"path":path}))
         }
+        Command::Language {
+            path,
+            revision,
+            offset,
+            feature,
+        } => {
+            ensure!(
+                matches!(feature.as_str(), "diagnostics" | "complete" | "hover"),
+                "Unknown language feature"
+            );
+            let disk = service.files.text(&path, None)?;
+            ensure!(
+                disk["revision"] == revision,
+                "File changed on disk. Reopen it first."
+            );
+            let source = disk["text"].as_str().unwrap().replace("\r\n", "\n");
+            ensure!(source.is_char_boundary(offset), "Invalid cursor position");
+            let value = editor_request(
+                "mobile.language",
+                json!({"path":path,"offset":offset,"feature":feature}),
+            )?;
+            ensure!(
+                service.files.text(&path, None)?["revision"] == revision,
+                "File changed during request"
+            );
+            Ok(value)
+        }
+        Command::EditorPanes => {
+            let panes = editor_request("host.snapshot", json!({"topic":"panes"}))?;
+            ensure!(panes.is_array(), "Expected a pane list");
+            Ok(json!({"panes":panes}))
+        }
+        Command::MobileMods { revision } => {
+            let home = std::env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("missing HOME"))?;
+            super::files::mobile_mods(
+                &std::path::PathBuf::from(home).join(".config/jeg/mods/mobile"),
+                &revision,
+            )
+        }
         Command::Locations => Ok(json!({
             "paths":service.projects,
             "recent":linux::mobile::recent_folders().unwrap_or_default(),
@@ -392,4 +441,35 @@ async fn stream(
             }
         }
     }
+}
+
+// Installed bundles put the CLI in bin, development builds beside jegd.
+// The systemd copy keeps a source symlink to the original executable.
+fn editor_request(command: &str, args: Value) -> Result<Value> {
+    let exe = std::env::current_exe()?;
+    let source = exe
+        .with_file_name("source")
+        .canonicalize()
+        .ok()
+        .filter(|p| p.file_name() == exe.file_name())
+        .unwrap_or(exe);
+    let dir = source.parent().unwrap();
+    let cli = [dir.join("../bin/jeg"), dir.join("cli")]
+        .into_iter()
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| "jeg".into());
+    let output = std::process::Command::new(cli)
+        .args(["app", "do", command, &args.to_string()])
+        .output()
+        .map_err(|e| anyhow::anyhow!("Cannot run Jeg CLI: {e}"))?;
+    let response: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|_| anyhow::anyhow!("Open desktop Jeg and check the matching CLI is installed"))?;
+    ensure!(
+        output.status.success() && response["ok"] == true,
+        "{}",
+        response["error"]
+            .as_str()
+            .unwrap_or("Desktop Jeg rejected request")
+    );
+    Ok(response["value"].clone())
 }

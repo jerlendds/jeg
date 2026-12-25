@@ -156,17 +156,46 @@ final class Appearance implements AutoCloseable {
 
     void commands(Commands commands) {
         commands.add("Appearance: Change theme","colors palette light dark system settings",this::show);
-        if(supportsRemote()) commands.add("Appearance: Import from desktop Zed","remote theme extension",this::importRemote);
+        if(supportsRemote()) commands.add("Appearance: Import desktop themes","remote theme extension",this::importRemote);
         commands.add("Appearance: Import JSON theme","colors file zed",this::browse);
     }
 
     boolean supportsRemote() { return host instanceof Workbench; }
 
+    private boolean importing;
+
     void importRemote() {
         Workbench workbench=(Workbench)host;
         Remote connection=workbench.daemon;
         if(connection==null) { toast("Connect to your Linux desktop first."); return; }
-        new RemoteThemes(workbench,connection).start();
+        if(importing) return;
+        workbench.async("Cannot find desktop home",()->{
+            List<String> homes=RemoteThemes.homes(connection);
+            return ()->{
+                if(workbench.daemon!=connection) return;
+                if(homes.size()==1) importFrom(connection,homes.get(0));
+                else workbench.dialog().setTitle("Select your desktop home")
+                    .setItems(homes.toArray(new String[0]),(dialog,index)->{
+                        if(workbench.daemon==connection) importFrom(connection,homes.get(index));
+                    }).setNegativeButton("Cancel",null).show();
+            };
+        });
+    }
+
+    private void importFrom(Remote connection,String home) {
+        if(importing) return;
+        importing=true;
+        toast("Looking for Jeg and Zed themes…");
+        execute(()->{
+            try {
+                String result=new RemoteThemes(connection,files).importFrom(home);
+                ui.post(()->{ if(!closed) toast(result); });
+            } finally {
+                files.reload();
+                sync();
+                ui.post(()->importing=false);
+            }
+        });
     }
 
     void show() {

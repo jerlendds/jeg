@@ -19,7 +19,9 @@ public class DirectLive {
         List<String> argv=new ArrayList<>();
         argv.add(bin.resolve(cmd).toString());
         argv.addAll(Arrays.asList(args));
-        return new ProcessBuilder(argv).redirectError(ProcessBuilder.Redirect.INHERIT).start();
+        ProcessBuilder builder=new ProcessBuilder(argv).redirectError(ProcessBuilder.Redirect.INHERIT);
+        builder.environment().put("HOME",project.toString());
+        return builder.start();
     }
     private static String run(String cmd,String... args) throws Exception {
         Process p=start(cmd,args);
@@ -145,6 +147,52 @@ public class DirectLive {
             System.out.println("QR decode, pinned TLS, one-time pairing and device listing passed");
 
             try(Direct d=new Direct(new Direct.Grant(grant.forEncryption()))) {
+                Path screens=Files.createDirectories(project.resolve(".config/jeg/mods/mobile"));
+                Path screen=Files.writeString(screens.resolve("tasks.js"),"tasks");
+                var snapshot=d.mobileMods("");
+                assert snapshot.getJSONObject("screens").getString("tasks").equals("tasks");
+                String screenRevision=snapshot.getString("revision");
+                assert !d.mobileMods(screenRevision).has("screens");
+                Files.writeString(screen,"updated");
+                assert d.mobileMods(screenRevision).getJSONObject("screens").getString("tasks").equals("updated");
+                Path main=Files.createDirectories(screens.resolve("tasks")).resolve("main.js");
+                Files.writeString(main,"package");
+                assert d.mobileMods("").getJSONObject("screens").getString("tasks").equals("updated");
+                Files.delete(screen);
+                assert d.mobileMods("").getJSONObject("screens").getString("tasks").equals("package");
+                Files.delete(main);
+                assert d.mobileMods(screenRevision).getJSONObject("screens").length()==0;
+                System.out.println("Mobile screen sync passed");
+                String version=d.open(path).revision;
+                expect("operation",()->d.language(path,"stale",0,"hover"));
+                expect("operation",()->d.language(path,version,99999,"complete"));
+                expect("operation",()->d.language(path,version,0,"unknown"));
+                System.out.println("Language request validation passed");
+                // Optional desktop integration fixture, opened in the same local profile as the CLI.
+                String fixture=System.getenv("JEG_TEST_LANGUAGE_FILE");
+                if(fixture!=null) {
+                    var doc=d.open(fixture);
+                    int symbol=doc.text.indexOf("example");
+                    int completion=doc.text.lastIndexOf("example.")+"example.".length();
+                    assert symbol>=0 && completion>7;
+                    var info=d.language(fixture,doc.revision,symbol,"hover");
+                    var suggestions=d.language(fixture,doc.revision,completion,"complete");
+                    var issues=d.language(fixture,doc.revision,0,"diagnostics");
+                    System.out.println("Desktop hover: "+info.toString().substring(0,Math.min(160,info.toString().length())));
+                    System.out.println("Desktop completions: "+suggestions.getJSONArray("items").length());
+                    System.out.println("Desktop diagnostics: "+issues.getJSONArray("items").length());
+                    assert info.getString("info").contains("example");
+                    var items=suggestions.getJSONArray("items");
+                    boolean found=false;
+                    for(int i=0;i<items.length();i++) {
+                        var item=items.getJSONObject(i);
+                        String edited=doc.text.substring(0,item.getInt("start"))+item.getString("text")
+                                +doc.text.substring(item.getInt("end"));
+                        if(edited.contains("example.count")) found=true;
+                    }
+                    assert found;
+                    assert issues.getJSONArray("items").length()>0;
+                }
                 assert d.sessions().getJSONObject(0).getString("address").equals(id);
                 assert d.locations().contains(project.toString());
                 assert d.locations().contains("/");
@@ -168,7 +216,20 @@ public class DirectLive {
                 String[] choices=d.themeEntries(themes.toString(),false);
                 assert java.util.Arrays.equals(choices,new String[]{"Night Sky.json"});
                 assert d.open(themes.resolve(choices[0]).toString()).text.equals(family);
-                System.out.println("Remote Zed extension and theme selection passed");
+                Path jeg=Files.createDirectories(project.resolve(".local/share/jeg/extensions/installed/ayu/themes"));
+                Files.writeString(jeg.resolve("ayu.json"),family.replace("Night","Classic").replace(
+                        "\"style\":{}", "\"style\":{\"text.accent\":\"0f4b6e\"}"));
+                Path custom=Files.createDirectories(project.resolve(".config/jeg/themes"));
+                Files.writeString(custom.resolve("duplicate.json"),family);
+                Files.writeString(custom.resolve("broken.json"),"{");
+                ThemeFiles phone=new ThemeFiles(home.getParent().resolve("phone"));
+                String result=new RemoteThemes(d,phone).importFrom(project.toString());
+                assert result.contains("2 installed, 1 already available, 1 files skipped"):result;
+                phone.reload();
+                assert new ThemeFiles.State(phone).choices.containsKey("Classic");
+                assert new ThemeFiles.State(phone).current(true).name.equals(ThemeFiles.DARK);
+                assert new RemoteThemes(d,phone).importFrom(project.toString()).contains("0 installed");
+                System.out.println("One-tap Jeg and Zed theme import, duplicates and repeat import passed");
                 byte[] png=java.util.Base64.getDecoder().decode(
                         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
                 Path image=Path.of(d.uploadImage(png,"png"));
@@ -201,7 +262,7 @@ public class DirectLive {
                 System.out.println("New shell, truecolor, live directory changes and repeated logins passed");
 
                 CountDownLatch attached=new CountDownLatch(1), gotSize=new CountDownLatch(1),
-                        retry=new CountDownLatch(1), resumed=new CountDownLatch(1), revoked=new CountDownLatch(1);
+                        pasted=new CountDownLatch(1), retry=new CountDownLatch(1), resumed=new CountDownLatch(1), revoked=new CountDownLatch(1);
                 AtomicReference<Exception> error=new AtomicReference<>();
                 StringBuilder output=new StringBuilder();
                 Direct.Listener reader=new Direct.Listener() {
@@ -211,6 +272,7 @@ public class DirectLive {
                         if(output.indexOf("ready")!=-1) attached.countDown();
                         if(output.indexOf("got-live")!=-1 && output.indexOf("34 91")!=-1) gotSize.countDown();
                         if(output.indexOf("got-offline")!=-1) resumed.countDown();
+                        if(output.indexOf("got-/tmp/jeg-image-")!=-1) pasted.countDown();
                     }
                     public void retry(int seconds,IOException e) {retry.countDown();}
                     public void failed(Exception e) {error.set(e);revoked.countDown();}
@@ -226,6 +288,17 @@ public class DirectLive {
                     run("ja","send",id,"offline\r");
                     listen(ticket.target.port);
                     assert resumed.await(12,TimeUnit.SECONDS) : error.get();
+                    // On return from the picker, watch has reconnected but the old
+                    // command socket still points at the previous listener.
+                    Path picked=Path.of(d.uploadImage(png,"png"));
+                    try {
+                        assert Arrays.equals(png,Files.readAllBytes(picked));
+                        d.send(id,picked.toString()+"\r");
+                        assert pasted.await(5,TimeUnit.SECONDS) : error.get();
+                        String receipt="got-"+picked;
+                        assert output.indexOf(receipt)>=0 && output.indexOf(receipt)==output.lastIndexOf(receipt);
+                        System.out.println("Image upload and path paste immediately after terminal resume passed");
+                    } finally { Files.deleteIfExists(picked); }
                     assert d.sessions().length()==1;
                     run("jegd","revoke",grant.device);
                     assert revoked.await(6,TimeUnit.SECONDS) : "revocation missed subscription";

@@ -22,7 +22,7 @@ final class Connections {
     Connections(Workbench host,DeviceStore store) { this.host=host; this.store=store; }
 
     void show() {
-        LinearLayout body=host.open(Workbench.Screen.CONNECTIONS,"Connections",host::terminal);
+        LinearLayout body=host.open(Workbench.Screen.CONNECTIONS,"Connections",host::home);
         settingsPage=host.page;
         host.commands.add("Connections: Scan QR code","camera pair computer",this::scan);
         host.appearanceButton();
@@ -33,7 +33,7 @@ final class Connections {
         host.fill(body,scroll);
         if(host.daemon!=null) {
             form.addView(host.label("●  "+host.hostName,"accent"));
-            form.addView(host.button("Disconnect",()->{host.disconnect();host.terminal();}));
+            form.addView(host.button("Disconnect",()->{host.disconnect();host.home();}));
         }
         List<String> addresses=store.addresses();
         if(!addresses.isEmpty()) {

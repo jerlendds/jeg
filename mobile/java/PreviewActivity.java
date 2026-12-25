@@ -29,8 +29,8 @@ public final class PreviewActivity extends dev.gpui.mobile.GpuiInputActivity {
             if(appearance==null || palette!=null || isFinishing() || isDestroyed()) return;
             Commands commands=new Commands();
             appearance.commands(commands);
-            commands.add("Editor: Edit view.js","source quickjs code",()->{ setResult(RESULT_OK); finish(); });
-            commands.add("Preview: Reload view.js","run refresh gpui",PreviewActivity::reloadView);
+            if(!getIntent().getBooleanExtra("mod",false)) commands.add("Editor: Edit view.js","source quickjs code",()->{ setResult(RESULT_OK); finish(); });
+            commands.add("Preview: Reload screen","run refresh gpui",PreviewActivity::reloadView);
             commands.add("Terminal: Return to shell","close preview back",this::finish);
             palette=new CommandPalette(this,commands,appearance.active);
             palette.setOnDismissListener(d->palette=null);

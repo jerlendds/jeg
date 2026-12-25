@@ -13,6 +13,8 @@ import android.graphics.Typeface;
 import android.graphics.drawable.*;
 import android.os.Build;
 import android.text.*;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
 import android.view.*;
 import android.view.animation.PathInterpolator;
 import android.view.inputmethod.EditorInfo;
@@ -94,11 +96,13 @@ final class CommandPalette extends Dialog {
         window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE |
-                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
 
         sheet=new LinearLayout(host);
         sheet.setOrientation(LinearLayout.VERTICAL);
         sheet.setClickable(true);
+        // Let people browse commands without activating the search editor.
+        sheet.setFocusableInTouchMode(true);
         sheet.setClipToPadding(false);
         sheet.setElevation(dp(12));
         sheet.setPadding(dp(8),dp(10),dp(8),dp(8));
@@ -133,16 +137,18 @@ final class CommandPalette extends Dialog {
         empty=new TextView(host);
         empty.setText("No matching commands");
         empty.setGravity(Gravity.CENTER);
-        empty.setTextSize(15);
+        empty.setTypeface(Typeface.SANS_SERIF);
+        empty.setTextSize(16);
         empty.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         results.addView(empty);
         list.setEmptyView(empty);
+        commands.loadHistory(host.getFilesDir().toPath());
         matches=commands.search("");
         list.setAdapter(adapter);
 
         bar=new LinearLayout(host);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setElevation(dp(4));
+        bar.setElevation(dp(2));
         LinearLayout.LayoutParams bottom=new LinearLayout.LayoutParams(-1,-2);
         bottom.topMargin=dp(5);
         sheet.addView(bar,bottom);
@@ -152,8 +158,10 @@ final class CommandPalette extends Dialog {
         search.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         search.setImeOptions(EditorInfo.IME_ACTION_GO | EditorInfo.IME_FLAG_NO_EXTRACT_UI |
                 EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
-        search.setTypeface(Typeface.MONOSPACE);
-        search.setTextSize(15);
+        search.setTypeface(Typeface.SANS_SERIF);
+        search.setTextSize(16);
+        search.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.search,0,0,0);
+        search.setCompoundDrawablePadding(dp(10));
         search.setSaveEnabled(false);
         search.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         search.setBackground(null);
@@ -167,7 +175,7 @@ final class CommandPalette extends Dialog {
         clear.setContentDescription("Close command palette");
         clear.setOnClickListener(v->{
             if(search.length()==0) close(null);
-            else { search.getText().clear(); search.requestFocus(); }
+            else search.getText().clear();
         });
         bar.addView(clear,dp(52),dp(48));
         search.addTextChangedListener(new TextWatcher() {
@@ -183,7 +191,7 @@ final class CommandPalette extends Dialog {
         });
         setContentView(backdrop);
         restyle(colors);
-        search.requestFocus();
+        sheet.requestFocus();
     }
 
     // A landscape keyboard can leave just 95dp for both the search field
@@ -278,7 +286,7 @@ final class CommandPalette extends Dialog {
 
     private Drawable touch(int color) {
         return new RippleDrawable(ColorStateList.valueOf(0x32000000 | (colors.get("accent")&0xffffff)),
-                round(color,24),null);
+                round(color,14),null);
     }
 
     void restyle(Palette p) {
@@ -289,7 +297,10 @@ final class CommandPalette extends Dialog {
         GradientDrawable background=round(p.get("background"),0);
         background.setCornerRadii(new float[]{radius,radius,radius,radius,0,0,0,0});
         sheet.setBackground(background);
-        bar.setBackground(round(p.get(p.dark()?"raised":"surface"),32));
+        GradientDrawable field=round(p.get(p.dark()?"raised":"surface"),16);
+        field.setStroke(dp(1),p.get("border"));
+        bar.setBackground(field);
+        search.setCompoundDrawableTintList(ColorStateList.valueOf(p.get("muted")));
         search.setTextColor(p.get("foreground"));
         search.setHintTextColor(p.get("muted"));
         Appearance.styleInput(search,p);
@@ -308,15 +319,27 @@ final class CommandPalette extends Dialog {
             if(row==null) {
                 row=new TextView(host);
                 row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setTypeface(Typeface.MONOSPACE);
-                row.setTextSize(15);
-                row.setMinimumHeight(dp(44));
-                row.setPadding(dp(12),dp(7),dp(12),dp(7));
+                row.setTextSize(16);
+                row.setMinimumHeight(dp(48));
+                row.setPaddingRelative(dp(14),dp(9),dp(14),dp(9));
+                row.setCompoundDrawablePadding(dp(8));
             }
-            row.setText(getItem(index).title);
+            boolean active=index==selected;
+            String title=getItem(index).title;
+            int split=title.indexOf(": ");
+            SpannableString label=new SpannableString(title);
+            if(split>0) {
+                label.setSpan(new ForegroundColorSpan(colors.get(active?"accent":"muted")),
+                        0,split+1,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                label.setSpan(new RelativeSizeSpan(.9f),0,split+1,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            row.setText(label);
+            row.setTypeface(active?Typeface.create("sans-serif-medium",Typeface.NORMAL):Typeface.SANS_SERIF);
             row.setTextColor(colors.get("foreground"));
-            row.setActivated(index==selected);
-            row.setBackground(touch(index==selected?colors.get("selected"):Color.TRANSPARENT));
+            row.setActivated(active);
+            row.setCompoundDrawablesRelativeWithIntrinsicBounds(0,0,active?R.drawable.enter:0,0);
+            row.setCompoundDrawableTintList(ColorStateList.valueOf(colors.get("accent")));
+            row.setBackground(touch(active?colors.get("selected"):Color.TRANSPARENT));
             return row;
         }
     }
@@ -331,7 +354,12 @@ final class CommandPalette extends Dialog {
     }
 
     private void execute(int index) {
-        if(index>=0 && index<matches.size()) close(matches.get(index).run);
+        if(index<0 || index>=matches.size()) return;
+        Commands.Entry entry=matches.get(index);
+        close(()->{
+            commands.used(entry);
+            entry.run.run();
+        });
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
@@ -345,7 +373,12 @@ final class CommandPalette extends Dialog {
                 if(down && event.getRepeatCount()==0) execute(selected);
             }
             case KeyEvent.KEYCODE_ESCAPE -> { if(down) close(null); }
-            default -> { return super.dispatchKeyEvent(event); }
+            default -> {
+                // Physical keyboard users can still type directly to filter.
+                if(down && !search.hasFocus() && event.isPrintingKey() &&
+                        !event.isCtrlPressed() && !event.isMetaPressed()) search.requestFocus();
+                return super.dispatchKeyEvent(event);
+            }
         }
         return true;
     }
@@ -354,10 +387,6 @@ final class CommandPalette extends Dialog {
         super.onWindowFocusChanged(focused);
         if(focused && opening && !closing) {
             opening=false;
-            search.post(()->{
-                if(isShowing() && !closing)
-                    host.getSystemService(InputMethodManager.class).showSoftInput(search,0);
-            });
             animateTo(1,240,null);
         }
     }

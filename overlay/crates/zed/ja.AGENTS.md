@@ -1623,3 +1623,14 @@ including a small jeg-core skill you can install with the user's permission.
 - One mod per idea. Don't edit `AGENTS.md` or the `.d.ts` files (the app
   rewrites them). Don't touch other mods unless the request
   needs it.
+
+## Jeg mobile screens
+
+For a phone mod, create ~/.config/jeg/mods/mobile/<mod-name>/View.js on the
+paired computer. Use a unique lowercase hyphenated name (1–64 characters).
+Check for an existing <mod-name>.js first because it takes precedence.
+Default-export a class with render(cx) in one self-contained QuickJS module
+(up to 64 KiB). Import UI helpers from "gpui-kit" and mobile from "jeg".
+Use mobile.read(filename) and mobile.write(filename, text) for phone data.
+The phone syncs automatically. Open Mobile Mods in the editor drawer to
+inspect the source and tap Run to preview it.

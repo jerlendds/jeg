@@ -1,5 +1,4 @@
-// Only the public appearance snapshot crosses into a view. In particular,
-// the view never receives the theme path, the catalog or a filesystem API.
+// The theme snapshot excludes host paths. Synced screens also receive scoped storage.
 const parse = JSON.parse;
 const freeze = Object.freeze;
 let current;
@@ -21,3 +20,12 @@ export function settings() {
   return { dark: current.appearance === "dark", uiFontSize: 15, bufferFontSize: 14 };
 }
 globalThis.applyTheme = apply;
+
+export const mobile = globalThis.readMobileFile ? Object.freeze({
+  read: globalThis.readMobileFile,
+  write: globalThis.writeMobileFile,
+  panes: JSON.parse(globalThis.desktopPanes)
+}) : null;
+delete globalThis.readMobileFile;
+delete globalThis.writeMobileFile;
+delete globalThis.desktopPanes;

@@ -9,7 +9,12 @@ import java.security.MessageDigest;
 import java.util.*;
 
 final class Jegd extends Remote {
-    private final Session session;
+    private final JSch client = new JSch();
+    private final String host, user;
+    private final int port;
+    private final byte[] password;
+    private Session session;
+    private boolean closed;
     private final String socket;
 
     final String fingerprint;
@@ -55,31 +60,70 @@ final class Jegd extends Remote {
                 (!socket.isEmpty() && !socket.startsWith("/")))
             throw new IOException("Check host, port, user and absolute socket path");
         this.socket = socket;
-        JSch client = new JSch();
-        Pin verifier = new Pin(pin);
-        client.setHostKeyRepository(verifier);
-        if (key != null) client.addIdentity("Jeg", key, null, password.isEmpty() ? null : password.getBytes(StandardCharsets.UTF_8));
-        session = client.getSession(user, host, port);
-        session.setConfig("StrictHostKeyChecking", "yes");
-        session.setConfig("PreferredAuthentications", key == null ? "password" : "publickey");
-        session.setConfig("server_host_key", "ecdsa-sha2-nistp256");
-        session.setConfig("kex", "ecdh-sha2-nistp256");
-        if (key == null) session.setPassword(password);
+        this.host = host;
+        this.port = port;
+        this.user = user;
+        this.password = key == null ? password.getBytes(StandardCharsets.UTF_8) : null;
         try {
-            session.connect(10000);
-            fingerprint = verifier.received;
-            if (fingerprint == null) throw new IOException("Could not verify SSH identity");
-            session.setTimeout(15000);
-            session.setServerAliveInterval(10000);
+            if (key != null) client.addIdentity("Jeg", key, null, password.isEmpty() ? null : password.getBytes(StandardCharsets.UTF_8));
+            fingerprint = connect(pin);
         } catch (Exception e) {
             close();
+            throw e;
+        }
+    }
+
+    // The worker serializes requests. Activity destruction can close us from another thread.
+    private synchronized String connect(String pin) throws Exception {
+        if (closed) throw new IOException("SSH connection closed");
+        if (session != null) session.disconnect();
+        relay = null;
+        Pin verifier = new Pin(pin);
+        client.setHostKeyRepository(verifier);
+        session = client.getSession(user, host, port);
+        session.setConfig("StrictHostKeyChecking", "yes");
+        session.setConfig("PreferredAuthentications", password != null ? "password" : "publickey");
+        session.setConfig("server_host_key", "ecdsa-sha2-nistp256");
+        session.setConfig("kex", "ecdh-sha2-nistp256");
+        if (password != null) session.setPassword(password.clone());
+        try {
+            session.connect(10000);
+            if (verifier.received == null) throw new IOException("Could not verify SSH identity");
+            session.setTimeout(15000);
+            session.setServerAliveInterval(10000);
+            return verifier.received;
+        } catch (Exception e) {
+            session.disconnect();
             if (pin != null && verifier.received != null && !pin.equals(verifier.received))
                 throw new Changed(endpoint(host,port), pin, verifier.received);
             throw e;
         }
     }
 
-    public void close() { session.disconnect(); }
+    public synchronized void close() {
+        closed = true;
+        if (session != null) session.disconnect();
+        if (password != null) Arrays.fill(password, (byte)0);
+        try { client.removeAllIdentity(); } catch (JSchException ignored) {}
+    }
+
+    private synchronized void ensureConnected() throws Exception {
+        if (!session.isConnected()) connect(fingerprint);
+    }
+
+    static boolean retryable(Exception error) {
+        if (Problems.socketDenied(error)) return false;
+        for (Throwable e = error; e != null; e = e.getCause()) {
+            if (e instanceof EOFException || e instanceof TransportLost || e instanceof java.net.SocketException ||
+                    e instanceof java.net.SocketTimeoutException || e instanceof java.net.UnknownHostException)
+                return true;
+        }
+        return false;
+    }
+
+    private static final class TransportLost extends IOException {
+        TransportLost(Exception cause) { super("SSH connection interrupted", cause); }
+    }
 
     static JSONObject exchange(InputStream input, OutputStream output, Object request) throws Exception {
         byte[] body = new JSONArray().put(1).put(request).toString().getBytes(StandardCharsets.UTF_8);
@@ -150,6 +194,7 @@ final class Jegd extends Remote {
     private DataOutputStream output;
 
     private JSONObject call(Object request) throws Exception {
+        ensureConnected();
         try {
             if (relay == null || relay.isClosed()) {
                 relay = (ChannelExec) session.openChannel("exec");
@@ -162,9 +207,13 @@ final class Jegd extends Remote {
                 output.write(path);
             }
             return exchange(input, output, request);
-        } catch (IOException e) {
+        } catch (IOException | JSchException e) {
             if (relay != null) relay.disconnect();
             relay = null;
+            if (!session.isConnected() || e instanceof java.net.SocketException) {
+                session.disconnect();
+                throw new TransportLost(e);
+            }
             if (e instanceof EOFException)
                 throw new IOException("SSH connected but the relay stopped. Check that python3 is installed and SSH commands are allowed.", e);
             throw e;
@@ -172,6 +221,21 @@ final class Jegd extends Remote {
     }
 
     JSONArray sessions() throws Exception { return call("List").getJSONArray("List"); }
+
+    @Override Places places() throws Exception {
+        return new Places(Collections.emptyList(),Arrays.asList(homeDirectory(),"/"));
+    }
+
+    @Override JSONObject openShell(String directory) throws Exception {
+        if(!directory.startsWith("/") || directory.indexOf(0)>=0)
+            throw new IOException("Enter an absolute directory path");
+        // Match jegd's kept shell defaults. Never retry Run after an ambiguous disconnect.
+        JSONObject run=new JSONObject().put("cwd",directory).put("argv",new JSONArray())
+            .put("env",new JSONObject().put("COLORTERM","truecolor"))
+            .put("labels",new JSONObject()).put("parent",JSONObject.NULL)
+            .put("outlive_parent",false).put("keep",true);
+        return call(new JSONObject().put("Run",run)).getJSONObject("Frame").getJSONObject("info");
+    }
 
     JSONObject read(String id, long cursor) throws Exception {
         JSONObject req = cursor < 0 ? new JSONObject().put("Attach", id) :
@@ -192,6 +256,7 @@ final class Jegd extends Remote {
 
     private ChannelSftp files(String path) throws Exception {
         if (!path.startsWith("/")) throw new IOException("Enter an absolute host path");
+        ensureConnected();
         ChannelSftp sftp = (ChannelSftp) session.openChannel("sftp");
         try {
             sftp.connect(8000);
@@ -240,6 +305,71 @@ final class Jegd extends Remote {
             Collections.sort(names, String.CASE_INSENSITIVE_ORDER);
             return names;
         } finally { sftp.disconnect(); }
+    }
+
+    private static String digest(byte[] data) throws Exception {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(
+            MessageDigest.getInstance("SHA-256").digest(data));
+    }
+
+    @Override String screenScope() throws Exception {
+        // Same key across host aliases, separate phone files for different logins.
+        return digest(("ssh\0"+fingerprint+"\0"+user).getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Override JSONObject mobileMods(String revision) throws Exception {
+        ChannelSftp channel=files("/");
+        try {
+            return screens(channel,channel.getHome()+"/.config/jeg/mods/mobile",revision);
+        } finally { channel.disconnect(); }
+    }
+
+    JSONObject screens(ChannelSftp channel,String directory,String previous) throws Exception {
+        TreeMap<String,String> sources=new TreeMap<>();
+        String path=literal(directory);
+        boolean exists=true;
+        try {
+            if(!channel.lstat(path).isDir()) throw new IOException("Expected a mobile screen directory");
+        } catch(SftpException e) {
+            if(e.id!=ChannelSftp.SSH_FX_NO_SUCH_FILE) throw e;
+            exists=false;
+        }
+        int total=0;
+        TreeMap<String,String> candidates=new TreeMap<>();
+        if(exists) for(ChannelSftp.LsEntry entry:channel.ls(path)) {
+            String name=entry.getFilename();
+            if(entry.getAttrs().isReg() && name.matches("[A-Za-z0-9_-]{1,64}\\.js")) {
+                candidates.put(name.substring(0,name.length()-3),path+"/"+name);
+            } else if(entry.getAttrs().isDir() && name.matches("[A-Za-z0-9_-]{1,64}")) {
+                String main=path+"/"+name+"/main.js";
+                try {
+                    if(channel.lstat(main).isReg()) candidates.putIfAbsent(name,main);
+                } catch(SftpException missing) {
+                    if(missing.id!=ChannelSftp.SSH_FX_NO_SUCH_FILE) throw missing;
+                }
+            }
+        }
+        for(var entry:candidates.entrySet()) {
+            if(sources.size()>=64) throw new IOException("Maximum 64 mobile screens");
+            ByteArrayOutputStream bytes=new ByteArrayOutputStream();
+            try(InputStream input=channel.get(entry.getValue())) {
+                byte[] buffer=new byte[8192];
+                int n;
+                while((n=input.read(buffer))!=-1) {
+                    total+=n;
+                    if(bytes.size()+n>65536 || total>524288)
+                        throw new IOException("Mobile screens exceed size limit");
+                    bytes.write(buffer,0,n);
+                }
+            }
+            String source=StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes.toByteArray())).toString();
+            sources.put(entry.getKey(),source);
+        }
+        JSONObject screens=new JSONObject(sources);
+        String revision=digest(screens.toString().getBytes(StandardCharsets.UTF_8));
+        JSONObject result=new JSONObject().put("revision",revision);
+        if(!revision.equals(previous)) result.put("screens",screens);
+        return result;
     }
 
     @Override Document open(String path) throws Exception {

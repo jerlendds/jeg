@@ -218,6 +218,25 @@ final class ThemeFiles {
         return themes;
     }
 
+    // Preserve compact palette names (derived from the filename) and never
+    // replace a phone file. A family can use a different filename on collision.
+    int installDesktop(String name,byte[] data,Set<String> seen) throws IOException {
+        Path path=target(name);
+        List<Palette> family=parse(path,data);
+        if(family.stream().allMatch(p->palettes.containsKey(p.name) || seen.contains(p.name)))
+            return -family.size();
+        for(Palette p:family) if(palettes.containsKey(p.name) || seen.contains(p.name))
+            throw new IOException("Partial theme name conflict");
+        if(Files.exists(path,LinkOption.NOFOLLOW_LINKS)) {
+            path=target("desktop-"+UUID.nameUUIDFromBytes(data)+".json");
+            if(!parse(path,data).get(0).name.equals(family.get(0).name) ||
+                    Files.exists(path,LinkOption.NOFOLLOW_LINKS)) throw new IOException("File already exists");
+        }
+        write(path,data);
+        for(Palette p:family) seen.add(p.name);
+        return family.size();
+    }
+
     static void write(Path file,byte[] bytes) throws IOException {
         Path tmp=Files.createTempFile(file.getParent(),".jeg-", ".tmp");
         try {

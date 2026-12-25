@@ -3,6 +3,7 @@ use ::cli::JegControl;
 use std::path::PathBuf;
 
 mod capture;
+mod mobile;
 mod target;
 
 // Mirror the empty-workspace snapshot shape without initializing App globals.
@@ -130,6 +131,11 @@ pub(in crate::zed) async fn handle(
             json!({"ok":false,"error":"wrong editor profile"}).to_string(),
             3,
         );
+    }
+    if let JegControl::Do { command, args: Some(args) } = &control
+        && command == "mobile.language"
+    {
+        return response(mobile::query(args, window.as_deref(), cx).await);
     }
     let window = if window.is_none() && !matches!(control, JegControl::List) {
         let selected = cx.update(|cx| {

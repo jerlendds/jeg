@@ -1,8 +1,6 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp" android:height="108dp"
-    android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#10181E" android:pathData="M0,0 H108 V108 H0 Z"/>
-    <path android:strokeColor="#75DFBA" android:strokeWidth="8"
-        android:strokeLineCap="round" android:strokeLineJoin="round"
-        android:pathData="M32,35 L51,54 L32,73 M58,73 H78"/>
-</vector>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@android:color/white"/>
+    <foreground>
+        <inset android:drawable="@drawable/jeg_logo" android:inset="10%"/>
+    </foreground>
+</adaptive-icon>

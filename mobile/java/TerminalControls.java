@@ -18,7 +18,7 @@ final class TerminalControls {
     private final FrameLayout grid;
     private final LinearLayout pad, dots;
     private final ImageButton directions;
-    private final Button ctrl, alt;
+    private final Button ctrl, alt, shift;
     private final Pages pages;
     private final TextView dimensions;
     private final Runnable hideSize;
@@ -88,7 +88,7 @@ final class TerminalControls {
         separator(tools);
         icon(tools,R.drawable.mobile_code,"Edit view.js",host::editor);
         separator(tools);
-        icon(tools,R.drawable.pencil,"Paste image",pane::imageMenu);
+        icon(tools,R.drawable.photo,"Paste image",pane::imageMenu);
 
         pad=host.column();
         pad.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
@@ -102,7 +102,10 @@ final class TerminalControls {
         lower.setGravity(Gravity.CENTER);
         pad.addView(upper);
         pad.addView(lower);
+        shift=modifier(upper,"Shift","Shift arrows");
+        shift.setLayoutParams(new LinearLayout.LayoutParams(dp(45),dp(39)));
         arrow(upper,"Up",KEYCODE_DPAD_UP,0);
+        upper.addView(new Space(host),dp(45),dp(39));
         arrow(lower,"Left",KEYCODE_DPAD_LEFT,-90);
         arrow(lower,"Down",KEYCODE_DPAD_DOWN,180);
         arrow(lower,"Right",KEYCODE_DPAD_RIGHT,90);
@@ -244,6 +247,11 @@ final class TerminalControls {
         styleText(modifier,host.appearance.active);
         return true;
     }
+    boolean shiftedArrow(int code) {
+        return shift.isActivated() && (code==KEYCODE_DPAD_LEFT || code==KEYCODE_DPAD_RIGHT
+                || code==KEYCODE_DPAD_UP || code==KEYCODE_DPAD_DOWN);
+    }
+    void resetShift() { consume(shift); }
     boolean control() { return consume(ctrl); }
     boolean alt() { return consume(alt); }
     void unmount() {
@@ -286,6 +294,7 @@ final class TerminalControls {
     }
     boolean hidePad() {
         if(pad.getVisibility()!=View.VISIBLE) return false;
+        resetShift();
         pad.setVisibility(View.GONE);
         styleDirections(host.appearance.active);
         return true;

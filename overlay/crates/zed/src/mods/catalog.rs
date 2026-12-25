@@ -543,6 +543,9 @@ pub(super) fn parse_manifest(id: &str, source: &str) -> Result<Manifest> {
 }
 
 pub(super) fn valid_id(id: &str) -> bool {
+    if id == "mobile" {
+        return false;
+    }
     !id.is_empty()
         && id.len() <= 64
         && id
@@ -553,6 +556,15 @@ pub(super) fn valid_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mobile_screens_are_not_desktop_mods() -> Result<()> {
+        let config = tempfile::tempdir()?;
+        fs::create_dir_all(config.path().join("mods/mobile"))?;
+        fs::create_dir_all(config.path().join("mods/desktop"))?;
+        assert_eq!(mod_dirs(config.path())?, ["desktop"]);
+        Ok(())
+    }
 
     #[test]
     fn palette_targets_and_invalid_fields() -> Result<()> {

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 #[serde(default, deny_unknown_fields)]
 pub struct Node {
     pub text: Option<String>,
+    pub drawing: Option<crate::drawing::Drawing>,
     pub column: bool,
     pub items: Vec<Node>,
     pub padding: f32,
@@ -25,6 +26,23 @@ pub struct Style {
     pub rounded: f32,
     pub text_size: Option<f32>,
     pub align: Option<String>,
+    pub justify: Option<String>,
+    pub absolute: bool,
+    pub nowrap: bool,
+    pub clip: bool,
+    pub w: Option<f32>,
+    pub h: Option<f32>,
+    pub left: Option<f32>,
+    pub top: Option<f32>,
+}
+
+impl Node {
+    fn validate(&self) -> Result<(), String> {
+        if let Some(drawing) = &self.drawing {
+            drawing.validate()?;
+        }
+        self.items.iter().try_for_each(Node::validate)
+    }
 }
 
 pub struct View {
@@ -48,6 +66,14 @@ impl View {
     }
 
     pub fn with_theme(source: &str, theme: &jeg_theme::provider::Snapshot) -> Result<Self, String> {
+        Self::with_screen(source, theme, None)
+    }
+
+    pub(crate) fn with_screen(
+        source: &str,
+        theme: &jeg_theme::provider::Snapshot,
+        screen: Option<(&crate::screens::Screen, &std::path::Path)>,
+    ) -> Result<Self, String> {
         if source.len() > 65536 {
             return Err("Maximum source size is 64 KiB".into());
         }
@@ -78,6 +104,12 @@ impl View {
         // builder library. Keep a single startup budget through first render.
         view.deadline(Duration::from_secs(1));
         view.context.with(|ctx| {
+            if let Some((screen, root)) = screen {
+                screen
+                    .install(&ctx, root)
+                    .catch(&ctx)
+                    .map_err(|e| e.to_string())?;
+            }
             ctx.globals()
                 .set(
                     "initialTheme",
@@ -120,7 +152,9 @@ impl View {
             if json.len() > 131072 {
                 return Err("View exceeds 128 KiB".into());
             }
-            self.tree = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+            let tree: Node = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+            tree.validate()?;
+            self.tree = tree;
         }
         Ok(())
     }
@@ -187,12 +221,40 @@ mod tests {
     }
 
     #[test]
+    fn canvas_with_interactive_overlay() {
+        let mut view = View::load(
+            r##"
+            import {canvas,div} from "gpui-kit";
+            export default class {
+                render(cx) {
+                    return canvas(400,300)
+                        .line([0,0,40,50],"#fff000",{width:2,dash:[3,2]})
+                        .area([0,0,10,0,10,10],"#ffffff22")
+                        .rect(0,0,10,10,"#112233",{radius:3})
+                        .gradient(0,0,8,8,90,"#112233","#223344")
+                        .dot(20,20,3,"#ffffff")
+                        .child(div().absolute().left(8).top(9).w(80).h(32)
+                            .items_center().justify_center().whitespace_nowrap()
+                            .child(this.label || "Open")
+                            .on_click(()=>{this.label="Done";cx.notify()}));
+                }
+            }"##,
+        )
+        .unwrap();
+        assert_eq!(view.tree.drawing.as_ref().unwrap().view, [400., 300.]);
+        assert!(view.tree.items[0].style.absolute);
+        view.update(view.tree.items[0].action).unwrap();
+        assert_eq!(view.tree.items[0].items[0].text.as_deref(), Some("Done"));
+    }
+
+    #[test]
     fn rejects_bad_views() {
         for source in [
             "export default {",
             "import 'fs'",
+            "import {canvas} from 'gpui-kit'; export default class {render(){return canvas(0,10)}}",
             "while(true){}",
-            "import {div} from 'gpui-kit'; export default class {render(){return div().w(3)}}",
+            "import {div} from 'gpui-kit'; export default class {render(){return div().w('bad')}}",
         ] {
             assert!(View::load(source).is_err());
         }

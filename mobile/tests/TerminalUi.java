@@ -25,12 +25,14 @@ public final class TerminalUi extends Instrumentation {
     private TerminalView terminal;
     private String expected;
     private boolean checkAppearance;
+    private boolean checkImages;
     private boolean checkCommands;
     private final StringBuilder results = new StringBuilder();
 
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         expected = args.getString("expected","local");
+        checkImages = Boolean.parseBoolean(args.getString("images","false"));
         checkAppearance = Boolean.parseBoolean(args.getString("appearance","false"));
         checkCommands = Boolean.parseBoolean(args.getString("commands","false"));
         start();
@@ -85,6 +87,72 @@ public final class TerminalUi extends Instrumentation {
             return key.performClick();
         });
     }
+    // Opt in on a disposable API 29+ emulator. Replaces its clipboard.
+    private void imageCheck() throws Exception {
+        android.content.ContentResolver resolver=activity.getContentResolver();
+        android.content.ContentValues values=new android.content.ContentValues();
+        values.put("_display_name","jeg-paste-test.png");
+        values.put("mime_type","image/png");
+        android.net.Uri uri=resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,values);
+        check(uri!=null,"Failed to create test image");
+        android.content.ClipboardManager clipboard=activity.getSystemService(android.content.ClipboardManager.class);
+        try {
+            Bitmap bitmap=Bitmap.createBitmap(320,480,Bitmap.Config.ARGB_8888);
+            bitmap.eraseColor(Color.BLUE);
+            try(java.io.OutputStream image=resolver.openOutputStream(uri)) {
+                check(bitmap.compress(Bitmap.CompressFormat.PNG,100,image),"Encoding failed");
+            } finally { bitmap.recycle(); }
+            ui(()->{
+                clipboard.setPrimaryClip(android.content.ClipData.newUri(resolver,"Screenshot",uri));
+                return null;
+            });
+            for(int n=0;n<3;n++) {
+                String marker="IMG"+n;
+                type("test -s ");
+                int start=ui(()->transcript().split("jeg-image-",-1).length);
+                if(n==0) press("Paste");
+                else if(n==2) {
+                    ui(()->{
+                        clipboard.clearPrimaryClip();
+                        Intent share=new Intent(Intent.ACTION_SEND).setType("image/png")
+                                .putExtra(Intent.EXTRA_STREAM,uri)
+                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        callActivityOnNewIntent(activity,share);
+                        return null;
+                    });
+                    press("Paste");
+                    boolean confirmed=false;
+                    for(int attempt=0;attempt<40 && !confirmed;attempt++) {
+                        SystemClock.sleep(75);
+                        var window=getUiAutomation().getRootInActiveWindow();
+                        if(window==null || window.findAccessibilityNodeInfosByText("Paste shared image").isEmpty()) continue;
+                        for(var node:window.findAccessibilityNodeInfosByText("Paste")) {
+                            if(node.isClickable() && "Paste".equalsIgnoreCase(String.valueOf(node.getText())))
+                                confirmed=node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK);
+                        }
+                    }
+                    check(confirmed,"Shared image confirmation missing");
+                } else check(ui(()->{
+                    EditorInfo editor=new EditorInfo();
+                    var input=terminal.onCreateInputConnection(editor);
+                    check(java.util.Arrays.asList(editor.contentMimeTypes).contains("image/*"),"Missing image MIME");
+                    var description=new android.content.ClipDescription("Screenshot",new String[]{"image/png"});
+                    return input.commitContent(new android.view.inputmethod.InputContentInfo(uri,description,null),0,null);
+                }),"Keyboard image rejected");
+                // mksh appends a horizontal scroll marker on narrow grids.
+                // The following test -s checks the path actually pasted.
+                await("image path "+n,()->transcript().split("jeg-image-",-1).length>start &&
+                        transcript().trim().matches("(?s).*\\.png\\s*<?"));
+                command(" && echo "+marker);
+                await("readable image",()->grid().getScreen().getTranscriptTextWithoutJoinedLines().contains("\n"+marker));
+            }
+            results.append("Clipboard, keyboard and shared image paste  ");
+        } finally {
+            ui(()->{clipboard.clearPrimaryClip();return null;});
+            resolver.delete(uri,null,null);
+        }
+    }
+
     private void arrowCheck() {
         int rows=ui(()->grid().mRows),cols=ui(()->grid().mColumns);
         type("echo ARRW");
@@ -93,6 +161,11 @@ public final class TerminalUi extends Instrumentation {
                 described("Left arrow")!=null && described("Right arrow")!=null);
         check(ui(()->grid().mRows==rows && grid().mColumns==cols && terminal.hasFocus()),
                 "Showing directional pad resized or unfocused the terminal");
+        press("Shift arrows");
+        check(ui(()->described("Shift arrows").isSelected()),"Shift did not latch");
+        press("Arrow keys");
+        press("Arrow keys");
+        check(ui(()->!described("Shift arrows").isSelected()),"Shift leaked across pad dismissal");
         press("Left arrow");
         type("O");
         press("Enter");
@@ -187,6 +260,16 @@ public final class TerminalUi extends Instrumentation {
             press("Edit view.js");
             await("view editor",()->find(root(),EditText.class,"import")!=null);
             EditText code=ui(()->(EditText)find(root(),EditText.class,"import"));
+            check(ui(()->described("Undo")!=null && described("Redo")!=null &&
+                    described("Save")!=null && described("Run")!=null &&
+                    described("Extend selection")!=null && described("Editor options")!=null),
+                    "Missing editor toolbar or coding strip");
+            ui(()->{ code.setSelection(4); return true; });
+            press("Extend selection");
+            press("Left arrow");
+            check(ui(()->code.getSelectionStart()==4 && code.getSelectionEnd()==3),
+                    "Shift and Left did not extend selection");
+            press("Extend selection");
             ui(()->{ code.append("// unsaved color test");code.setSelection(2,7);return true; });
             replace(file,theme(name,"#7abc9e"));
             await("editor restyle",()->code.getCurrentTextColor()==0xff7abc9e);
@@ -278,7 +361,33 @@ public final class TerminalUi extends Instrumentation {
 
     private void swipeUpCommands() {
         drag(.5f,.52f,-84,false);
-        await("command drawer",()->query()!=null && query().hasWindowFocus() && query().hasFocus());
+        await("command drawer",()->query()!=null && query().hasWindowFocus());
+        checkSearchActivation();
+    }
+
+    private void checkSearchActivation() {
+        SystemClock.sleep(400);
+        check(ui(()->!query().hasFocus()),"Palette focused search on open");
+        check(ui(()->{
+            ListView list=(ListView)otherWindow(ListView.class,null);
+            TextView result=(TextView)list.getChildAt(0);
+            for(TextView view:new TextView[]{query(),result})
+                if(view.getPaint().measureText("iii")>=view.getPaint().measureText("WWW")) return false;
+            return true;
+        }),"Palette search and commands must use proportional type");
+        if(android.os.Build.VERSION.SDK_INT>=30)
+            check(ui(()->!query().getRootWindowInsets().isVisible(WindowInsets.Type.ime())),
+                    "Palette opened the keyboard");
+        ui(()->{
+            EditText field=query();
+            long now=SystemClock.uptimeMillis();
+            for(int action:new int[]{MotionEvent.ACTION_DOWN,MotionEvent.ACTION_UP}) {
+                MotionEvent event=MotionEvent.obtain(now,now,action,field.getWidth()/2f,field.getHeight()/2f,0);
+                try { field.dispatchTouchEvent(event); } finally { event.recycle(); }
+            }
+            return true;
+        });
+        await("search focus after tap",()->query().hasFocus());
     }
 
     private void filter(String text,int count) {
@@ -358,6 +467,7 @@ public final class TerminalUi extends Instrumentation {
             return true;
         });
         await("Ctrl+Shift+P",()->query()!=null && query().hasWindowFocus());
+        checkSearchActivation();
         filter("ssh",1);
         sendKeyDownUpSync(KeyEvent.KEYCODE_ESCAPE);
         await("cancelled palette",()->query()==null && terminal.hasWindowFocus());
@@ -367,7 +477,7 @@ public final class TerminalUi extends Instrumentation {
         results.append("Command swipe + filter + selection + IME + shortcut + cancel  ");
         if(!expected.equals("local")) return;
         swipeUpCommands();
-        filter("edit",1);
+        filter("edit view.js",1);
         sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER);
         await("open editor by command",()->find(root(),EditText.class,"import")!=null && activity.hasWindowFocus());
         EditText code=ui(()->(EditText)find(root(),EditText.class,"import"));
@@ -393,6 +503,12 @@ public final class TerminalUi extends Instrumentation {
             boolean local=expected.equals("local");
             activity=startActivitySync(new Intent().setClassName("dev.jeg.mobile","dev.jeg.mobile.Workbench")
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
+            String shortcut=local?"Android shell":"Resume terminal";
+            await("launcher",()->find(root(),Button.class,shortcut)!=null);
+            check(ui(()->find(root(),TextView.class,"Terminal opens")!=null &&
+                    find(root(),TextView.class,"Mobile mods")!=null &&
+                    find(root(),TerminalView.class,null)==null),"Missing launcher stats or shortcuts");
+            ui(()->find(root(),Button.class,shortcut).performClick());
             await("expected test shell",()-> {
                 terminal=(TerminalView)find(root(),TerminalView.class,null);
                 if(terminal==null || grid()==null) return false;
@@ -401,7 +517,6 @@ public final class TerminalUi extends Instrumentation {
                 return expected.startsWith("/tmp/") && find(root(),TextView.class,"10.0.2.2:")!=null
                         && described(expected)!=null;
             });
-            // A paired host can restore asynchronously after the local shell appears.
             SystemClock.sleep(570);
             check(ui(()->terminal==find(root(),TerminalView.class,null) && terminal.hasFocus() &&
                     terminal.onCheckIsTextEditor() && find(root(),EditText.class,null)==null),"Terminal is not the input focus");
@@ -419,6 +534,7 @@ public final class TerminalUi extends Instrumentation {
             key(KeyEvent.KEYCODE_ENTER);
             await("cursor and Backspace",()->grid().getScreen().getTranscriptTextWithoutJoinedLines().contains("\nDIRECT"));
             results.append("IME + hardware input  ");
+            if(checkImages) imageCheck();
             arrowCheck();
             if(!local) {
                 command("vim -Nu NONE -i NONE -n -X");

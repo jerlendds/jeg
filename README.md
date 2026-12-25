@@ -16,6 +16,8 @@ Use Bash, Git, `curl`, `jq`, and [Zed's platform build prerequisites](https://ze
 
 Run `./zed/target/release/jeg` after a release build or `./zed/target/debug/jeg` after a debug build. On Unix, `jeg` links to Cargo’s internal `zed` executable in the same directory. Keep both files together. The build does not install anything on your PATH.
 
+On Linux, run `./install-desktop.sh` without sudo to add Jeg to your application menu. It uses the local release build if available, then tries debug. To select a specific executable, run `./install-desktop.sh /path/to/jeg`. The entry references the build and icon in place. Rerun the script after moving them or switching builds. Use `./install-desktop.sh --uninstall` to remove the entry.
+
 On Linux, run `(cd zed && script/install-linux)` to build and install the bundle. The launcher is `~/.local/bin/jeg`. To install an existing local bundle, set `JEG_BUNDLE_PATH` to its archive and run `zed/script/install.sh`. For a non-stable bundle set `JEG_CHANNEL` to `preview`, `nightly`, or `dev`. Run `sh zed/script/uninstall.sh` with the same channel to remove the bundle and its launcher, keeping settings and data. On macOS, install Jeg.app in Applications and use **Install CLI Binary** to create `/usr/local/bin/jeg`. Windows packages provide `bin\jeg.exe`.
 
 ### Installed commands

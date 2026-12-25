@@ -15,7 +15,7 @@ import dev.jeg.mobile.ThemeFiles.Palette;
 /** One directory picker for opening a shell and navigating Files. */
 final class FolderPicker extends Dialog {
     private final Workbench host;
-    private final Direct remote;
+    private final Remote remote;
     private final String current;
     private final Consumer<String> choose;
     private final Palette colors;
@@ -29,7 +29,7 @@ final class FolderPicker extends Dialog {
 
     private record Item(String name,String path) {}
 
-    FolderPicker(Workbench host,Direct remote,String current,boolean shell,Consumer<String> choose) {
+    FolderPicker(Workbench host,Remote remote,String current,boolean shell,Consumer<String> choose) {
         super(host,android.R.style.Theme_Material_Dialog_NoActionBar);
         this.host=host;
         this.remote=remote;
@@ -237,14 +237,14 @@ final class FolderPicker extends Dialog {
             List<Item> rows=new ArrayList<>();
             try {
                 if(value==null) {
-                    Direct.Places data=remote.places();
+                    Remote.Places data=remote.places();
                     Set<String> seen=new HashSet<>();
                     section(rows,"Recent workspaces",data.recent(),seen);
                     if(current!=null) section(rows,"Current folder",Collections.singletonList(current),seen);
                     section(rows,"Locations",data.shortcuts(),seen);
                 } else {
                     for(String entry:remote.list(value)) {
-                        if(!entry.endsWith("/")) break;
+                        if(!entry.endsWith("/")) continue;
                         File child=new File(value,entry);
                         rows.add(new Item(child.getName(),child.getPath()));
                     }

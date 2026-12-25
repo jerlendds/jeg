@@ -21,7 +21,20 @@ pub extern "system" fn Java_dev_jeg_mobile_ThemeFiles_resolve<'local>(
             json!({"themes": [builtin(Appearance::Dark), builtin(Appearance::Light)]})
         } else {
             let bytes = env.convert_byte_array(&data)?;
-            let resolved = jeg_theme::parse(&name, &bytes).and_then(|themes| {
+            let resolved = jeg_theme::parse(&name, &bytes).and_then(|mut themes| {
+                // Some extension families (including Tokyo Night Light) ship
+                // bare hex colors. Keep the installed JSON unchanged.
+                for theme in &mut themes {
+                    for value in theme.style.values_mut() {
+                        if let serde_json::Value::String(color) = value {
+                            if matches!(color.len(), 6 | 8)
+                                && color.bytes().all(|b| b.is_ascii_hexdigit())
+                            {
+                                color.insert(0, '#');
+                            }
+                        }
+                    }
+                }
                 themes
                     .iter()
                     .map(jeg_theme::Theme::resolve)

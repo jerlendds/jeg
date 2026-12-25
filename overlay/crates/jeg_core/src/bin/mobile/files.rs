@@ -263,3 +263,109 @@ mod tests {
         Ok(())
     }
 }
+
+pub(super) fn mobile_mods(root: &Path, previous: &str) -> Result<Value> {
+    let mut paths = std::collections::BTreeMap::new();
+    let mut screens = std::collections::BTreeMap::new();
+    let mut total = 0;
+    if root.try_exists()? {
+        let dir: File = fs::open(root, DIR, Mode::empty())?.into();
+        let mut candidates = std::collections::BTreeMap::new();
+        for entry in Dir::read_from(&dir)? {
+            let entry = entry?;
+            let Ok(filename) = entry.file_name().to_str() else {
+                continue;
+            };
+            let standalone = filename.ends_with(".js");
+            let name = filename.strip_suffix(".js").unwrap_or(filename);
+            if name.is_empty()
+                || name.len() > 64
+                || !name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+            {
+                continue;
+            }
+            let kind = FileType::from_raw_mode(
+                fs::statat(&dir, entry.file_name(), AtFlags::SYMLINK_NOFOLLOW)?.st_mode,
+            );
+            if standalone && kind == FileType::RegularFile {
+                candidates.insert(name.to_owned(), true);
+            } else if !standalone && kind == FileType::Directory {
+                candidates.entry(name.to_owned()).or_insert(false);
+            }
+        }
+        for (name, standalone) in candidates {
+            // Open each component separately with NOFOLLOW. A standalone
+            // script takes precedence over its development directory.
+            let (file, relative): (File, String) = if standalone {
+                let path = format!("{name}.js");
+                (child(&dir, &path, FILE | OFlags::RDONLY)?, path)
+            } else {
+                let folder = fs::openat(&dir, name.as_str(), DIR, Mode::empty())?;
+                let mut entry = "View.js";
+                let open =
+                    |path: &str| fs::openat(&folder, path, FILE | OFlags::RDONLY, Mode::empty());
+                match open(entry).or_else(|error| {
+                    if error != rustix::io::Errno::NOENT {
+                        return Err(error);
+                    }
+                    entry = "main.js";
+                    open(entry)
+                }) {
+                    Ok(file) => (file.into(), format!("{name}/{entry}")),
+                    Err(rustix::io::Errno::NOENT | rustix::io::Errno::LOOP) => continue,
+                    Err(error) => return Err(error.into()),
+                }
+            };
+            ensure!(file.metadata()?.is_file(), "expected a regular screen file");
+            let mut source = String::new();
+            file.take(65537).read_to_string(&mut source)?;
+            total += source.len();
+            ensure!(
+                source.len() <= 65536 && screens.len() < 64 && total <= LIMIT,
+                "mobile mods exceed size limit"
+            );
+            paths.insert(name.clone(), relative);
+            screens.insert(name.to_owned(), source);
+        }
+    }
+    let revision = auth::hash(&serde_json::to_vec(&(root, &paths, &screens))?);
+    if revision == previous {
+        Ok(json!({"revision":revision}))
+    } else {
+        Ok(json!({"revision":revision,"screens":screens,"paths":paths,"root":root}))
+    }
+}
+
+#[test]
+fn mobile_snapshot_tracks_deletion_and_skips_unchanged_sources() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("todo.js");
+    std::fs::write(&path, "test")?;
+    std::fs::create_dir(dir.path().join("todo"))?;
+    let main = dir.path().join("todo/main.js");
+    std::fs::write(&main, "package")?;
+    let first = mobile_mods(dir.path(), "")?;
+    assert_eq!(first["screens"]["todo"], "test");
+    let revision = first["revision"].as_str().unwrap();
+    assert!(mobile_mods(dir.path(), revision)?.get("screens").is_none());
+    std::fs::remove_file(path)?;
+    assert_eq!(
+        mobile_mods(dir.path(), revision)?["screens"]["todo"],
+        "package"
+    );
+    let view = dir.path().join("todo/View.js");
+    std::fs::write(&view, "package")?;
+    let snapshot = mobile_mods(dir.path(), "")?;
+    assert_eq!(snapshot["paths"]["todo"], "todo/View.js");
+    assert_eq!(snapshot["root"], json!(dir.path()));
+    std::fs::remove_file(view)?;
+    assert_eq!(
+        mobile_mods(dir.path(), snapshot["revision"].as_str().unwrap())?["paths"]["todo"],
+        "todo/main.js"
+    );
+    std::fs::remove_file(main)?;
+    assert_eq!(mobile_mods(dir.path(), revision)?["screens"], json!({}));
+    Ok(())
+}

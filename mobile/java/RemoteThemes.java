@@ -1,58 +1,61 @@
 package dev.jeg.mobile;
 
 import java.nio.charset.StandardCharsets;
-import java.util.List;
-import java.util.function.Consumer;
+import java.util.*;
 
-/** Reads only the selected theme using the current desktop connection. */
+/** Scan the existing desktop bookmarks only when the user taps Import. */
 final class RemoteThemes {
-    private final Workbench host;
     private final Remote connection;
+    private final ThemeFiles files;
+    private int installed,unchanged,skipped;
+    private final Set<String> seen=new HashSet<>();
 
-    RemoteThemes(Workbench host,Remote connection) {
-        this.host=host;
+    RemoteThemes(Remote connection,ThemeFiles files) {
         this.connection=connection;
+        this.files=files;
     }
 
-    private void choose(String title,String[] choices,Consumer<String> selected) {
-        if(host.daemon!=connection) return;
-        if(choices.length==0) { host.toast("No matching entries in "+title); return; }
-        host.dialog().setTitle(title).setItems(choices,(dialog,i)->{
-            if(host.daemon==connection) selected.accept(choices[i]);
-        }).setNegativeButton("Cancel",null).show();
+    static List<String> homes(Remote connection) throws Exception {
+        if(connection instanceof Jegd ssh) return Collections.singletonList(ssh.homeDirectory());
+        List<String> paths=((Direct)connection).locations();
+        List<String> homes=new ArrayList<>();
+        for(String path:paths)
+            if(path.matches("/home/[^/]+|/root")) homes.add(path);
+        return homes.isEmpty()?paths:homes;
     }
 
-    void start() {
-        host.async("Cannot find desktop home",()->{
-            if(connection instanceof Jegd ssh) {
-                String home=ssh.homeDirectory();
-                return ()->source(home);
-            }
-            List<String> paths=((Direct)connection).locations();
-            return ()->choose("Select your home folder on "+host.hostName,paths.toArray(new String[0]),this::source);
-        });
+    String importFrom(String home) throws Exception {
+        files.reload();
+        for(String app:new String[]{"jeg","zed"}) {
+            scan(home+"/.config/"+app+"/themes");
+            String extensions=home+"/.local/share/"+app+"/extensions/installed";
+            for(String folder:entries(extensions,true)) scan(extensions+"/"+folder+"/themes");
+        }
+        return "Desktop themes · "+installed+" installed, "+unchanged+" already available, "+skipped+" files skipped";
     }
 
-    private void source(String home) {
-        String custom=".config/zed/themes";
-        String extensions=".local/share/zed/extensions/installed";
-        choose("Zed themes in "+home,new String[]{custom,extensions},folder->
-                list(new java.io.File(home,folder).getPath(),folder.equals(extensions)));
+    private String[] entries(String path,boolean folders) throws Exception {
+        try { return connection.themeEntries(path,folders); }
+        catch(Direct.Failure e) {
+            if(!"operation".equals(e.code)) throw e;
+            if(!e.getMessage().contains("No such file")) skipped++;
+        } catch(com.jcraft.jsch.SftpException e) {
+            if(e.id!=com.jcraft.jsch.ChannelSftp.SSH_FX_NO_SUCH_FILE) skipped++;
+        }
+        return new String[0];
     }
 
-    private void list(String directory,boolean extensions) {
-        host.async("Cannot list "+directory,()->{
-            String[] names=connection.themeEntries(directory,extensions);
-            return ()->choose(directory,names,name->{
-                String path=directory+"/"+name;
-                if(extensions) list(path+"/themes",false);
-                else host.async("Cannot import "+name,()->{
-                    byte[] bytes=connection.open(path).text.getBytes(StandardCharsets.UTF_8);
-                    return ()->{
-                        if(host.daemon==connection) host.appearance.importEditor(name,bytes);
-                    };
-                });
-            });
-        });
+    private void scan(String directory) throws Exception {
+        for(String name:entries(directory,false)) {
+            try {
+                byte[] data=connection.open(directory+"/"+name).text.getBytes(StandardCharsets.UTF_8);
+                int count=files.installDesktop(name,data,seen);
+                if(count>0) installed+=count;
+                else unchanged-=count;
+            } catch(Direct.Failure e) {
+                if(!"operation".equals(e.code)) throw e;
+                skipped++;
+            } catch(java.io.IOException|com.jcraft.jsch.SftpException e) { skipped++; }
+        }
     }
 }
