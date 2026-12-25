@@ -1,0 +1,11 @@
+diff --git a/Cargo.lock b/Cargo.lock
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -9241,6 +9241,7 @@ name = "jeg_core"
+  "tempfile",
+  "tokio",
+  "tokio-rustls",
++ "tungstenite 0.28.0",
+ ]
+ 
+ [[package]]

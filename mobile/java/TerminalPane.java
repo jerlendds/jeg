@@ -114,15 +114,51 @@ final class TerminalPane implements TerminalSession.Client, TerminalViewClient {
         view.attachSession(session);
     }
 
-    void mount(LinearLayout parent) {
+    private TextView transcript;
+    private ScrollView conversation;
+    private boolean queued;
+    private final Runnable renderTranscript=()->{
+        queued=false;
+        if(transcript==null || session.getEmulator()==null || !current()) return;
+        boolean follow=!conversation.canScrollVertically(1);
+        String text=session.getEmulator().getScreen().getTranscriptText();
+        if(text.length()>64000) text=text.substring(text.length()-64000);
+        if(!text.contentEquals(transcript.getText())) {
+            transcript.setText(text);
+            if(follow) conversation.post(()->{
+                if(conversation!=null) conversation.scrollTo(0,transcript.getHeight());
+            });
+        }
+    };
+
+    private void queueTranscript() {
+        if(transcript==null || queued) return;
+        queued=true;
+        host.ui.postDelayed(renderTranscript,100);
+    }
+
+    void mount(LinearLayout parent,boolean chat) {
         token=host.page;
         if(view.getParent() instanceof ViewGroup previous) previous.removeView(view);
         FrameLayout grid=new FrameLayout(host);
         grid.setPadding(host.dp(4),0,host.dp(4),0);
         grid.addView(view,-1,-1);
         host.fill(parent,grid);
-        controls=new TerminalControls(host,this,grid,parent);
-        view.requestFocus();
+        if(chat) {
+            // Keep the emulator laid out for PTY dimensions and VT decoding.
+            view.setVisibility(View.INVISIBLE);
+            transcript=host.label("Waiting for terminal…","foreground");
+            transcript.setTextIsSelectable(true);
+            transcript.setLineSpacing(host.dp(3),1);
+            conversation=new ScrollView(host);
+            conversation.addView(transcript);
+            grid.addView(conversation,-1,-1);
+            queueTranscript();
+        } else {
+            view.setVisibility(View.VISIBLE);
+            controls=new TerminalControls(host,this,grid,parent);
+            view.requestFocus();
+        }
         view.post(()->{
             if(current()) host.getSystemService(InputMethodManager.class)
                     .hideSoftInputFromWindow(view.getWindowToken(),0);
@@ -164,6 +200,10 @@ final class TerminalPane implements TerminalSession.Client, TerminalViewClient {
     }
 
     void unmount() {
+        host.ui.removeCallbacks(renderTranscript);
+        queued=false;
+        transcript=null;
+        conversation=null;
         pickedImage=null;
         if (!local()) setAttached(false);
         if(controls!=null) controls.unmount();
@@ -266,6 +306,7 @@ final class TerminalPane implements TerminalSession.Client, TerminalViewClient {
         session.receive(data, history);
         rendered = true;
         view.onScreenUpdated();
+        queueTranscript();
     }
 
     private final class Shell implements LocalPty.Listener {

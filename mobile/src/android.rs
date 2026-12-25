@@ -395,3 +395,18 @@ impl Render for Preview {
             .child(content)
     }
 }
+
+pub(crate) fn propose_message(thread: &str, text: &str) -> Result<(), String> {
+    jni::with_env(|env| {
+        let activity = jni::activity(env)?;
+        let id = env.new_string(thread).map_err(|e| e.to_string())?;
+        let body = env.new_string(text).map_err(|e| e.to_string())?;
+        env.call_method(
+            &activity,
+            ::jni::jni_str!("proposeMessage"),
+            ::jni::jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"),
+            &[::jni::objects::JValue::Object(&id), ::jni::objects::JValue::Object(&body)],
+        ).map_err(|e| { env.exception_clear(); e.to_string() })?;
+        Ok(())
+    })
+}

@@ -24,6 +24,7 @@ final class ProjectTree {
     private final EditText filter;
     private final TextView status;
     private final ListView list;
+    private static final String MODS="Mobile Mods";
     private String root, selected;
     private int generation;
     private record Row(String path,int depth,boolean folder) {}
@@ -33,8 +34,11 @@ final class ProjectTree {
         this.remote=remote;
         this.openFile=openFile;
         root=folder;
-        roots.add(root);
-        expanded.add(root);
+        if(root!=null) {
+            roots.add(root);
+            expanded.add(root);
+        }
+        expanded.add(MODS);
         drawer=new SlidingDrawer(host,body,()->load(root));
         LinearLayout panel=drawer.panel;
         panel.setOrientation(LinearLayout.HORIZONTAL);
@@ -76,6 +80,7 @@ final class ProjectTree {
             renderRail(p);
             rows.notifyDataSetChanged();
         });
+        rebuild();
         host.setContentView(drawer);
     }
 
@@ -83,7 +88,7 @@ final class ProjectTree {
         if(item.folder) {
             if(!expanded.remove(item.path)) {
                 expanded.add(item.path);
-                load(item.path);
+                if(!item.path.startsWith(MODS)) load(item.path);
             }
             rebuild();
         } else {
@@ -118,11 +123,17 @@ final class ProjectTree {
 
     private void renderRail(Palette p) {
         rail.removeAllViews();
+        railItem("Mods",MODS,R.drawable.mobile_code,root==null,()->{
+            expanded.add(MODS);
+            clearFilter();
+            rebuild();
+            list.setSelection(0);
+        },p);
         for(String path:roots) {
             String name=new File(path).getName();
             railItem(name.isEmpty()?"/":name,path,R.drawable.folder,path.equals(root),()->choose(path),p);
         }
-        railItem("Add","Add project",R.drawable.add_file,false,
+        if(remote!=null) railItem("Add","Add project",R.drawable.add_file,false,
             ()->new FolderPicker(host,remote,root,false,this::choose).show(),p);
     }
 
@@ -153,13 +164,15 @@ final class ProjectTree {
         children.clear();
         pending.clear();
         expanded.clear();
-        expanded.add(root);
+        expanded.add(MODS);
+        if(remote!=null) host.mods.start(remote);
+        if(root!=null) expanded.add(root);
         rebuild();
         load(root);
     }
 
     private void load(String path) {
-        if(children.containsKey(path) || !pending.add(path)) return;
+        if(path==null || children.containsKey(path) || !pending.add(path)) return;
         int token=host.page, request=generation;
         status.setText("Loading…");
         status.setVisibility(View.VISIBLE);
@@ -187,9 +200,23 @@ final class ProjectTree {
         });
     }
 
-    private void rebuild() {
+    void rebuild() {
         visible.clear();
-        append(root,0,true,filter.getText().toString().trim().toLowerCase(Locale.ROOT));
+        String query=filter.getText().toString().trim().toLowerCase(Locale.ROOT);
+        visible.add(new Row(MODS,0,true));
+        ModProject project=host.mods.project(remote);
+        if(project!=null && expanded.contains(MODS)) {
+            for(String path:project.names.keySet()) {
+                String relative=path.substring(project.root.length()+1);
+                if(!relative.toLowerCase(Locale.ROOT).contains(query)) continue;
+                if(relative.contains("/")) {
+                    String folder=MODS+"/"+project.names.get(path);
+                    visible.add(new Row(folder,1,true));
+                    if(expanded.contains(folder)) visible.add(new Row(path,2,false));
+                } else visible.add(new Row(path,1,false));
+            }
+        }
+        if(root!=null) append(root,0,true,query);
         rows.notifyDataSetChanged();
     }
 
@@ -242,6 +269,7 @@ final class ProjectTree {
             arrow.setRotation(expanded.contains(row.path)?180:90);
             arrow.setColorFilter(p.get("muted"));
             String name=new File(row.path).getName();
+            if(row.path.equals(MODS) && remote==null) name+=" (offline)";
             int icon=row.folder?R.drawable.tree_folder:icon(name);
             type.setImageResource(icon);
             type.setColorFilter(p.get(name.startsWith(".")?"muted":row.folder||current?"accent":"foreground"));

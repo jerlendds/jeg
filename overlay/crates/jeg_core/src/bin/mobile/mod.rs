@@ -1,6 +1,7 @@
 //! Optional, separately supervised network mode of jegd. The foreground listener
 //! uses the same private local backend as ja, even if the editor started it first.
 mod auth;
+mod chat;
 mod files;
 mod wire;
 

@@ -65,6 +65,7 @@ enum Hello {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
+    Agent { action: super::chat::Action },
     Sessions,
     OpenShell {
         path: String,
@@ -230,6 +231,7 @@ async fn revoked_notice(io: &mut (impl AsyncWrite + Unpin)) -> Result<()> {
 
 fn execute(service: &Service, cmd: Command) -> Result<Value> {
     match cmd {
+        Command::Agent { action } => super::chat::execute(service, action),
         Command::Sessions => {
             linux::ready()?;
             let Reply::List(entries) = linux::Client.call(Request::List)? else {
@@ -237,7 +239,8 @@ fn execute(service: &Service, cmd: Command) -> Result<Value> {
             };
             let sessions = entries.into_iter().filter(|e| e.status.live()).map(|info| {
                 json!({
-                    "address":info.address,"process":info.process,"cwd":info.cwd,"status":info.status,
+                    "address":info.address,"agent":info.agent,"process":info.process,
+                    "thread":info.labels.get("codex-thread"),"cwd":info.cwd,"status":info.status,
                 })
             }).collect::<Vec<_>>();
             Ok(json!({"sessions":sessions}))

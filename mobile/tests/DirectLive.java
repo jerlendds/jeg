@@ -125,6 +125,65 @@ public class DirectLive {
         assert failure.get()==null : failure.get();
     }
 
+    private static void approvals(Direct d) throws Exception {
+        var r=d.agent("start","cwd",project.toString());
+        String id=r.getJSONObject("thread").getString("id"),epoch=r.getString("epoch");
+        d.agent("send","thread",id,"text","edit");
+        var batch=d.agent("events","thread",id,"epoch",epoch,"after",0);
+        String ticket=batch.getJSONArray("pending").getJSONObject(0).getString("ticket");
+        expect("operation",()->d.agent("decide","thread","another","ticket",ticket,"accept",true));
+        d.agent("decide","thread",id,"ticket",ticket,"accept",false);
+        expect("operation",()->d.agent("decide","thread",id,"ticket",ticket,"accept",true));
+        d.agent("send","thread",id,"text","steer","turn","busy");
+        d.agent("stop","thread",id,"turn","busy");
+        var result=d.agent("events","thread",id,"epoch",epoch,"after",0);
+        assert result.getJSONArray("pending").length()==0;
+        var model=new AgentTranscript(project.toString());
+        var events=result.getJSONArray("events");
+        for(int i=0;i<events.length();i++) model.event(events.getJSONObject(i));
+        assert model.turn==null && model.rows.size()==1;
+        var edit=model.rows.values().iterator().next();
+        assert edit.path().equals("View.js") && edit.body().equals("+ test");
+        System.out.println("Steering, interrupt, approval isolation and diff replay passed");
+    }
+
+    private static void chat(Direct d) throws Exception {
+        var start=d.agent("start","cwd",project.toString());
+        String id=start.getJSONObject("thread").getString("id"),epoch=start.getString("epoch");
+        long cursor=start.getLong("next");
+        assert start.getBoolean("proxy");
+        var transcript=new AgentTranscript(project.toString());
+        assert d.agent("events","thread",id,"epoch","stale","after",0).getBoolean("reset");
+        d.agent("send","thread",id,"text","Hello from Jeg");
+        boolean complete=false,streamed=false;
+        for(int n=0;n<100 && !complete;n++) {
+            var batch=d.agent("events","thread",id,"epoch",epoch,"after",cursor);
+            var events=batch.getJSONArray("events");
+            for(int j=0;j<events.length();j++) {
+                var event=events.getJSONObject(j);
+                transcript.event(event);
+                streamed|=event.getString("method").equals("item/agentMessage/delta");
+                complete|=event.getString("method").equals("turn/completed");
+            }
+            cursor=batch.getLong("next");
+            Thread.sleep(100);
+        }
+        assert complete && streamed && transcript.turn==null : transcript.rows;
+        assert transcript.rows.values().stream().anyMatch(e->e.body().equals("Local test response"));
+        assert d.agent("list").getJSONArray("data").getJSONObject(0).getString("id").equals(id);
+        d.agent("resume","thread",id);
+        var history=new AgentTranscript(project.toString());
+        history.history(d.agent("history","thread",id).getJSONArray("data"));
+        assert history.rows.equals(transcript.rows) : history.rows;
+        expect("operation",()->d.agent("decide","thread",id,"ticket","expired","accept",true));
+        expect("operation",()->d.agent("terminal","provider","unknown","cwd",project.toString()));
+        var attached=d.agent("attach","thread",id);
+        Thread.sleep(800);
+        assert d.agent("attach","thread",id).getString("address").equals(attached.getString("address"));
+        run("ja","kill",attached.getString("address"));
+        System.out.println("Codex proxy, streaming, replay, history and PTY attachment passed");
+    }
+
     public static void main(String[] args) throws Exception {
         bin=Path.of(args[0]).toAbsolutePath();
         home=Path.of(System.getenv("JEG_CORE_HOME"));
@@ -147,6 +206,7 @@ public class DirectLive {
             System.out.println("QR decode, pinned TLS, one-time pairing and device listing passed");
 
             try(Direct d=new Direct(new Direct.Grant(grant.forEncryption()))) {
+                if("1".equals(System.getenv("JEG_TEST_CODEX"))) chat(d); else approvals(d);
                 Path screens=Files.createDirectories(project.resolve(".config/jeg/mods/mobile"));
                 Path screen=Files.writeString(screens.resolve("tasks.js"),"tasks");
                 var snapshot=d.mobileMods("");
@@ -160,6 +220,15 @@ public class DirectLive {
                 assert d.mobileMods("").getJSONObject("screens").getString("tasks").equals("updated");
                 Files.delete(screen);
                 assert d.mobileMods("").getJSONObject("screens").getString("tasks").equals("package");
+                Path view=Files.writeString(main.resolveSibling("View.js"),"preview");
+                ModProject mods=new ModProject(d.mobileMods(""));
+                String entry=view.toString();
+                assert mods.names.get(entry).equals("tasks");
+                assert mods.sources.get(entry).equals("preview");
+                d.save(entry,d.open(entry).revision,"phone edit");
+                assert d.mobileMods("").getJSONObject("screens").getString("tasks").equals("phone edit");
+                Files.delete(view);
+                assert new ModProject(d.mobileMods("")).names.containsKey(main.toString());
                 Files.delete(main);
                 assert d.mobileMods(screenRevision).getJSONObject("screens").length()==0;
                 System.out.println("Mobile screen sync passed");

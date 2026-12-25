@@ -29,3 +29,19 @@ export const mobile = globalThis.readMobileFile ? Object.freeze({
 delete globalThis.readMobileFile;
 delete globalThis.writeMobileFile;
 delete globalThis.desktopPanes;
+
+// A launch-scoped snapshot. Only the Workbench can authorize a send.
+const sharedThreads = freeze(parse(globalThis.agentThreads || "[]").map(freeze));
+const requestMessage = globalThis.requestAgentMessage;
+delete globalThis.agentThreads;
+delete globalThis.requestAgentMessage;
+export const agents = freeze({
+  list() { return sharedThreads; },
+  send(id, text) {
+    if (!requestMessage || !sharedThreads.some(t => t.id === id))
+      throw new Error("Share this conversation from the launcher first");
+    if (typeof text !== "string" || !text.trim() || text.length > 4096)
+      throw new Error("Expected 1–4096 characters");
+    requestMessage(id, text);
+  }
+});

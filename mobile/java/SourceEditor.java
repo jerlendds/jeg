@@ -30,7 +30,7 @@ final class SourceEditor {
     private Code code;
     private String name, remotePath;
     private boolean busy, locked;
-    private ImageButton lock, shift, saveButton, undo, redo;
+    private ImageButton runMod, lock, shift, saveButton, undo, redo;
     private int opening;
 
     private final class Tab {
@@ -69,7 +69,9 @@ final class SourceEditor {
 
         void update() {
             dirty=!original.contentEquals(editor.getText());
+            ModProject project=host.mods.project(remote);
             String title=new java.io.File(path).getName();
+            if(project!=null && project.names.containsKey(path)) title=path.substring(project.root.length()+1);
             label.setText((dirty?"●  ":"")+title);
             label.setContentDescription(title+(dirty?", unsaved":""));
             if(active==this) buttons();
@@ -113,7 +115,8 @@ final class SourceEditor {
         LinearLayout body=host.open(file!=null?Workbench.Screen.VIEW:Workbench.Screen.DOCUMENT,"",this::back);
         host.commands.beforeLeave=this::leave;
         host.commands.add("Editor: Close file","back tab",()->closeTab(active));
-        tree=remote==null?null:new ProjectTree(host,body,remote,root,this::open);
+        host.currentEditor=this;
+        tree=file!=null?null:new ProjectTree(host,body,remote,root,this::open);
         toolbar();
         tabScroll=new HorizontalScrollView(host);
         tabScroll.setHorizontalScrollBarEnabled(false);
@@ -168,6 +171,9 @@ final class SourceEditor {
             saveButton=tool(R.drawable.save_file,"Save",this::saveActive);
         }
         if(file!=null) tool(R.drawable.run_view,"Run",()->save(true));
+        if(remote!=null) runMod=tool(R.drawable.run_view,"Run mobile mod",()->{
+            if(active!=null) host.mods.preview(remote,modName(),code.getText().toString());
+        });
         if(direct!=null) tool(R.drawable.language_tools,"LSP",this::languageMenu);
         if(tree!=null) tool(R.drawable.add_file,"Open another file",tree::show);
         if(file==null && direct==null) tool(R.drawable.search,"Find",this::showSearch);
@@ -175,7 +181,43 @@ final class SourceEditor {
         tool(R.drawable.more,"Editor options",this::options);
     }
 
+    private String modName() {
+        ModProject project=host.mods.project(remote);
+        return active==null || project==null?null:project.names.get(active.path);
+    }
+
+    void modsChanged() {
+        if(tree==null) return;
+        tree.rebuild();
+        buttons();
+        ModProject project=host.mods.project(remote);
+        if(project==null || remote==null || busy) return;
+        for(Tab tab:documents.values()) {
+            String source=project.sources.get(tab.path);
+            if(source==null || source.equals(tab.original)) continue;
+            if(tab.dirty) {
+                host.toast("PC changes detected. Your edits were kept.");
+                continue;
+            }
+            // Reopen to get the save revision alongside the latest source.
+            String original=tab.original;
+            host.async("Cannot refresh "+tab.path,()->{
+                Remote.Document disk=remote.open(tab.path);
+                return ()->{
+                    if(busy || tab.dirty || documents.get(tab.path)!=tab ||
+                            !original.equals(tab.original) || host.mods.project(remote)!=project) return;
+                    int cursor=Math.max(0,tab.editor.getSelectionStart());
+                    tab.original=disk.text;
+                    tab.revision=disk.revision;
+                    tab.editor.setText(disk.text);
+                    tab.editor.setSelection(Math.min(cursor,disk.text.length()));
+                };
+            });
+        }
+    }
+
     private void buttons() {
+        if(runMod!=null) runMod.setVisibility(modName()==null?View.GONE:View.VISIBLE);
         if(saveButton==null) return;
         saveButton.setEnabled(active!=null && !busy && !locked);
         saveButton.setAlpha(active!=null && active.dirty && !locked?1f:.65f);
@@ -234,7 +276,7 @@ final class SourceEditor {
     }
 
     private void toggleLock() {
-        if(file==null && direct==null) { host.toast("SSH files are read only");return; }
+        if(file==null && direct==null) { host.toast(remote==null?"Cached files are read only":"SSH files are read only");return; }
         locked=!locked;
         lock.setImageResource(locked?R.drawable.locked:R.drawable.unlocked);
         lock.setSelected(locked);
@@ -324,6 +366,11 @@ final class SourceEditor {
         int request=++opening;
         if(documents.containsKey(path)) { activate(documents.get(path)); return; }
         if(documents.size()>=8) { host.toast("Close a tab before opening another file.");return; }
+        if(remote==null) {
+            String source=host.mods.project(null).sources.get(path);
+            if(source!=null) add(path,new Remote.Document(source,null));
+            return;
+        }
         host.message("Opening "+new java.io.File(path).getName()+"…");
         host.async("Cannot open "+path,()->{
             Remote.Document doc=remote.open(path);
@@ -528,6 +575,10 @@ final class SourceEditor {
         if (busy) return;
         String text = code.getText().toString();
         if (active.original.equals(text)) { host.toast("No unsaved changes"); return; }
+        if(modName()!=null && text.getBytes(StandardCharsets.UTF_8).length>65536) {
+            host.toast("Mobile screens must fit in 64 KiB.");
+            return;
+        }
         if (text.getBytes(StandardCharsets.UTF_8).length>524288) {
             host.toast("File exceeds 512 KiB"); return;
         }
@@ -543,6 +594,7 @@ final class SourceEditor {
                     active.original=text;
                     active.update();
                     host.message("");
+                    if(modName()!=null) host.mods.start(remote);
                     host.toast("Saved "+name);
                 };
             } catch(Exception e) {

@@ -7,6 +7,7 @@ pub struct Screen {
     pub key: String,
     #[cfg_attr(not(any(test, target_os = "android")), allow(dead_code))]
     pub source: String,
+    pub agents: Option<serde_json::Value>,
     pub panes: Option<serde_json::Value>,
 }
 
@@ -32,6 +33,17 @@ impl Screen {
                     "Expected a real storage directory",
                 ));
             }
+        }
+        if let Some(threads) = &self.agents {
+            ctx.globals().set("agentThreads", threads.to_string())?;
+            #[cfg(target_os = "android")]
+            ctx.globals().set(
+                "requestAgentMessage",
+                Func::from(move |ctx: Ctx<'js>, thread: String, text: String| {
+                    crate::android::propose_message(&thread, &text)
+                        .map_err(|e| Exception::throw_message(&ctx, &e))
+                }),
+            )?;
         }
         let reader = path.clone();
         ctx.globals().set(
@@ -119,11 +131,40 @@ fn write(dir: &Path, name: &str, text: &str) -> std::io::Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn conversations_are_shared_only_at_launch() {
+        let root = std::env::temp_dir().join(format!("jeg-agents-{}", std::process::id()));
+        let mut screen = Screen {
+            key: "phone-agents".into(),
+            source: include_str!("../examples/agents.js").into(),
+            agents: None,
+            panes: None,
+        };
+        let theme = jeg_theme::provider::builtin(jeg_theme::Appearance::Dark).snapshot;
+        let load = |s: &Screen| {
+            crate::runtime::View::with_screen(&s.source, &theme, Some((s, &root))).unwrap()
+        };
+        assert!(load(&screen).tree.items[1].text.as_ref().unwrap().contains("Share"));
+        screen.agents = Some(serde_json::json!([{"id":"t1","title":"Review","status":"idle"}]));
+        let view = load(&screen);
+        assert!(view.tree.items[1].items[0].text.as_ref().unwrap().contains("Review · idle"));
+        screen.source = r#"import { agents } from "jeg";
+            import { div } from "gpui-kit";
+            export default class Test {
+                render() {
+                    try { agents.send("other", "hello"); } catch (_) { return div().child("denied"); }
+                    throw Error("Unshared thread was accepted");
+                }
+            }"#.into();
+        assert_eq!(load(&screen).tree.items[0].text.as_deref(), Some("denied"));
+    }
+
+    #[test]
     fn tasks_persist_and_paths_are_scoped() {
         let root = std::env::temp_dir().join(format!("jeg-screen-{}", std::process::id()));
         let screen = Screen {
             key: "phone-tasks".into(),
             source: include_str!("../examples/tasks.js").into(),
+            agents: None,
             panes: Some(serde_json::json!([{}])),
         };
         let theme = jeg_theme::provider::builtin(jeg_theme::Appearance::Dark).snapshot;
@@ -152,6 +193,7 @@ fn load_screen_from_disk() {
     let screen = Screen {
         key: "check".into(),
         source: fs::read_to_string(std::env::var_os("JEG_TEST_SCREEN").unwrap()).unwrap(),
+        agents: None,
         panes: None,
     };
     let theme = jeg_theme::provider::builtin(jeg_theme::Appearance::Dark).snapshot;

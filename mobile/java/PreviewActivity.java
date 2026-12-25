@@ -19,6 +19,14 @@ public final class PreviewActivity extends dev.gpui.mobile.GpuiInputActivity {
         });
     }
 
+    public void proposeMessage(String thread,String text) {
+        runOnUiThread(()->{
+            if(isFinishing() || isDestroyed() || text.length()>4096 || thread.length()>128) return;
+            setResult(RESULT_FIRST_USER,new Intent().putExtra("thread",thread).putExtra("text",text));
+            finish();
+        });
+    }
+
     public void showThemePicker() {
         runOnUiThread(()->{ if(appearance!=null) appearance.show(); });
     }

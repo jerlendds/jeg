@@ -39,6 +39,7 @@ final class Launcher {
         heading(connected?host.hostName:"This device");
         if(resume) content.addView(host.primary("Resume terminal",host::terminal));
         if(connected) {
+            content.addView(host.primary("Agent chat",host::agents));
             Button local=host.button("Android shell",()->host.chooseSession(null,null));
             pair(local,host.button("Sessions",host::sessions));
             pair(host.button("New terminal",host::chooseFolder),host.button("Files",host::browse));

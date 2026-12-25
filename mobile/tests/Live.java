@@ -115,6 +115,11 @@ class Live {
                 Files.writeString(main,"package");
                 Files.delete(task);
                 assert d.screens(channel,folder.toString(),revision).getJSONObject("screens").getString("Tasks").equals("package");
+                Path view=Files.writeString(main.resolveSibling("View.js"),"preview");
+                var mod=d.screens(channel,folder.toString(),revision);
+                assert mod.getJSONObject("paths").getString("Tasks").equals("Tasks/View.js");
+                assert mod.getJSONObject("screens").getString("Tasks").equals("preview");
+                Files.delete(view);
                 Files.delete(main);
                 assert d.screens(channel,folder.toString(),revision).getJSONObject("screens").length()==0;
             } finally { channel.disconnect(); }

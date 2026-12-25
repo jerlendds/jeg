@@ -29,8 +29,9 @@ public class Workbench extends Activity {
     private String id, root;
     private byte[] key;
     private Button keyButton;
-    private boolean active;
-    private final MobileMods mods=new MobileMods(this);
+    boolean active;
+    SourceEditor currentEditor;
+    final MobileMods mods=new MobileMods(this);
 
     private Button connect, networkSettings;
     private TextView connectionStatus, terminalHeading, stackCount;
@@ -219,10 +220,7 @@ public class Workbench extends Activity {
     void codeEditor() {
         Remote source=daemon;
         Runnable previous=returnPage();
-        if(source==null) { settings(); return; }
-        if(root!=null) new SourceEditor(this,source,root,previous);
-        else new FolderPicker(this,source,null,false,
-                folder->new SourceEditor(this,source,folder,previous)).show();
+        new SourceEditor(this,source,source==null?null:root,previous);
     }
 
     void browse() {
@@ -396,11 +394,20 @@ public class Workbench extends Activity {
 
     void preview() { launchScreen(null,null,null); }
 
+    private Direct sharedHost;
+    private JSONArray sharedThreads;
+
     void launchScreen(String key,String source,JSONArray panes) {
+        launchScreen(key,source,panes,null);
+    }
+
+    void launchScreen(String key,String source,JSONArray panes,JSONArray threads) {
+        sharedThreads=threads;
+        sharedHost=threads==null?null:(Direct)daemon;
         Path selected=new File(getFilesDir(),"selected-screen.json").toPath();
         try {
             if(key==null) Files.deleteIfExists(selected);
-            else Files.write(selected,new JSONObject().put("key",key).put("source",source).put("panes",panes)
+            else Files.write(selected,new JSONObject().put("key",key).put("source",source).put("panes",panes).put("agents",threads)
                     .toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
             startActivityForResult(new Intent(this,PreviewActivity.class).putExtra("mod",key!=null),PREVIEW);
             if(key!=null) Launcher.record(this,"mod");
@@ -456,12 +463,15 @@ public class Workbench extends Activity {
         }
     }
 
-    enum Screen { HOME, TERMINAL, SESSIONS, CONNECTIONS, CONNECTING, SSH, FILES, VIEW, DOCUMENT }
+    enum Screen { CHAT, HOME, TERMINAL, SESSIONS, CONNECTIONS, CONNECTING, SSH, FILES, VIEW, DOCUMENT }
 
     private Commands pageCommands(Screen screen) {
         Commands actions=new Commands();
         appearance.commands(actions);
         if(screen!=Screen.HOME) actions.navigate("Jeg: Launcher","home activity mobile mods",this::home);
+        if(daemon!=null) actions.navigate("Agents: Chat","codex claude opencode gemini sessions",this::agents);
+        if(screen==Screen.TERMINAL && daemon!=null && id!=null)
+            actions.navigate("Agents: Chat with this terminal","pty",()->agentTerminal(id,root));
         actions.navigate("Mobile mods: Code editor","xed lsp files remote",mods::editor);
         actions.navigate("Mobile mods: Open screen","sync jegd js apps",mods::show);
         if(screen!=Screen.CONNECTIONS)
@@ -598,6 +608,7 @@ public class Workbench extends Activity {
         if(livePane!=null) livePane.unmount();
         livePane=null;
         if(terminalMenu!=null) terminalMenu.dismiss();
+        currentEditor=null;
         page++; back=previous; connectionStatus=null; terminalHeading=null; stackCount=null; connect=null;
         styles.clear();
         body = new CommandPalette.Page(this,this::showCommands);
@@ -698,6 +709,12 @@ public class Workbench extends Activity {
             return;
         }
         if(req==PREVIEW) {
+            Direct source=sharedHost;
+            JSONArray allowed=sharedThreads;
+            sharedHost=null;
+            sharedThreads=null;
+            if(result==RESULT_FIRST_USER && source!=null && source==daemon && allowed!=null && data!=null)
+                AgentChat.confirmMessage(this,source,allowed,data.getStringExtra("thread"),data.getStringExtra("text"));
             if(result==RESULT_OK) editor();
             return;
         }
@@ -1147,7 +1164,19 @@ public class Workbench extends Activity {
         popup.showAsDropDown(anchor,-dp(5),0,Gravity.END);
     }
 
-    void terminal() {
+    void agents() {
+        if(daemon!=null) new AgentChat(this,daemon,root).list();
+    }
+
+    void agentTerminal(String address,String cwd) {
+        id=address;
+        root=cwd;
+        if(daemon instanceof Direct) store.remember(hostName,id);
+        terminal(true);
+    }
+
+    void terminal() { terminal(false); }
+    private void terminal(boolean compose) {
         open(Screen.TERMINAL,"Terminal",null);
         back=this::home;
         Launcher.record(this,"shell");
@@ -1158,7 +1187,11 @@ public class Workbench extends Activity {
                 ? directPane(direct,id) : new TerminalPane(this,prefs,daemon,id);
         livePane=pane;
         terminalHeader(remote,pane);
-        pane.mount(body);
+        pane.mount(body,compose && remote);
+        if(compose && remote) {
+            back=this::agents;
+            AgentChat.composer(this,body,daemon,id);
+        }
         commands.add("Terminal: Show dimensions","columns rows font size",pane::showSize);
         commands.add("Terminal: Reset text size","font zoom fit",pane::resetFont);
         commands.add("Terminal: Zoom in","font bigger increase text size",()->pane.onScale(1.15f));

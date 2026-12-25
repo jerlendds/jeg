@@ -341,11 +341,14 @@ final class Jegd extends Remote {
             if(entry.getAttrs().isReg() && name.matches("[A-Za-z0-9_-]{1,64}\\.js")) {
                 candidates.put(name.substring(0,name.length()-3),path+"/"+name);
             } else if(entry.getAttrs().isDir() && name.matches("[A-Za-z0-9_-]{1,64}")) {
-                String main=path+"/"+name+"/main.js";
-                try {
-                    if(channel.lstat(main).isReg()) candidates.putIfAbsent(name,main);
-                } catch(SftpException missing) {
-                    if(missing.id!=ChannelSftp.SSH_FX_NO_SUCH_FILE) throw missing;
+                for(String file:new String[]{"View.js","main.js"}) {
+                    String main=path+"/"+name+"/"+file;
+                    try {
+                        if(channel.lstat(main).isReg()) candidates.putIfAbsent(name,main);
+                        break;
+                    } catch(SftpException missing) {
+                        if(missing.id!=ChannelSftp.SSH_FX_NO_SUCH_FILE) throw missing;
+                    }
                 }
             }
         }
@@ -366,9 +369,11 @@ final class Jegd extends Remote {
             sources.put(entry.getKey(),source);
         }
         JSONObject screens=new JSONObject(sources);
-        String revision=digest(screens.toString().getBytes(StandardCharsets.UTF_8));
+        JSONObject paths=new JSONObject();
+        for(var entry:candidates.entrySet()) paths.put(entry.getKey(),entry.getValue().substring(path.length()+1));
+        String revision=digest((directory+paths+screens.toString()).getBytes(StandardCharsets.UTF_8));
         JSONObject result=new JSONObject().put("revision",revision);
-        if(!revision.equals(previous)) result.put("screens",screens);
+        if(!revision.equals(previous)) result.put("screens",screens).put("paths",paths).put("root",directory);
         return result;
     }
 

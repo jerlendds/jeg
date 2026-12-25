@@ -205,6 +205,13 @@ final class Direct extends Remote {
         for(int i=0;i<data.length();i++) values.add(data.getString(i));
         return values;
     }
+    JSONObject agent(String kind,Object... fields) throws Exception {
+        JSONObject action=new JSONObject().put("kind",kind);
+        for(int i=0;i<fields.length;i+=2) action.put((String)fields[i],fields[i+1]);
+        boolean read=kind.equals("events") || kind.equals("list") || kind.equals("history");
+        return request(command("agent").put("action",action),read);
+    }
+
     JSONArray editorPanes() throws Exception {
         return request(command("editor_panes"),true).getJSONArray("panes");
     }

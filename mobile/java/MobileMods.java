@@ -51,6 +51,20 @@ final class MobileMods {
         return new JSONObject(new String(Files.readAllBytes(path),StandardCharsets.UTF_8));
     }
 
+    private Remote owner;
+    private ModProject project;
+
+    ModProject project(Remote remote) {
+        return owner==remote?project:null;
+    }
+
+    private void publish(Remote remote,JSONObject snapshot) {
+        if(host.daemon!=remote) return;
+        owner=remote;
+        project=new ModProject(snapshot);
+        if(host.currentEditor!=null) host.currentEditor.modsChanged();
+    }
+
     private void refresh() {
         Remote remote=current;
         if(remote==null || host.daemon!=remote || pending) return;
@@ -67,6 +81,7 @@ final class MobileMods {
                     revision=cached.getString("revision");
                     List<String> cachedNames=names(snapshot);
                     host.ui.post(()->{
+                        if(current==remote && owner!=remote) publish(remote,cached);
                         if(current==remote && !shortcuts.equals(cachedNames)) {
                             shortcuts=cachedNames;
                             changed();
@@ -81,10 +96,15 @@ final class MobileMods {
                         Files.write(tmp,reply.toString().getBytes(StandardCharsets.UTF_8));
                         Files.move(tmp,path,StandardCopyOption.ATOMIC_MOVE);
                         snapshot=reply.getJSONObject("screens");
+                        host.ui.post(()->publish(remote,reply));
                     } finally { Files.deleteIfExists(tmp); }
                 } else if(!reply.getString("revision").equals(revision)) {
                     throw new java.io.IOException("Incomplete snapshot");
                 }
+                if(snapshot!=null) host.ui.post(()->{
+                    if(host.daemon==remote) host.getSharedPreferences("mods",0).edit()
+                            .putString("last",path.getFileName().toString()).apply();
+                });
                 result="Up to date";
             } catch(Exception e) { result="Screen sync failed. "+e.getMessage(); }
             List<String> names=names(snapshot);
@@ -102,9 +122,17 @@ final class MobileMods {
     }
 
     void editor() {
-        if(!(host.daemon instanceof Direct)) {
-            host.toast("Pair a computer in LAN settings for file editing and language services.");
-            host.settings();
+        if(host.daemon==null) {
+            String last=host.getSharedPreferences("mods",0).getString("last",null);
+            if(last==null) { host.toast("Connect a computer to sync Mobile Mods first."); return; }
+            host.async("Cannot open cached mods",()->{
+                JSONObject cached=read(new File(host.getFilesDir(),last).toPath());
+                return ()->{
+                    if(host.daemon!=null) return;
+                    publish(null,cached);
+                    host.codeEditor();
+                };
+            });
             return;
         }
         Launcher.record(host,"mod");
@@ -156,6 +184,16 @@ final class MobileMods {
         return names;
     }
 
+    void preview(Remote remote,String name,String text) {
+        if(remote==null || remote!=host.daemon || name==null) return;
+        if(text.getBytes(StandardCharsets.UTF_8).length>65536) {
+            host.toast("Mobile screens must fit in 64 KiB.");
+            return;
+        }
+        try { confirm(remote,remote.screenScope(),new JSONObject().put(name,text),name); }
+        catch(Exception e) { host.problem("Cannot preview screen",e); }
+    }
+
     void open(String name) {
         Remote remote=host.daemon;
         try {
@@ -171,13 +209,17 @@ final class MobileMods {
         String key=scope+"-"+name;
         String source=screens.optString(name);
         AlertDialog.Builder prompt=host.dialog().setTitle("Open "+name+"?")
-            .setMessage("This screen can read and write its own phone files."+(remote instanceof Direct?" You can also share desktop pane titles and folders.":""))
+            .setMessage("This screen can read and write its own phone files."+(remote instanceof Direct?" You can optionally share desktop panes or selected Codex conversations.":""))
             .setPositiveButton("Open",(dialog1,which)->{ if(host.daemon==remote) host.launchScreen(key,source,null); })
             .setNegativeButton("Cancel",null);
-        if(remote instanceof Direct direct) prompt.setNeutralButton("Share panes",(dialog1,which)->host.async("Cannot read desktop panes",()->{
-                org.json.JSONArray panes=direct.editorPanes();
-                return ()->{ if(host.daemon==direct) host.launchScreen(key,source,panes); };
-            }));
+        if(remote instanceof Direct direct) prompt.setNeutralButton("Share…",(dialog1,which)->
+            host.dialog().setTitle("Share with "+name).setItems(new String[]{"Desktop panes","Codex conversations"},(d,i)->{
+                if(i==1) AgentChat.share(host,direct,key,source);
+                else host.async("Cannot read desktop panes",()->{
+                    org.json.JSONArray panes=direct.editorPanes();
+                    return ()->{if(host.daemon==direct) host.launchScreen(key,source,panes);};
+                });
+            }).show());
         prompt.show();
     }
 }

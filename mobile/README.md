@@ -16,6 +16,64 @@ terminal again counts as another open. Only daily totals are stored on the phone
 The first four synced screens appear alphabetically under **Mobile mods**.
 Tap **All screens** for the full list or **Sync now** to request a refresh.
 
+## Agent chat
+
+Install the matching APK and run the rebuilt Linux jegd listener under your
+usual account. On a paired LAN connection choose **Agent chat** on the
+launcher or **Agents: Chat** in the command palette. Codex runs on the PC
+with the PC account's configuration, permissions and sign-in. The phone
+needs no model API key. The listener needs `codex` on PATH or an absolute
+`JEG_CODEX` executable path. The terminal service needs the provider CLIs
+on its own PATH. For a local test of the bridge, use
+`JEG_TEST_CODEX=1 bash mobile/tests/direct.sh` with Codex CLI 0.180.0.
+This test uses a temporary Codex home and a local model stub.
+
+- Choose **New Codex conversation** and select a folder, or tap a saved
+  conversation. Scroll back with **Earlier messages**. Codex persists threads
+  on the computer after the first message. A dot marks loaded threads.
+- **Send** starts a turn. **Steer** adds input to the current turn and **Stop**
+  requests interruption. A lost acknowledgement can mean a message already
+  arrived. Check history before sending again.
+- Tap **Review request** to allow once or decline a command or file change.
+  Other interactive Codex requests are unsupported. Tap a message to copy
+  text, a command to inspect output or a changed file to see its diff and
+  open the editor. Long text is clipped to the latest 64,000 characters.
+- With a running shared Codex daemon, **Terminal → This Codex conversation**
+  opens or reuses a jegd PTY running the Codex TUI for the same saved thread.
+  Use **Agents: Return to Codex chat** in that terminal, or select the linked
+  thread under **Agent chat**. A thread owned by an independent local CLI
+  may need to be closed there before resuming it in another server.
+- The listener detects the Codex control socket under `CODEX_HOME` or
+  `~/.codex` and connects locally. Set `JEG_CODEX_PROXY=1` to require this
+  socket or `JEG_CODEX_PROXY=0` for standalone stdio. In standalone mode
+  **Terminal** opens a separate project shell. No Codex TCP port is needed.
+- **Start agent in terminal** launches Codex, Claude Code, OpenCode, Gemini
+  CLI or the default shell. Install and sign in to each CLI on the PC first.
+  Direct and SSH connections can also select a live terminal. PTY chat shows
+  decoded terminal text and asks before sending input with Enter, which can
+  execute commands. Tap **Keys** to return to the full terminal for interactive
+  menus and approvals. Use **Agents: Chat with this terminal** to switch back.
+  Structured history, diffs and steering are specific to Codex on direct LAN.
+
+### Share Codex conversations with a mobile mod
+
+Try [the example](examples/agents.js) as
+`~/.config/jeg/mods/mobile/agents/View.js`. Choose **Share… → Codex conversations**
+when launching it, then select the conversations to disclose. A mod can store
+the shared metadata in its phone files. Ordinary launches share nothing.
+
+```js
+import { agents } from "jeg";
+const threads = agents.list();
+if (threads.length) agents.send(threads[0].id, "Summarize progress.");
+```
+
+`agents.list()` returns a frozen launch snapshot of selected IDs, titles,
+working folders and status. `agents.send(id, text)` closes preview and
+proposes a message of up to 4,096 characters. The Workbench checks the
+original host and selected IDs, then asks for confirmation before sending.
+Mods cannot answer approvals or access the terminal through this API.
+
 ## Terminal
 
 The subtitle **Local** means you are using
@@ -29,8 +87,10 @@ Back to dismiss it. The shortcut strip keeps its own horizontal gestures.
 ## Code editor
 
 Open **Mobile mods → Code editor** on a paired LAN connection. The built-in
-editor works even when the mobile scripts directory is empty. Pick a folder
-if no terminal folder is active. Tap the menu icon or swipe right from the
+editor works even when the mobile scripts directory is empty. The drawer pins **Mobile Mods** above the current project. Tap **Mods**
+to jump back to it, or **Add** to open a project without a terminal.
+After disconnecting, Code editor opens the last synced screens read-only.
+SSH files are also read-only. Direct LAN connections support saving. Tap the menu icon or swipe right from the
 left edge to open the project tree. Expand folders, filter the expanded tree,
 or tap **Add** on the left rail to switch between project roots.
 
@@ -53,23 +113,28 @@ Synced JavaScript screens have no access to these requests.
 
 ## Sync a mobile screen
 
-In a paired **desktop** terminal, an agent can edit
-`~/.config/jeg/mods/mobile/<name>.js` or `mobile/<name>/main.js` under the
-same mods directory. When both exist, the standalone file takes precedence.
+In a paired **desktop** terminal, ask an agent to create
+`~/.config/jeg/mods/mobile/<name>/View.js`. The pinned project shows the
+selected entry point for each synced screen. For duplicate names, Jeg selects
+`<name>.js` first, then `<name>/View.js`, then `<name>/main.js`.
+Update both jegd and the APK for the pinned project to show source paths.
+Clean tabs refresh when the PC source changes. Unsaved edits stay in the tab.
+Tap **Run** to preview the current buffer, including unsaved edits, after
+confirming access to that screen’s phone storage.
 Desktop mods stay in
 `~/.config/jeg/mods/` and skip the reserved `mobile` directory.
 From this repository, try the [task list](examples/tasks.js).
 
 ```sh
-mkdir -p ~/.config/jeg/mods/mobile
-cp -n mobile/examples/tasks.js ~/.config/jeg/mods/mobile/tasks.js
+mkdir -p ~/.config/jeg/mods/mobile/tasks
+cp -n mobile/examples/tasks.js ~/.config/jeg/mods/mobile/tasks/View.js
 ```
 
 Connect via SSH with SFTP enabled or with direct TLS to the updated jegd. In the Android command palette
 choose **Mobile mods → Open screen** and select **tasks**. Tapping a task
 removes it and saves the list. Edit the JSON array in the phone's local
 terminal under `$HOME/mobile-data/<computer fingerprint>-tasks/tasks.json`
-and reopen the screen. On direct TLS, **Share panes** also supplies a read-only snapshot
+and reopen the screen. On direct TLS, **Share… → Desktop panes** also supplies a read-only snapshot
 of the focused desktop window at launch via `jeg app do host.snapshot`.
 The jegd service needs the Jeg CLI on PATH for that option.
 
