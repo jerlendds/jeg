@@ -36,7 +36,35 @@ final class TerminalDrawer extends SlidingDrawer {
     }
 
 
-    void reset() { list.removeAllViews(); }
+    private boolean expanded=true;
+    private LinearLayout group;
+
+    void reset() { list.removeAllViews(); group=null; }
+
+    void agents(int count) {
+        TextView toggle=new TextView(host);
+        toggle.setTypeface(Typeface.DEFAULT_BOLD);
+        toggle.setTextSize(16);
+        toggle.setTextColor(host.appearance.active.get("accent"));
+        toggle.setGravity(Gravity.CENTER_VERTICAL);
+        toggle.setMinHeight(dp(48));
+        toggle.setPadding(dp(10),0,dp(10),0);
+        LinearLayout entries=host.column();
+        Runnable render=()->{
+            String label="Working agents ("+count+")";
+            toggle.setText((expanded?"▾  ":"▸  ")+label);
+            toggle.setContentDescription((expanded?"Collapse ":"Expand ")+label);
+            entries.setVisibility(expanded?VISIBLE:GONE);
+        };
+        toggle.setFocusable(true);
+        toggle.setOnClickListener(v->{ expanded=!expanded; render.run(); });
+        render.run();
+        list.addView(toggle,-1,-2);
+        list.addView(entries,-1,-2);
+        group=entries;
+    }
+
+    void endAgents() { group=null; }
 
     void caption(String text) {
         TextView label=new TextView(host);
@@ -86,6 +114,6 @@ final class TerminalDrawer extends SlidingDrawer {
     void add(String name,String detail,boolean selected,boolean local,Runnable action) {
         LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,-2);
         params.bottomMargin=dp(6);
-        list.addView(entry(host,name,detail,selected,local,action),params);
+        (group==null?list:group).addView(entry(host,name,detail,selected,local,action),params);
     }
 }

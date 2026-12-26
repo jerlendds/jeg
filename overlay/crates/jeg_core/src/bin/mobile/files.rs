@@ -13,11 +13,11 @@ use std::{
 };
 
 const LIMIT: usize = 512 * 1024;
-const DIR: OFlags = OFlags::RDONLY
+pub(super) const DIR: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::CLOEXEC)
     .union(OFlags::NOFOLLOW);
-const FILE: OFlags = OFlags::CLOEXEC
+pub(super) const FILE: OFlags = OFlags::CLOEXEC
     .union(OFlags::NOFOLLOW)
     .union(OFlags::NONBLOCK)
     .union(OFlags::NOCTTY);
@@ -34,7 +34,7 @@ fn valid(name: &str) -> bool {
         && !name.chars().any(char::is_control)
 }
 
-fn child(dir: &File, name: &str, flags: OFlags) -> Result<File> {
+pub(super) fn child(dir: &File, name: &str, flags: OFlags) -> Result<File> {
     ensure!(valid(name), "invalid path component");
     Ok(fs::openat(dir, name, flags, Mode::empty())?.into())
 }

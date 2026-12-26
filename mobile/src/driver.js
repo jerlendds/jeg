@@ -5,7 +5,11 @@ const instance = new View();
 let dirty = true;
 const cx = { notify() { dirty = true; } };
 let handlers = [];
-globalThis.updateView = function (id, appearance) {
+globalThis.updateView = function (id, appearance, scriptResult) {
+  if (scriptResult != null && typeof instance.onScript === "function") {
+    instance.onScript(JSON.parse(scriptResult));
+    dirty = true;
+  }
   if (appearance != null) { globalThis.applyTheme(appearance); dirty = true; }
   if (id != null) handlers[id]({}, cx);
   if (!dirty) return "";

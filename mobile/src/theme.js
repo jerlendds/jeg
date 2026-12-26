@@ -21,7 +21,18 @@ export function settings() {
 }
 globalThis.applyTheme = apply;
 
+const requestScript = globalThis.requestMobileScript;
+delete globalThis.requestMobileScript;
 export const mobile = globalThis.readMobileFile ? Object.freeze({
+  runScript(name, input = null, interval = 0) {
+    if (!/^[A-Za-z0-9_-]{1,64}\.(py|sh)$/.test(name)) throw Error("Expected a .py or .sh filename");
+    if (!Number.isInteger(interval) || (interval !== 0 && (interval < 5 || interval > 86400)))
+      throw Error("Use 0 or 5–86400 seconds");
+    if (!requestScript) return false;
+    requestScript(name, JSON.stringify({input: JSON.stringify(input), interval}));
+    return true;
+  },
+  stopScript() { if (requestScript) requestScript("", "{}"); },
   read: globalThis.readMobileFile,
   write: globalThis.writeMobileFile,
   panes: JSON.parse(globalThis.desktopPanes)

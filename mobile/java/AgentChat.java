@@ -2,6 +2,9 @@ package dev.jeg.mobile;
 
 import android.graphics.Typeface;
 import android.view.*;
+import android.text.*;
+import android.text.style.ClickableSpan;
+import java.util.function.Consumer;
 import android.widget.*;
 import java.io.File;
 import java.util.*;
@@ -19,15 +22,18 @@ final class AgentChat {
     private AgentTranscript transcript;
     private ListView messages;
     private final ArrayList<AgentTranscript.Entry> rows=new ArrayList<>();
-    private final Messages adapter=new Messages();
+    private final Messages adapter;
     private Button send,stop,approval,history;
     private EditText input;
     private JSONArray pending;
     private boolean submitting;
+    private String image;
+    private Button attachment;
     private static final String[] PROVIDERS={"codex","claude","opencode","gemini","shell"};
 
     AgentChat(Workbench host,Remote remote,String root) {
         this.host=host;
+        adapter=new Messages(host,rows,false,this::openFile);
         this.remote=remote;
         this.root=root;
         direct=remote instanceof Direct d?d:null;
@@ -50,29 +56,85 @@ final class AgentChat {
         content.addView(host.label("Live terminals · "+host.hostName,"accent"));
         LinearLayout terminals=host.column();
         content.addView(terminals);
-        host.async("Cannot list terminals",()->{
-            JSONArray sessions=remote.sessions();
-            return ()->{
-                for(int i=0;i<sessions.length();i++) {
-                    JSONObject session=sessions.optJSONObject(i);
-                    String id=session.optString("address"),cwd=session.optString("cwd");
-                    String name=session.optString("process");
-                    JSONObject agent=session.optJSONObject("agent");
-                    if(agent!=null && agent.optJSONObject("report")!=null) {
-                        JSONObject report=agent.optJSONObject("report");
-                        name=report.optString("program")+" · "+report.optString("status");
-                    }
-                    terminals.addView(link(name+" · "+id+"\n"+cwd,()->host.agentTerminal(id,cwd)));
-                    if(direct!=null && !session.isNull("thread"))
-                        terminals.addView(link("Chat with this Codex thread",()->resume(session.optString("thread"))));
-                }
-                if(terminals.getChildCount()==0) terminals.addView(host.label("No active terminals","muted"));
-            };
+        TextView notice=host.label("Loading terminals…","muted");
+        content.addView(notice);
+        host.style(p->{
+            for(int i=0;i<terminals.getChildCount();i++)
+                host.styleButton((Button)terminals.getChildAt(i),p);
         });
+        new LiveTerminals(terminals,notice).run();
         if(direct!=null) {
             content.addView(host.label("Codex conversations","accent"));
             conversations(content,null);
         } else content.addView(host.label("Pair over LAN to start providers or browse Codex history.","muted"));
+    }
+
+    private record TerminalLink(String label,String address,String cwd,String thread) {}
+
+    private final class LiveTerminals implements Runnable {
+        private final int token=host.page;
+        private final LinearLayout list;
+        private final TextView notice;
+        private List<TerminalLink> previous=Collections.emptyList();
+
+        LiveTerminals(LinearLayout list,TextView notice) {
+            this.list=list;
+            this.notice=notice;
+        }
+
+        @Override public void run() {
+            if(token!=host.page || host.daemon!=remote) return;
+            if(!host.active) { host.ui.postDelayed(this,1000); return; }
+            host.async("Cannot list terminals",()->{
+                List<TerminalLink> links=new ArrayList<>();
+                try {
+                    JSONArray sessions=remote.sessions();
+                    for(int i=0;i<sessions.length();i++) {
+                        JSONObject session=sessions.getJSONObject(i);
+                        TerminalRow row=TerminalRow.from(session);
+                        String thread=direct==null || session.isNull("thread")?"":session.optString("thread");
+                        String label=row.title()+(row.working()?" · Working":"")+" · "+row.address()+"\n"+row.cwd();
+                        links.add(new TerminalLink(label,row.address(),row.cwd(),thread));
+                    }
+                } catch(Exception error) {
+                    return ()->render(Collections.emptyList(),Problems.describe(error));
+                }
+                return ()->render(links,links.isEmpty()?"No active terminals":"");
+            });
+        }
+
+        private void render(List<TerminalLink> links,String message) {
+            if(host.daemon!=remote) return;
+            notice.setText(message);
+            notice.setVisibility(message.isEmpty()?View.GONE:View.VISIBLE);
+            if(!links.equals(previous)) {
+                previous=links;
+                list.removeAllViews();
+                for(TerminalLink item:links) {
+                    if(item.thread().isEmpty()) {
+                        add(item.label(),()->host.agentTerminal(item.address(),item.cwd()));
+                    } else {
+                        add(item.label(),()->resume(item.thread()));
+                        add("Open terminal "+item.address(),()->host.chooseSession(item.address(),item.cwd()));
+                    }
+                }
+            }
+            host.ui.postDelayed(this,3000);
+        }
+
+        // The parent owns the theme callback so removed buttons can be collected.
+        private void add(String label,Runnable action) {
+            Button button=new Button(host);
+            button.setAllCaps(false);
+            button.setText(label);
+            button.setTextSize(14);
+            button.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+            button.setMaxLines(3);
+            button.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            button.setOnClickListener(v->action.run());
+            host.styleButton(button,host.appearance.active);
+            list.addView(button,-1,-2);
+        }
     }
 
     private Button link(String text,Runnable action) {
@@ -160,6 +222,37 @@ final class AgentChat {
         approval.setVisibility(View.GONE);
         body.addView(approval);
         LinearLayout bar=host.row();
+        image=null;
+        attachment=host.button("Image attached · Remove",()->{
+            image=null;
+            attachment.setVisibility(View.GONE);
+        });
+        attachment.setVisibility(View.GONE);
+        body.addView(attachment);
+        bar.addView(host.icon(R.drawable.photo,"Attach image",()->{
+            if(submitting) return;
+            host.pickImage(uri->{
+                send.setEnabled(false);
+                attachment.setEnabled(false);
+                host.async("Cannot attach image",()->{
+                    try {
+                        String encoded=Base64.getEncoder().encodeToString(TerminalImage.encode(host,uri).bytes());
+                        return ()->{
+                            image=encoded;
+                            attachment.setVisibility(View.VISIBLE);
+                            attachment.setEnabled(true);
+                            send.setEnabled(true);
+                        };
+                    } catch(Exception e) {
+                        return ()->{
+                            attachment.setEnabled(true);
+                            send.setEnabled(true);
+                            host.problem("Cannot attach image",e);
+                        };
+                    }
+                });
+            });
+        }));
         input=field(host,"Message Codex");
         host.fill(bar,input);
         stop=host.button("Stop",this::stop);
@@ -265,15 +358,20 @@ final class AgentChat {
 
     private void send() {
         String text=input.getText().toString(),turn=transcript.turn,id=thread;
-        if(submitting || text.trim().isEmpty()) return;
+        String photo=image;
+        if(submitting || (text.trim().isEmpty() && photo==null)) return;
         submitting=true;
         send.setEnabled(false);
         host.async("Cannot send",()->{
             try {
-                JSONObject result=direct.agent("send","thread",id,"text",text,"turn",turn);
+                JSONObject result=direct.agent("send","thread",id,"text",text,"turn",turn,"image",photo);
                 return ()->{
                     submitting=false;
                     send.setEnabled(true);
+                    if(image==photo) {
+                        image=null;
+                        attachment.setVisibility(View.GONE);
+                    }
                     if(text.contentEquals(input.getText())) input.setText("");
                     host.message("");
                     if(result.optJSONObject("turn")!=null) transcript.turn=result.optJSONObject("turn").optString("id");
@@ -315,56 +413,130 @@ final class AgentChat {
         });
     }
 
+    private void openFile(ChatFile file) {
+        openFile(host,remote,transcript.cwd,this::restore,file);
+    }
+
+    static void openFile(Workbench host,Remote remote,String cwd,Runnable back,ChatFile file) {
+        String path=file.resolve(cwd);
+        if(path==null) { host.toast("No remote working directory"); return; }
+        String root=cwd!=null && cwd.startsWith("/")?cwd:new File(path).getParent();
+        host.async("Cannot open "+path,()->{
+            Remote.Document doc=remote.open(path);
+            return ()->{
+                SourceEditor editor=new SourceEditor(host,remote,root,back,path,doc);
+                if(file.line()>0) editor.showLine(file.line());
+            };
+        });
+    }
+
     private void detail(AgentTranscript.Entry entry) {
-        TextView text=new TextView(host);
-        text.setText(entry.body());
+        MessageText text=new MessageText(host);
         text.setTextIsSelectable(true);
         text.setTypeface(Typeface.MONOSPACE);
         text.setTextColor(host.appearance.active.get("foreground"));
         text.setPadding(host.dp(14),host.dp(8),host.dp(14),host.dp(8));
         ScrollView scroll=new ScrollView(host);
         scroll.addView(text);
-        var dialog=host.dialog().setTitle(entry.title()).setView(scroll).setNegativeButton("Close",null);
-        if(entry.path()!=null) dialog.setPositiveButton("Open file",(d,i)->{
-            String path=entry.path().startsWith("/")?entry.path():new File(transcript.cwd,entry.path()).getPath();
-            host.async("Cannot open "+path,()->{
-                Remote.Document doc=remote.open(path);
-                return ()->new SourceEditor(host,remote,transcript.cwd,this::restore,path,doc);
-            });
-        });
-        dialog.show();
+        var builder=host.dialog().setTitle(entry.title()).setView(scroll).setNegativeButton("Close",null);
+        if(entry.path()!=null) builder.setPositiveButton("Open file",(d,i)->openFile(new ChatFile(entry.path(),0)));
+        var dialog=builder.show();
+        text.bind(entry.body(),file->{dialog.dismiss();openFile(file);});
     }
 
-    private final class Messages extends BaseAdapter {
+    // Let ListView handle ordinary row taps and keep long-press text selection.
+    private static final class MessageText extends TextView {
+        private ClickableSpan pressed;
+        MessageText(Workbench host) { super(host); }
+
+        void bind(String body,Consumer<ChatFile> open) {
+            pressed=null;
+            SpannableString text=new SpannableString(body);
+            ChatFile.scan(body,m->text.setSpan(new ClickableSpan() {
+                public void onClick(View view) { open.accept(m.file()); }
+            },m.start(),m.end(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE));
+            setLinkTextColor(((Workbench)getContext()).appearance.active.get("accent"));
+            setText(text);
+        }
+
+        private ClickableSpan link(MotionEvent event) {
+            Layout layout=getLayout();
+            if(layout==null || !(getText() instanceof Spanned text)) return null;
+            float x=event.getX()-getTotalPaddingLeft()+getScrollX();
+            int y=(int)event.getY()-getTotalPaddingTop()+getScrollY();
+            if(y<0 || y>=layout.getHeight()) return null;
+            int line=layout.getLineForVertical(y);
+            if(x<layout.getLineLeft(line) || x>layout.getLineRight(line)) return null;
+            int offset=layout.getOffsetForHorizontal(line,x);
+            ClickableSpan[] links=text.getSpans(offset,offset,ClickableSpan.class);
+            return links.length==0?null:links[0];
+        }
+
+        public boolean onTouchEvent(MotionEvent event) {
+            int action=event.getActionMasked();
+            if(action==MotionEvent.ACTION_DOWN) pressed=link(event);
+            boolean handled=super.onTouchEvent(event);
+            if(pressed==null) return handled;
+            if(action==MotionEvent.ACTION_CANCEL) pressed=null;
+            if(action==MotionEvent.ACTION_UP) {
+                ClickableSpan target=pressed;
+                pressed=null;
+                if(event.getEventTime()-event.getDownTime()<ViewConfiguration.getLongPressTimeout()
+                        && target==link(event) && !hasSelection()) target.onClick(this);
+            }
+            return true;
+        }
+    }
+
+    static final class Messages extends BaseAdapter {
+        private final Workbench host;
+        private final List<AgentTranscript.Entry> rows;
+        private final boolean live;
+        private final Consumer<ChatFile> open;
+
+        Messages(Workbench host,List<AgentTranscript.Entry> rows,boolean live,Consumer<ChatFile> open) {
+            this.open=open;
+            this.host=host;
+            this.rows=rows;
+            this.live=live;
+        }
         public int getCount(){return rows.size();}
         public Object getItem(int i){return rows.get(i);}
         public long getItemId(int i){return i;}
         public View getView(int i,View recycled,ViewGroup parent) {
-            LinearLayout line=(LinearLayout)recycled;
-            if(line==null) {
-                line=host.column();
+            LinearLayout row=(LinearLayout)recycled;
+            if(row==null) {
+                row=host.row();
+                LinearLayout line=host.column();
+                row.addView(line,new LinearLayout.LayoutParams(-2,-2));
                 line.setPadding(host.dp(14),host.dp(10),host.dp(14),host.dp(12));
                 TextView title=new TextView(host);
                 title.setTypeface(Typeface.DEFAULT_BOLD);
                 title.setTextSize(13);
                 line.addView(title);
-                TextView body=new TextView(host);
+                MessageText body=new MessageText(host);
                 body.setTextSize(15);
+                body.setLineSpacing(host.dp(2),1);
+                if(live) body.setTextIsSelectable(true);
                 body.setPadding(0,host.dp(5),0,0);
                 line.addView(body);
             }
+            LinearLayout line=(LinearLayout)row.getChildAt(0);
             var entry=rows.get(i);
             TextView title=(TextView)line.getChildAt(0),body=(TextView)line.getChildAt(1);
             title.setText(entry.title());
             title.setTextColor(host.appearance.active.get("accent"));
-            body.setText(entry.body());
+            ((MessageText)body).bind(entry.body(),open);
             body.setTextColor(host.appearance.active.get("foreground"));
-            boolean user=entry.title().equals("You"),message=user || entry.title().equals("Codex");
-            line.setBackgroundColor(host.appearance.active.get(user?"selected":"chrome"));
+            boolean user=entry.title().equals("You"),message=live || user || entry.title().equals("Codex");
+            row.setGravity(user?Gravity.END:Gravity.START);
+            int inset=host.dp(message?42:8),gap=host.dp(5);
+            row.setPaddingRelative(user?inset:gap,gap,user?gap:inset,gap);
+            line.setBackground(host.surface(host.appearance.active.get(user?"selected":"chrome"),message?18:8));
             body.setTypeface(message?Typeface.DEFAULT:Typeface.MONOSPACE);
-            body.setMaxLines(message?100:5);
-            body.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            return line;
+            body.setMaxLines(live?Integer.MAX_VALUE:message?100:5);
+            if(!live) body.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            return row;
         }
     }
 

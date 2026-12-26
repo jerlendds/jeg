@@ -18,6 +18,7 @@ import dev.jeg.mobile.ThemeFiles.Palette;
 public class Workbench extends Activity {
     private final List<Consumer<Palette>> styles=new ArrayList<>();
     Appearance appearance;
+    private AvatarSettings avatars;
     final ExecutorService worker = Executors.newSingleThreadExecutor();
     final Handler ui = new Handler(Looper.getMainLooper());
     private SharedPreferences prefs;
@@ -48,6 +49,7 @@ public class Workbench extends Activity {
         super.onCreate(state);
         appearance=new Appearance(this,this::restyle);
         prefs = getSharedPreferences("lan", MODE_PRIVATE);
+        avatars=new AvatarSettings(this);
         migrateFingerprint();
         store=new DeviceStore(getSharedPreferences("direct",MODE_PRIVATE));
         connections=new Connections(this,store);
@@ -55,6 +57,11 @@ public class Workbench extends Activity {
         connections.restore();
         if(state==null) receiveImage(getIntent());
         if(state==null && Intent.ACTION_MAIN.equals(getIntent().getAction())) LaunchPaw.show(this);
+    }
+
+    @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        if(avatars!=null) avatars.touch(event);
+        return super.dispatchTouchEvent(event);
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -160,14 +167,10 @@ public class Workbench extends Activity {
         if(active) mods.start(next);
         hostName=next.grant.target.address();
         store.remember(hostName,null);
-        remoteSessions=0;
-        for(int i=0;i<rows.length();i++) {
-            JSONObject row=rows.optJSONObject(i);
-            if(row!=null && running(row)) remoteSessions++;
-        }
+        remoteSessions=rows.length();
         for(int i=0;i<rows.length();i++) {
             JSONObject info=rows.optJSONObject(i);
-            if(info!=null && running(info) && info.optString("address").equals(restore)) {
+            if(info!=null && info.optString("address").equals(restore)) {
                 if(launcher!=null) {
                     id=restore;
                     root=info.optString("cwd","/");
@@ -195,16 +198,7 @@ public class Workbench extends Activity {
     void home() {
         open(Screen.HOME,"Jeg",null);
         header.setPadding(dp(14),dp(6),dp(6),dp(6));
-        ImageView logo=new ImageView(this);
-        logo.setImageResource(R.drawable.jeg_logo);
-        header.addView(logo,dp(32),dp(32));
-        TextView title=label("Jeg","foreground");
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setTextSize(23);
-        fill(header,title);
-        header.addView(icon(R.drawable.commands,"Command palette",this::showCommands));
-        appearanceButton();
-        header.addView(icon(R.drawable.settings,"LAN settings",this::settings));
+        avatars.attach(header);
         launcher=new Launcher(this,body,mods,id!=null);
         if(active) launcher.refresh();
     }
@@ -394,6 +388,7 @@ public class Workbench extends Activity {
 
     void preview() { launchScreen(null,null,null); }
 
+    private volatile ResultReceiver scriptBridge;
     private Direct sharedHost;
     private JSONArray sharedThreads;
 
@@ -409,7 +404,39 @@ public class Workbench extends Activity {
             if(key==null) Files.deleteIfExists(selected);
             else Files.write(selected,new JSONObject().put("key",key).put("source",source).put("panes",panes).put("agents",threads)
                     .toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            startActivityForResult(new Intent(this,PreviewActivity.class).putExtra("mod",key!=null),PREVIEW);
+            Intent intent=new Intent(this,PreviewActivity.class).putExtra("mod",key!=null);
+            scriptBridge=null;
+            if(key!=null && daemon instanceof Direct direct && key.startsWith(direct.screenScope()+"-")) {
+                String screen=key.substring(direct.screenScope().length()+1);
+                scriptBridge=new ResultReceiver(ui) {
+                    @Override protected void onReceiveResult(int code,Bundle request) {
+                        ResultReceiver reply=request.getParcelable("reply");
+                        if(reply==null) return;
+                        Bundle result=new Bundle();
+                        if(this!=scriptBridge || daemon!=direct || isDestroyed()) {
+                            result.putString("error","Connection changed. Reopen this screen.");
+                            reply.send(0,result);
+                            return;
+                        }
+                        worker.execute(()->{
+                            if(this!=scriptBridge || daemon!=direct) {
+                                result.putString("error","Screen closed or disconnected.");
+                                reply.send(0,result);
+                                return;
+                            }
+                            try {
+                                JSONObject response=direct.runScript(screen,source,request.getString("script"),request.getString("input"));
+                                result.putString("stdout",response.getString("stdout"));
+                                result.putString("stderr",response.getString("stderr"));
+                                result.putInt("code",response.optInt("code",-1));
+                            } catch(Exception e) { result.putString("error",Problems.describe(e)); }
+                            reply.send(0,result);
+                        });
+                    }
+                };
+                intent.putExtra("scripts",scriptBridge);
+            }
+            startActivityForResult(intent,PREVIEW);
             if(key!=null) Launcher.record(this,"mod");
         } catch(Exception e) { problem("Cannot launch screen",e); }
     }
@@ -417,12 +444,20 @@ public class Workbench extends Activity {
     private static final int PREVIEW=73, PICK_IMAGE=74;
     private int imagePage=-1;
 
+    private Consumer<android.net.Uri> imageReceiver;
+
     void pickImage() {
+        TerminalPane pane=livePane;
+        pickImage(uri->{ if(pane!=null && livePane==pane) pane.imagePicked(uri); });
+    }
+
+    void pickImage(Consumer<android.net.Uri> receiver) {
+        imageReceiver=receiver;
         imagePage=page;
         try {
             startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
                     .addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"),PICK_IMAGE);
-        } catch(ActivityNotFoundException e) { toast("No image picker available."); }
+        } catch(ActivityNotFoundException e) { imageReceiver=null; toast("No image picker available."); }
     }
 
     void showCommands() {
@@ -493,6 +528,7 @@ public class Workbench extends Activity {
 
     @Override protected void onResume() {
         super.onResume(); active=true; mods.start(daemon);
+        if(drawer!=null && drawer.panel.isShown()) refreshDrawer();
         if(launcher!=null) launcher.refresh();
         if(livePane!=null) watch(livePane);
     }
@@ -520,6 +556,7 @@ public class Workbench extends Activity {
         Remote connection = daemon;
         if (connection != null) new Thread(connection::close).start();
         clearKey();
+        avatars.close();
         super.onDestroy();
     }
 
@@ -544,7 +581,7 @@ public class Workbench extends Activity {
         v.setPadding(dp(8), dp(8), dp(8), dp(8));
         return v;
     }
-    private android.graphics.drawable.GradientDrawable surface(int color, int radius) {
+    android.graphics.drawable.GradientDrawable surface(int color, int radius) {
         android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
         bg.setColor(color); bg.setCornerRadius(dp(radius));
         return bg;
@@ -602,6 +639,7 @@ public class Workbench extends Activity {
     View divider() { View v = new View(this); style(p->v.setBackgroundColor(p.get("border"))); return v; }
     LinearLayout open(Screen screen,String title,Runnable previous) {
         launcher=null;
+        avatars.detach();
         keyboardTarget=null;
         if(palette!=null) { palette.dismiss(); palette=null; }
         stopStream();
@@ -620,9 +658,10 @@ public class Workbench extends Activity {
             bar.setBackgroundColor(p.get("chrome"));
         });
         body.addView(bar);
-        if(previous!=null && screen!=Screen.VIEW && screen!=Screen.DOCUMENT) {
+        if(previous!=null && screen!=Screen.VIEW && screen!=Screen.DOCUMENT && screen!=Screen.FILES) {
             bar.setPadding(dp(6),dp(6),dp(6),dp(6));
             bar.addView(icon(R.drawable.back,"Back",this::onBackPressed));
+            if(screen==Screen.CHAT) avatars.attach(bar);
             TextView heading=label(title,"foreground");
             heading.setSingleLine();
             heading.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
@@ -703,12 +742,16 @@ public class Workbench extends Activity {
     @Override protected void onActivityResult(int req, int result, Intent data) {
         super.onActivityResult(req, result, data);
         if(req==PICK_IMAGE) {
-            if(result==RESULT_OK && data!=null && imagePage==page && livePane!=null)
-                livePane.imagePicked(data.getData());
+            Consumer<android.net.Uri> receiver=imageReceiver;
+            imageReceiver=null;
+            if(result==RESULT_OK && data!=null && imagePage==page && receiver!=null
+                    && data.getData()!=null && "content".equals(data.getData().getScheme()))
+                receiver.accept(data.getData());
             imagePage=-1;
             return;
         }
         if(req==PREVIEW) {
+            scriptBridge=null;
             Direct source=sharedHost;
             JSONArray allowed=sharedThreads;
             sharedHost=null;
@@ -896,33 +939,23 @@ public class Workbench extends Activity {
         fill(body,list);
     }
 
-    private static boolean running(JSONObject info) {
-        String state=info.optString("status");
-        return state.equals("Running") || state.equals("Recovered");
-    }
-
     private void switchSession() {
         if(drawer!=null) drawer.show();
         else if(daemon!=null) sessions();
         else { terminal(); drawer.show(); }
     }
 
-    private record Shell(String address,String cwd,String process) {
-        String title() { return process.trim().isEmpty()?address:process+"  ·  "+address; }
-    }
-
-    private static List<Shell> shells(Remote source) throws Exception {
+    private static List<TerminalRow> shells(Remote source) throws Exception {
         JSONArray rows=source.sessions();
-        List<Shell> result=new ArrayList<>();
+        List<TerminalRow> result=new ArrayList<>();
         for(int i=0;i<rows.length();i++) {
             JSONObject row=rows.getJSONObject(i);
-            if(running(row)) result.add(new Shell(row.getString("address"),row.getString("cwd"),
-                    row.optString("process")));
+            result.add(TerminalRow.from(row));
         }
         return result;
     }
 
-    private void selectShell(Shell shell) {
+    private void selectShell(TerminalRow shell) {
         String address=shell==null?null:shell.address();
         if(drawer!=null && Objects.equals(id,address) && !livePane.finished()) {
             drawer.close();
@@ -931,36 +964,57 @@ public class Workbench extends Activity {
         chooseSession(address,shell==null?null:shell.cwd());
     }
 
-    private void drawShells(TerminalDrawer panel,List<Shell> rows,String message) {
+    private void drawShells(TerminalDrawer panel,TerminalRow local,List<TerminalRow> rows,String message) {
         panel.reset();
+        int working=0;
+        for(TerminalRow shell:rows) if(shell.working()) working++;
+        if(working>0) {
+            panel.agents(working);
+            for(TerminalRow shell:rows) if(shell.working())
+                panel.add(shell.title(),shell.folder(),shell.address().equals(id),false,()->selectShell(shell));
+            panel.endAgents();
+        }
         panel.caption("This device");
-        panel.add("Android shell",Build.MODEL,id==null,true,()->selectShell(null));
+        panel.add(local.title(),local.folder(),id==null,true,()->selectShell(null));
         if(daemon==null) return;
-        panel.caption(hostName);
-        for(Shell shell:rows)
-            panel.add(shell.title(),shell.cwd(),shell.address().equals(id),false,()->selectShell(shell));
+        if(working<rows.size() || !message.isEmpty()) panel.caption(hostName);
+        for(TerminalRow shell:rows) if(!shell.working())
+            panel.add(shell.title(),shell.folder(),shell.address().equals(id),false,()->selectShell(shell));
         if(!message.isEmpty()) panel.caption(message);
     }
 
     private void refreshDrawer() {
         TerminalDrawer panel=drawer;
         Remote source=daemon;
-        int request=++drawerRequest;
-        drawShells(panel,Collections.emptyList(),"Loading terminals…");
-        if(source==null) return;
+        TerminalRow local=TerminalRow.local(0,Build.MODEL);
+        drawShells(panel,local,Collections.emptyList(),"Loading terminals…");
+        pollDrawer(panel,source,++drawerRequest,null,null);
+    }
+
+    private void pollDrawer(TerminalDrawer panel,Remote source,int request,
+                            TerminalRow previousLocal,List<TerminalRow> previous) {
+        int pid=localPane==null?0:localPane.localPid();
         worker.execute(()->{
+            TerminalRow local=TerminalRow.local(pid,Build.MODEL);
             try {
-                List<Shell> rows=shells(source);
+                List<TerminalRow> rows=source==null?Collections.emptyList():shells(source);
                 ui.post(()->{
                     if(panel!=drawer || request!=drawerRequest || source!=daemon || isDestroyed()) return;
-                    remoteSessions=rows.size();
-                    updateCount();
-                    drawShells(panel,rows,rows.isEmpty()?"No running terminals":"");
+                    if(!rows.equals(previous) || !local.equals(previousLocal)) {
+                        remoteSessions=rows.size();
+                        updateCount();
+                        drawShells(panel,local,rows,rows.isEmpty()?"No running terminals":"");
+                    }
+                    ui.postDelayed(()->{
+                        if(active && panel==drawer && panel.panel.isShown() && request==drawerRequest
+                                && source==daemon && !isDestroyed())
+                            pollDrawer(panel,source,request,local,rows);
+                    },3000);
                 });
             } catch(Exception error) {
                 ui.post(()->{
                     if(panel==drawer && request==drawerRequest && source==daemon && !isDestroyed())
-                        drawShells(panel,Collections.emptyList(),Problems.describe(error));
+                        drawShells(panel,local,Collections.emptyList(),Problems.describe(error));
                 });
             }
         });
@@ -979,7 +1033,7 @@ public class Workbench extends Activity {
         message("Loading live terminals…");
         Remote source=daemon;
         async("Cannot list sessions", () -> {
-            List<Shell> rows=shells(source);
+            List<TerminalRow> rows=shells(source);
             return () -> {
                 message(rows.isEmpty() ? "Tap + Terminal to start a shell, or open Files to pick a folder." : "");
                 remoteSessions=rows.size();
@@ -988,9 +1042,9 @@ public class Workbench extends Activity {
                 list.setPadding(dp(12),dp(4),dp(12),dp(12));
                 list.setDivider(null);
                 list.setDividerHeight(dp(6));
-                ArrayAdapter<Shell> adapter=new ArrayAdapter<Shell>(this,0,rows) {
+                ArrayAdapter<TerminalRow> adapter=new ArrayAdapter<TerminalRow>(this,0,rows) {
                     @Override public View getView(int index,View recycled,ViewGroup parent) {
-                        Shell shell=getItem(index);
+                        TerminalRow shell=getItem(index);
                         return TerminalDrawer.entry(Workbench.this,shell==null?"Android shell":shell.title(),
                                 shell==null?"This device":shell.cwd(),
                                 Objects.equals(id,shell==null?null:shell.address()),shell==null,()->selectShell(shell));
@@ -1072,20 +1126,19 @@ public class Workbench extends Activity {
 
     private void terminalHeader(boolean remote,TerminalPane pane) {
         header.setPadding(dp(2),dp(4),dp(2),dp(4));
-        header.addView(icon(R.drawable.sidebar,"Show terminals",this::switchSession));
         LinearLayout center=column();
         center.setGravity(Gravity.CENTER_VERTICAL);
         terminalHeading=label("","foreground");
         terminalHeading.setTextSize(17);
         terminalHeading.setTypeface(Typeface.DEFAULT_BOLD);
-        terminalHeading.setPadding(dp(3),0,dp(3),dp(3));
+        terminalHeading.setPaddingRelative(dp(14),0,dp(3),dp(3));
         terminalHeading.setGravity(Gravity.START);
         terminalHeading.setSingleLine();
         terminalHeading.setEllipsize(android.text.TextUtils.TruncateAt.END);
         terminalTitle(null);
         center.addView(terminalHeading,-1,-2);
         connectionStatus=label(remote?"Attaching  ·  "+hostName:"Local  ·  "+Build.MODEL,"muted");
-        connectionStatus.setPadding(dp(2),0,dp(2),0);
+        connectionStatus.setPaddingRelative(dp(14),0,dp(2),0);
         connectionStatus.setGravity(Gravity.START);
         connectionStatus.setSingleLine();
         connectionStatus.setTextSize(12);
@@ -1168,6 +1221,10 @@ public class Workbench extends Activity {
         if(daemon!=null) new AgentChat(this,daemon,root).list();
     }
 
+    void openChatFile(ChatFile file) {
+        AgentChat.openFile(this,daemon,root,()->terminal(true),file);
+    }
+
     void agentTerminal(String address,String cwd) {
         id=address;
         root=cwd;
@@ -1186,6 +1243,7 @@ public class Workbench extends Activity {
         TerminalPane pane=!remote ? localPane : daemon instanceof Direct direct
                 ? directPane(direct,id) : new TerminalPane(this,prefs,daemon,id);
         livePane=pane;
+        if(compose && remote) avatars.attach(header);
         terminalHeader(remote,pane);
         pane.mount(body,compose && remote);
         if(compose && remote) {

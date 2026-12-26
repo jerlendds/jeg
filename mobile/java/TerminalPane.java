@@ -114,21 +114,22 @@ final class TerminalPane implements TerminalSession.Client, TerminalViewClient {
         view.attachSession(session);
     }
 
-    private TextView transcript;
-    private ScrollView conversation;
+    private AgentChat.Messages transcript;
+    private final java.util.ArrayList<AgentTranscript.Entry> bubbles=new java.util.ArrayList<>();
+    private ListView conversation;
     private boolean queued;
     private final Runnable renderTranscript=()->{
         queued=false;
         if(transcript==null || session.getEmulator()==null || !current()) return;
-        boolean follow=!conversation.canScrollVertically(1);
         String text=session.getEmulator().getScreen().getTranscriptText();
         if(text.length()>64000) text=text.substring(text.length()-64000);
-        if(!text.contentEquals(transcript.getText())) {
-            transcript.setText(text);
-            if(follow) conversation.post(()->{
-                if(conversation!=null) conversation.scrollTo(0,transcript.getHeight());
-            });
-        }
+        var next=LiveTranscript.parse(text);
+        if(next.equals(bubbles)) return;
+        boolean follow=bubbles.isEmpty() || !conversation.canScrollVertically(1);
+        bubbles.clear();
+        bubbles.addAll(next);
+        transcript.notifyDataSetChanged();
+        if(follow) conversation.setSelection(Math.max(0,bubbles.size()-1));
     };
 
     private void queueTranscript() {
@@ -147,12 +148,16 @@ final class TerminalPane implements TerminalSession.Client, TerminalViewClient {
         if(chat) {
             // Keep the emulator laid out for PTY dimensions and VT decoding.
             view.setVisibility(View.INVISIBLE);
-            transcript=host.label("Waiting for terminal…","foreground");
-            transcript.setTextIsSelectable(true);
-            transcript.setLineSpacing(host.dp(3),1);
-            conversation=new ScrollView(host);
-            conversation.addView(transcript);
+            conversation=new ListView(host);
+            conversation.setDivider(null);
+            conversation.setPadding(0,host.dp(6),0,host.dp(10));
+            transcript=new AgentChat.Messages(host,bubbles,true,host::openChatFile);
+            conversation.setAdapter(transcript);
             grid.addView(conversation,-1,-1);
+            TextView waiting=host.label("Waiting for terminal…","muted");
+            waiting.setGravity(Gravity.CENTER);
+            grid.addView(waiting,-1,-1);
+            conversation.setEmptyView(waiting);
             queueTranscript();
         } else {
             view.setVisibility(View.VISIBLE);
@@ -166,6 +171,7 @@ final class TerminalPane implements TerminalSession.Client, TerminalViewClient {
         onTitleChanged(session);
     }
 
+    int localPid() { return local==null || ended?0:local.shellPid; }
     boolean finished() { return ended; }
     @Override public boolean local() { return connection == null; }
     private boolean current() { return token == host.page; }
@@ -202,6 +208,7 @@ final class TerminalPane implements TerminalSession.Client, TerminalViewClient {
     void unmount() {
         host.ui.removeCallbacks(renderTranscript);
         queued=false;
+        bubbles.clear();
         transcript=null;
         conversation=null;
         pickedImage=null;

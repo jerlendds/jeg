@@ -3,6 +3,7 @@
 mod auth;
 mod chat;
 mod files;
+mod scripts;
 mod wire;
 
 use anyhow::{Context, Result, bail, ensure};

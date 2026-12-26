@@ -92,6 +92,12 @@ enum Command {
         offset: usize,
         feature: String,
     },
+    MobileScript {
+        screen: String,
+        revision: String,
+        script: String,
+        input: Value,
+    },
     MobileMods {
         revision: String,
     },
@@ -322,6 +328,13 @@ fn execute(service: &Service, cmd: Command) -> Result<Value> {
             let panes = editor_request("host.snapshot", json!({"topic":"panes"}))?;
             ensure!(panes.is_array(), "Expected a pane list");
             Ok(json!({"panes":panes}))
+        }
+        Command::MobileScript { screen, revision, script, input } => {
+            let home = std::env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("missing HOME"))?;
+            super::scripts::run(
+                &std::path::PathBuf::from(home).join(".config/jeg"),
+                &screen, &revision, &script, input,
+            )
         }
         Command::MobileMods { revision } => {
             let home = std::env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("missing HOME"))?;

@@ -121,13 +121,19 @@ impl View {
                 .catch(&ctx)
                 .map_err(|e| e.to_string())
         })?;
-        view.render(None, None)?;
+        view.render(None, None, None)?;
         Ok(view)
     }
 
     pub fn update(&mut self, action: Option<usize>) -> Result<(), String> {
         self.deadline(Duration::from_millis(150));
-        self.render(action, None)
+        self.render(action, None, None)
+    }
+
+    #[cfg(any(test, target_os = "android"))]
+    pub fn script_result(&mut self, data: String) -> Result<(), String> {
+        self.deadline(Duration::from_millis(150));
+        self.render(None, None, Some(data))
     }
 
     /// Re-render the existing instance. An appearance change must never
@@ -137,14 +143,20 @@ impl View {
         self.render(
             None,
             Some(serde_json::to_string(theme).map_err(|e| e.to_string())?),
+            None,
         )
     }
 
-    fn render(&mut self, action: Option<usize>, appearance: Option<String>) -> Result<(), String> {
+    fn render(
+        &mut self,
+        action: Option<usize>,
+        appearance: Option<String>,
+        script_result: Option<String>,
+    ) -> Result<(), String> {
         let json: String = self.context.with(|ctx| {
             ctx.globals()
                 .get::<_, Function>("updateView")
-                .and_then(|f| f.call((action, appearance)))
+                .and_then(|f| f.call((action, appearance, script_result)))
                 .catch(&ctx)
                 .map_err(|e| e.to_string())
         })?;

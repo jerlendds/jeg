@@ -186,7 +186,7 @@ final class Direct extends Remote {
         }
     }
 
-    @Override JSONArray sessions() throws Exception {
+    @Override JSONArray sessionList() throws Exception {
         return request(command("sessions"),true).getJSONArray("sessions");
     }
     @Override JSONObject openShell(String path) throws Exception {
@@ -217,6 +217,16 @@ final class Direct extends Remote {
     }
 
     @Override String screenScope() { return grant.target.fingerprint; }
+
+    static String contentHash(String source) throws GeneralSecurityException {
+        byte[] digest=MessageDigest.getInstance("SHA-256").digest(source.getBytes(StandardCharsets.UTF_8));
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(digest);
+    }
+
+    JSONObject runScript(String screen,String source,String script,String input) throws Exception {
+        return request(command("mobile_script").put("screen",screen).put("revision",contentHash(source))
+                .put("script",script).put("input",new JSONTokener(input).nextValue()),false);
+    }
 
     @Override JSONObject mobileMods(String revision) throws Exception {
         return request(command("mobile_mods").put("revision",revision),true);

@@ -209,7 +209,8 @@ final class MobileMods {
         String key=scope+"-"+name;
         String source=screens.optString(name);
         AlertDialog.Builder prompt=host.dialog().setTitle("Open "+name+"?")
-            .setMessage("This screen can read and write its own phone files."+(remote instanceof Direct?" You can optionally share desktop panes or selected Codex conversations.":""))
+            .setMessage("This screen can read and write its own phone files."
+                    +(remote instanceof Direct?" It can run scripts approved for this version in mobile-mod-permissions.json. You can optionally share desktop panes or selected Codex conversations.":""))
             .setPositiveButton("Open",(dialog1,which)->{ if(host.daemon==remote) host.launchScreen(key,source,null); })
             .setNegativeButton("Cancel",null);
         if(remote instanceof Direct direct) prompt.setNeutralButton("Share…",(dialog1,which)->

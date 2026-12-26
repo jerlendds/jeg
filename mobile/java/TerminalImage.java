@@ -24,7 +24,9 @@ final class TerminalImage {
         }
     }
 
-    static String store(Workbench host,Remote remote,Uri uri) throws Exception {
+    record Encoded(byte[] bytes,String extension) {}
+
+    static Encoded encode(Workbench host,Uri uri) throws IOException {
         // Some keyboards serve a screenshot through a one-shot pipe. Read
         // the grant once and do both decoder passes against a private file.
         File source=File.createTempFile("paste-",".tmp",host.getCacheDir());
@@ -59,15 +61,21 @@ final class TerminalImage {
             }
         } finally { bitmap.recycle(); }
         if(out.size()>LIMIT) throw new IOException("Image too large. Try a smaller crop.");
+        return new Encoded(out.toByteArray(),extension);
+    }
+
+    static String store(Workbench host,Remote remote,Uri uri) throws Exception {
+        Encoded image=encode(host,uri);
+        String extension=image.extension();
         if(remote!=null) {
-            String path=remote.uploadImage(out.toByteArray(),extension);
+            String path=remote.uploadImage(image.bytes(),extension);
             if(!path.matches("/tmp/jeg-image-[a-zA-Z0-9_-]+(/image)?[.]"+extension))
                 throw new IOException("Unexpected image path from host.");
             return path;
         }
         File file=File.createTempFile("jeg-image-","."+extension,host.getCacheDir());
         try(OutputStream stream=Files.newOutputStream(file.toPath())) {
-            out.writeTo(stream);
+            stream.write(image.bytes());
         } catch(IOException e) {
             file.delete();
             throw e;

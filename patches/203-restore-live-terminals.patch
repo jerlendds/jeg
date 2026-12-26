@@ -1,0 +1,35 @@
+diff --git a/crates/terminal/src/terminal.rs b/crates/terminal/src/terminal.rs
+--- a/crates/terminal/src/terminal.rs
++++ b/crates/terminal/src/terminal.rs
+@@ -1250,6 +1250,7 @@
+                             program,
+                         )
+                     }
++                    Err(error) if restoring => return Err(error),
+                     Err(error) => {
+                         log::warn!("Using native terminal because jegd failed: {error:#}");
+                         (shell_params, None, false)
+diff --git a/crates/terminal_view/src/terminal_panel.rs b/crates/terminal_view/src/terminal_panel.rs
+--- a/crates/terminal_view/src/terminal_panel.rs
++++ b/crates/terminal_view/src/terminal_panel.rs
+@@ -39,6 +39,9 @@
+ 
+ use anyhow::{Result, anyhow};
+ use zed_actions::assistant::InlineAssist;
++
++#[cfg(target_os = "linux")]
++mod jeg_sessions;
+ 
+ const TERMINAL_PANEL_KEY: &str = "TerminalPanel";
+ 
+@@ -258,6 +261,10 @@
+                             .await
+                             .log_err()
+                             .unwrap_or(false);
++                    #[cfg(target_os = "linux")]
++                    Self::restore_live_sessions(terminal_panel.clone(), cx)
++                        .await
++                        .log_err();
+                     let default_shell_task = terminal_panel
+                         .update_in(cx, |terminal_panel, window, cx| {
+                             terminal_panel.finish_restoration(restored, window, cx)

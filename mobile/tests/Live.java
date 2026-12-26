@@ -80,7 +80,12 @@ class Live {
             assert shell.getString("cwd").equals(cwd.toString());
             dropTransport(d);
             assert d.read(created,-1).getJSONObject("info").getString("address").equals(created);
+            assert d.sessions().length()==2;
             d.send(created,"exit\r");
+            long deadline=System.nanoTime()+4_000_000_000L;
+            while(d.sessions().length()>1 && System.nanoTime()<deadline) Thread.sleep(50);
+            var live=d.sessions();
+            assert live.length()==1 && live.getJSONObject(0).getString("address").equals(id) : live;
             try {
                 d.openShell("relative");
                 throw new AssertionError("Accepted relative path");

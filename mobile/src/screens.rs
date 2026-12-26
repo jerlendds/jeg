@@ -45,6 +45,17 @@ impl Screen {
                 }),
             )?;
         }
+        #[cfg(target_os = "android")]
+        ctx.globals().set(
+            "requestMobileScript",
+            Func::from(move |ctx: Ctx<'js>, name: String, options: String| {
+                if name.len() > 67 || options.len() > 16384 {
+                    return Err(Exception::throw_message(&ctx, "Script request too large"));
+                }
+                crate::android::run_script(&name, &options)
+                    .map_err(|e| Exception::throw_message(&ctx, &e))
+            }),
+        )?;
         let reader = path.clone();
         ctx.globals().set(
             "desktopPanes",
@@ -199,4 +210,63 @@ fn load_screen_from_disk() {
     let theme = jeg_theme::provider::builtin(jeg_theme::Appearance::Dark).snapshot;
     crate::runtime::View::with_screen(&screen.source, &theme, Some((&screen, &root))).unwrap();
     if root.exists() { fs::remove_dir_all(root).unwrap(); }
+}
+
+#[cfg(test)]
+#[test]
+fn edmonton_script_updates_preserve_selection_and_expire_positions() {
+    let root = std::env::temp_dir().join(format!("jeg-ets-{}", std::process::id()));
+    let screen = Screen {
+        key: "phone-edmonton".into(),
+        source: include_str!("../examples/edmonton/View.js").into(),
+        agents: None,
+        panes: None,
+    };
+    assert!(screen.source.len() <= 65536);
+    let theme = jeg_theme::provider::builtin(jeg_theme::Appearance::Dark).snapshot;
+    let mut view = crate::runtime::View::with_screen(&screen.source, &theme, Some((&screen, &root))).unwrap();
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let update = |time| {
+        let buses = (0..850).map(|i| serde_json::json!([
+            "007", 5340000 + i / 34 * 1000, -11365000 + i % 34 * 1000, time
+        ])).collect::<Vec<_>>();
+        let stdout = serde_json::json!({"time":time,"buses":buses}).to_string();
+        serde_json::json!({"ok":true,"script":"feed.py","stdout":stdout}).to_string()
+    };
+    let contains = |view: &crate::runtime::View, term: &str| {
+        view.tree.items.iter().flat_map(|el| &el.items)
+            .any(|item| item.text.as_deref().is_some_and(|t| t.contains(term)))
+    };
+    if let Some(path) = std::env::var_os("JEG_TEST_EDMONTON") {
+        let payload = fs::read_to_string(path).unwrap();
+        view.script_result(payload).unwrap();
+        assert!(view.tree.items.iter().flat_map(|el| &el.items)
+            .filter_map(|item| item.text.as_deref())
+            .any(|s| s.contains(" buses  ·") && !s.starts_with("0 ")));
+    }
+    let single = serde_json::json!({
+        "time": now, "buses": [["007",5352500,-11349000,now,"4430",90,"7007"]]
+    });
+    let event = serde_json::json!({"ok":true,"script":"feed.py","stdout":single.to_string()});
+    view.script_result(event.to_string()).unwrap();
+    // Projected city centre is (200,269), in the sixth column and row.
+    view.update(Some(55)).unwrap();
+    assert!(contains(&view, "Bus 4430") && contains(&view, "Stop 7007"));
+    let click = |view: &mut crate::runtime::View, label: &str| {
+        let target = view.tree.items.iter()
+            .find(|el| el.items.first().and_then(|n| n.text.as_deref()) == Some(label))
+            .unwrap().action.unwrap();
+        view.update(Some(target)).unwrap();
+    };
+    click(&mut view, "+");
+    assert!(contains(&view, "Fit route"));
+    click(&mut view, "Overview");
+    view.script_result(update(now)).unwrap();
+    assert!(contains(&view, "850 buses"));
+    click(&mut view, "7");
+    assert!(contains(&view, "850 reporting"));
+    view.script_result(update(now - 300)).unwrap();
+    assert!(contains(&view, "Stale feed") && contains(&view, "0 reporting"));
+    view.script_result(r#"{"ok":false,"error":"Denied"}"#.into()).unwrap();
+    assert!(contains(&view, "Denied"));
 }

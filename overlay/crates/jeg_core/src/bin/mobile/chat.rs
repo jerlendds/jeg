@@ -44,6 +44,7 @@ pub(super) enum Action {
     Send {
         thread: String,
         text: String,
+        image: Option<String>,
         turn: Option<String>,
     },
     Stop {
@@ -498,12 +499,32 @@ pub(super) fn execute(service: &Service, action: Action) -> Result<Value> {
             epoch,
             after,
         } => Ok(c.events(&thread, &epoch, after)),
-        Action::Send { thread, text, turn } => {
-            ensure!(
-                !text.trim().is_empty() && text.len() <= 65536,
-                "Expected 1–65536 bytes of text"
-            );
-            let mut params = json!({"threadId":thread,"input":[{"type":"text","text":text}]});
+        Action::Send {
+            thread,
+            text,
+            image,
+            turn,
+        } => {
+            use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
+            ensure!(text.len() <= 65536, "Message exceeds 65536 bytes");
+            let mut input = Vec::new();
+            if let Some(data) = image {
+                let bytes = B64.decode(&data)?;
+                ensure!(bytes.len() <= 2 * 1024 * 1024, "Image exceeds 2 MiB");
+                let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                    "image/png"
+                } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+                    "image/jpeg"
+                } else {
+                    bail!("Expected PNG or JPEG");
+                };
+                input.push(json!({"type":"image","url":format!("data:{mime};base64,{data}")}));
+            }
+            if !text.trim().is_empty() {
+                input.push(json!({"type":"text","text":text}));
+            }
+            ensure!(!input.is_empty(), "Enter a message or attach an image");
+            let mut params = json!({"threadId":thread,"input":input});
             if let Some(turn) = turn {
                 params["expectedTurnId"] = json!(turn);
                 c.call("turn/steer", params)

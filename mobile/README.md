@@ -4,6 +4,9 @@ Install `mobile/target/jeg.apk` on an ARM64 phone running Android 8 or newer.
 
 ## Launcher
 
+Tap Orbit on the launcher or in agent chat to change its ASCII color or mood
+and preview **Blink**, **Hop** or **Spin**. Tap **Save** to keep your settings on this phone.
+
 Choose **Android shell** for a local terminal or **LAN settings** or **SSH settings**
 to connect a computer. Jeg reconnects to the last paired computer on startup.
 Choose **Resume terminal** if the saved session is running, or use **Sessions**,
@@ -11,8 +14,13 @@ Choose **Resume terminal** if the saved session is running, or use **Sessions**,
 to return. The command palette also has **Jeg: Launcher**.
 
 Activity shows terminal and mobile mod opens over the last seven calendar days.
-Each bar combines both counts for one day, with today on the right. Opening a
-terminal again counts as another open. Only daily totals are stored on the phone.
+**Overview** combines both counts. Choose **Terminals** or **Mods** to filter
+the chart. Today is circled on the right. Opening a terminal again counts as
+another open. Only daily totals are stored on the phone.
+
+The bottom bar opens **Terminal**, **Editor** and **Settings**. Tap **Home**
+to scroll back to the top of the launcher.
+
 The first four synced screens appear alphabetically under **Mobile mods**.
 Tap **All screens** for the full list or **Sync now** to request a refresh.
 
@@ -27,6 +35,11 @@ needs no model API key. The listener needs `codex` on PATH or an absolute
 on its own PATH. For a local test of the bridge, use
 `JEG_TEST_CODEX=1 bash mobile/tests/direct.sh` with Codex CLI 0.180.0.
 This test uses a temporary Codex home and a local model stub.
+
+In a Codex conversation, tap the photo icon to attach one image. Tap
+**Image attached · Remove** to discard it or choose another photo to replace it.
+**Send** or **Steer** sends the image with any text you entered. The transcript
+shows an image marker. Update both the APK and the LAN listener for attachments.
 
 - Choose **New Codex conversation** and select a folder, or tap a saved
   conversation. Scroll back with **Earlier messages**. Codex persists threads
@@ -49,8 +62,10 @@ This test uses a temporary Codex home and a local model stub.
   **Terminal** opens a separate project shell. No Codex TCP port is needed.
 - **Start agent in terminal** launches Codex, Claude Code, OpenCode, Gemini
   CLI or the default shell. Install and sign in to each CLI on the PC first.
-  Direct and SSH connections can also select a live terminal. PTY chat shows
-  decoded terminal text and asks before sending input with Enter, which can
+  Direct and SSH connections can also select a live terminal. Linked Codex sessions
+  open their structured conversation by default. Live PTY chat groups recognized
+  prompts and replies into bubbles. Unmarked output appears as terminal text.
+  The app asks before sending input with Enter, which can
   execute commands. Tap **Keys** to return to the full terminal for interactive
   menus and approvals. Use **Agents: Chat with this terminal** to switch back.
   Structured history, diffs and steering are specific to Codex on direct LAN.
@@ -80,7 +95,7 @@ The subtitle **Local** means you are using
 the phone’s `/system/bin/sh` under the app’s UID. Its home is the app’s files
 directory. A project and host in the subtitle identify a remote PTY. Programs
 can change the title above it. Swipe right from the middle of the left
-edge, or tap the sidebar or stack icon to switch terminals. The checkmark
+edge, or tap the session count on the right to switch terminals. The checkmark
 shows the current terminal. Swipe left, tap outside the drawer, or press
 Back to dismiss it. The shortcut strip keeps its own horizontal gestures.
 
@@ -152,6 +167,91 @@ returns UTF-8 text or an empty optional value for a missing file.
 (up to 32 files of 256 KiB each). Use simple filenames without path separators.
 `mobile.panes` is null unless you shared the pane snapshot. The regular
 phone `view.js` has no mobile storage or desktop access.
+
+## Mobile scripts
+
+A paired LAN screen can run approved Bash and Python files on the Linux host.
+SSH and offline previews have no script connection. Scripts run as the
+listener's user with access to that account's files and network. Review the
+screen, its scripts and their dependencies before granting access. Treat any
+script input as untrusted. The permissions limit synced JavaScript. A paired
+device owner already has terminal and file access.
+
+Place scripts in `~/.config/jeg/mods/mobile/<screen>/`, even for a standalone
+`<screen>.js`. From the repository root, print the approval for the exact files
+you reviewed with `python3 mobile/approve-script.py edmonton feed.py`. Merge
+the printed entry into `~/.config/jeg/mobile-mod-permissions.json`. This is a
+JSON object keyed by screen name. Each entry has a `view` digest and a
+`scripts` object mapping filenames to digests. Digests are SHA-256 encoded as
+unpadded URL-safe Base64. The listener checks them on every invocation.
+Removing an entry blocks future runs. Editing either file requires a new
+review. Refresh and reopen after changing screen code.
+
+Call `mobile.runScript(filename, input, intervalSeconds)` from a constructor
+or tap handler. The input defaults to null. The interval defaults to zero
+for a single run. Set it to 5–86400 seconds for polling while visible. Each
+view has one active request or subscription. Another call replaces it.
+`mobile.stopScript()` stops polling and discards pending results. A command
+already running on the computer may still finish.
+
+```js
+import { mobile } from "jeg";
+import { div } from "gpui-kit";
+
+export default class Status {
+  constructor() {
+    this.status = "Checking…";
+    mobile.runScript("status.sh", { brief: true }, 30);
+  }
+  onScript(result) {
+    this.status = result.ok ? result.stdout.trim() : result.error || result.stderr;
+  }
+  render() { return div().p(16).child(this.status); }
+}
+```
+
+The host runs the approved bytes through Bash or isolated Python 3 in the
+screen directory with a minimal PATH and UTF-8 locale. Read one JSON value
+from standard input. Input is limited to 8 KiB, runtime to eight seconds,
+and stdout and stderr to 64 KiB each. `onScript` triggers a redraw. Process
+results include `script`, `ok`, `code`, `stdout` and `stderr`. Permission,
+connection and execution errors include `script`, `ok: false` and `error`.
+
+### Edmonton transit
+
+Copy [View.js](examples/edmonton/View.js) and [feed.py](examples/edmonton/feed.py)
+to `~/.config/jeg/mods/mobile/edmonton/` and approve them as described above.
+The map polls [ETS vehicle positions](https://gtfs.edmonton.ca/TMGTFSRealTimeWebService/Vehicle/VehiclePositions.pb)
+every 30 seconds while visible. It hides positions older than three minutes.
+Tap a gold marker to see the fleet number, heading, reported stop ID and
+age of the fix. In a cluster the map picks one bus. Tap an empty area to
+centre and zoom, or use **+** and **−**. Select a route number to fit its
+line, **City view** to zoom out, or **Overview** to see all buses.
+**All routes** includes routes with no current GPS reports. When more than
+350 buses report at once, the overview keeps roads and vehicle positions
+visible and draws route lines only after you choose a route.
+
+The map includes simplified arterial roads from the [City of Edmonton Road Network](https://data.edmonton.ca/Transportation-Infrastructure/Road-Network/9j8t-zm52)
+and schematic landmarks. Each line uses the most frequent scheduled shape,
+so variants and detours may differ. The reported stop is not an arrival prediction.
+
+To update the map, download the [City of Edmonton GTFS archive](https://gtfs.edmonton.ca/TMGTFSRealTimeWebService/GTFS/gtfs.zip),
+edit `map.js` as needed and regenerate `View.js` from the repository root.
+
+```sh
+python3 mobile/examples/edmonton/roads.py /tmp/edmonton-roads.json
+python3 -B mobile/examples/edmonton/build.py /path/to/gtfs.zip /tmp/edmonton-roads.json
+```
+
+Review the output and refresh the installed approval. To exercise the live
+feed through an isolated paired listener and the QuickJS renderer, run
+the following commands from the repository root while buses are operating.
+
+```sh
+export JEG_TEST_EDMONTON="$(mktemp -d)/response.json"
+bash mobile/tests/direct.sh
+(cd mobile && cargo test --locked --lib edmonton)
+```
 
 ## Open the command palette
 
@@ -399,12 +499,17 @@ you can still use the current folder, configured shortcuts, home and root.
 ## Browse and edit host files
 
 Open **⋮ → Browse files** to start in the Linux shell’s current directory. Use
-**↑** to leave it, type an absolute directory and tap **Go**, or use
+**Parent** to leave it, tap **Go to** to enter an absolute directory, or use
 **Places** to jump to a project, the home directory or `/`. Repeat
 `--project DIR` on the listener to add shortcuts. You can browse other
 directories with the Linux account’s permissions, including hidden files and
 directories. The direct file browser omits the daemon’s private state.
-**+ Terminal** starts a shell in the displayed directory.
+The terminal icon starts a shell in the displayed directory.
+
+Without a terminal folder, Files opens the first configured location. The ring
+shows the current directory’s item count by file type. Tap a category to filter
+the list and **All** to restore it. Categories use filename extensions and
+include only immediate children of the displayed directory.
 
 Direct connections can open and save existing UTF-8 text files up to 512 KiB.
 Saves require a writable, owner-held regular file with a single hard link

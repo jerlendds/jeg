@@ -16,6 +16,8 @@ Jeg is a patch-based distribution of Zed. This repository owns the upstream pin,
 
 ## Validation
 
+- Always build the Android app with `./mobile/apk.sh` and update `mobile/target/jeg.apk`. Do not create alternate `jeg-*.apk` builds.
+
 - For shell changes, run `bash -n` on the modified scripts and `git diff --check`.
 - For pin, overlay, or patch changes, run `./dev/build.sh --strict` to verify a fresh replay and compile the editor. Strict mode must stop on a failed patch without leaving rejected hunks. For a replay without compilation, run `./get-repo.sh` then `./prepare-zed.sh`.
 - `JEG_PLATFORM=linux`, `macos`, or `windows` selects a patch stack for inspection; it does not cross-compile. Report patch replay, native builds, and runtime tests separately.

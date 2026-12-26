@@ -220,7 +220,7 @@ final class Jegd extends Remote {
         }
     }
 
-    JSONArray sessions() throws Exception { return call("List").getJSONArray("List"); }
+    JSONArray sessionList() throws Exception { return call("List").getJSONArray("List"); }
 
     @Override Places places() throws Exception {
         return new Places(Collections.emptyList(),Arrays.asList(homeDirectory(),"/"));

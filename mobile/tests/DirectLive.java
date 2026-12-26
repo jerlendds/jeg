@@ -121,6 +121,9 @@ public class DirectLive {
             assert continued.await(4,TimeUnit.SECONDS) : failure.get();
             client.send(address,"exit\r");
             assert ended.await(4,TimeUnit.SECONDS) : failure.get();
+            var live=client.sessions();
+            for(int i=0;i<live.length();i++)
+                assert !address.equals(live.getJSONObject(i).getString("address")) : live;
         }
         assert failure.get()==null : failure.get();
     }
@@ -154,7 +157,8 @@ public class DirectLive {
         assert start.getBoolean("proxy");
         var transcript=new AgentTranscript(project.toString());
         assert d.agent("events","thread",id,"epoch","stale","after",0).getBoolean("reset");
-        d.agent("send","thread",id,"text","Hello from Jeg");
+        String png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        d.agent("send","thread",id,"text","Hello from Jeg","image",png);
         boolean complete=false,streamed=false;
         for(int n=0;n<100 && !complete;n++) {
             var batch=d.agent("events","thread",id,"epoch",epoch,"after",cursor);
@@ -227,11 +231,49 @@ public class DirectLive {
                 assert mods.sources.get(entry).equals("preview");
                 d.save(entry,d.open(entry).revision,"phone edit");
                 assert d.mobileMods("").getJSONObject("screens").getString("tasks").equals("phone edit");
+                Path permissions=screens.getParent().getParent().resolve("mobile-mod-permissions.json");
+                Path python=Files.writeString(main.resolveSibling("echo.py"),"import sys; print(sys.stdin.read().strip())");
+                Path bash=Files.writeString(main.resolveSibling("check.sh"),"echo ready; echo detail >&2; exit 7");
+                expect("operation",()->d.runScript("tasks","phone edit","echo.py","null"));
+                var approved=new org.json.JSONObject().put("tasks",new org.json.JSONObject()
+                    .put("view",Direct.contentHash("phone edit")).put("scripts",new org.json.JSONObject()
+                        .put("echo.py",Direct.contentHash(Files.readString(python)))
+                        .put("check.sh",Direct.contentHash(Files.readString(bash)))));
+                Files.writeString(permissions,approved.toString());
+                assert d.runScript("tasks","phone edit","echo.py","[42]").getString("stdout").trim().equals("[42]");
+                var check=d.runScript("tasks","phone edit","check.sh","null");
+                assert check.getInt("code")==7 && !check.getBoolean("ok");
+                assert check.getString("stderr").trim().equals("detail");
+                expect("operation",()->d.runScript("tasks","different","echo.py","null"));
+                expect("operation",()->d.runScript("tasks","phone edit","../echo.py","null"));
+                Files.writeString(python,"print(42)");
+                expect("operation",()->d.runScript("tasks","phone edit","echo.py","null"));
+                Files.delete(permissions);
+                expect("operation",()->d.runScript("tasks","phone edit","check.sh","null"));
+                System.out.println("Bash, Python, JSON input, approval binding and revocation passed");
                 Files.delete(view);
                 assert new ModProject(d.mobileMods("")).names.containsKey(main.toString());
                 Files.delete(main);
                 assert d.mobileMods(screenRevision).getJSONObject("screens").length()==0;
                 System.out.println("Mobile screen sync passed");
+                String ets=System.getenv("JEG_TEST_EDMONTON");
+                if(ets!=null) {
+                    Path example=Path.of("examples","edmonton");
+                    Path dir=Files.createDirectory(screens.resolve("edmonton"));
+                    Files.copy(example.resolve("View.js"),dir.resolve("View.js"));
+                    Files.copy(example.resolve("feed.py"),dir.resolve("feed.py"));
+                    String source=d.mobileMods("").getJSONObject("screens").getString("edmonton");
+                    var grantEntry=new org.json.JSONObject().put("view",Direct.contentHash(source))
+                        .put("scripts",new org.json.JSONObject().put("feed.py",
+                            Direct.contentHash(Files.readString(dir.resolve("feed.py")))));
+                    Files.writeString(permissions,new org.json.JSONObject().put("edmonton",grantEntry).toString());
+                    var response=d.runScript("edmonton",source,"feed.py","null");
+                    assert response.getBoolean("ok") : response;
+                    var data=new org.json.JSONObject(response.getString("stdout"));
+                    assert data.getLong("time")>0;
+                    Files.writeString(Path.of(ets),response.put("script","feed.py").toString(),StandardOpenOption.CREATE_NEW);
+                    System.out.println("Live ETS positions over paired TLS: "+data.getJSONArray("buses").length());
+                }
                 String version=d.open(path).revision;
                 expect("operation",()->d.language(path,"stale",0,"hover"));
                 expect("operation",()->d.language(path,version,99999,"complete"));

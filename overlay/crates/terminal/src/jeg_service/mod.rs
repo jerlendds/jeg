@@ -54,15 +54,23 @@ pub(crate) fn connect(
         relay.metadata()?.permissions().mode() & 0o111 != 0,
         "ja is not executable"
     );
-    let frame = linux::shell(
-        restore,
-        Run {
-            argv,
-            cwd: cwd.unwrap_or(std::env::current_dir()?),
-            env,
-            ..Default::default()
-        },
-    )?;
+    // Attaching a mobile-visible shell must not change its persistence policy.
+    let frame = if let Some(address) = restore {
+        linux::ready()?;
+        let frame = Client.call(Request::Attach(address))?.frame()?;
+        anyhow::ensure!(frame.info.status.live(), "terminal is closed");
+        frame
+    } else {
+        linux::shell(
+            None,
+            Run {
+                argv,
+                cwd: cwd.unwrap_or(std::env::current_dir()?),
+                env,
+                ..Default::default()
+            },
+        )?
+    };
     let program = frame
         .info
         .labels

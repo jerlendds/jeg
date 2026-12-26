@@ -19,6 +19,7 @@ public final class LocalPty implements Closeable {
     private final OutputStream output;
     private final ExecutorService writer = Executors.newSingleThreadExecutor();
     private volatile boolean closed;
+    public final int shellPid;
 
     public LocalPty(File home, File tmp, int columns, int rows, int width, int height,
                     Listener listener) throws IOException {
@@ -33,6 +34,7 @@ public final class LocalPty implements Closeable {
         int fd = JNI.createSubprocess("/system/bin/sh", home.toString(), new String[]{"sh", "-i"},
                 env, pid, rows, columns, width, height);
         if (fd < 0 || pid[0] < 1) throw new IOException("Android could not open a local PTY");
+        shellPid=pid[0];
         master = ParcelFileDescriptor.adoptFd(fd);
         output = new ParcelFileDescriptor.AutoCloseOutputStream(master);
         ParcelFileDescriptor input;

@@ -35,7 +35,9 @@ final class AgentTranscript {
                 JSONArray content=item.getJSONArray("content");
                 for(int i=0;i<content.length();i++) {
                     JSONObject part=content.getJSONObject(i);
-                    text.append(part.optString("text","["+part.optString("type")+"]"));
+                    String kind=part.optString("type");
+                    if(kind.equals("image") || kind.equals("localImage")) text.append("[Image]\n");
+                    else text.append(part.optString("text","["+kind+"]"));
                 }
                 put(id,"You",text.toString(),null);
             }

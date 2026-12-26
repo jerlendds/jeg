@@ -467,22 +467,32 @@ final class SourceEditor {
         if(code!=null) code.requestFocus();
     }
 
+    void showLine(int line) {
+        Code editor=code;
+        editor.post(()->{
+            if(code==editor) selectLine(line);
+        });
+    }
+
+    private void selectLine(int number) {
+        int line=number-1;
+        if(line<0 || line>=code.getLineCount()) { host.toast("No such line"); return; }
+        Layout layout=code.getLayout();
+        code.requestFocus();
+        code.setSelection(layout.getLineStart(line),layout.getLineEnd(line));
+        code.bringPointIntoView(layout.getLineStart(line));
+    }
+
     private void find() {
         if(code==null || search.length()==0) { showSearch(); return; }
-        String query = search.getText().toString(), source = code.getText().toString();
-        int start, end;
-        if (query.matches(":[0-9]{1,7}")) {
-            int line = Integer.parseInt(query.substring(1))-1;
-            if (line < 0 || line >= code.getLineCount()) { host.toast("No such line"); return; }
-            start = code.getLayout().getLineStart(line);
-            end = code.getLayout().getLineEnd(line);
-        } else {
-            start = source.indexOf(query, Math.max(0,code.getSelectionEnd()));
-            if (start == -1) start = source.indexOf(query);
-            if (start == -1) { host.toast("No match"); return; }
-            end = start + query.length();
+        String query=search.getText().toString();
+        if(query.matches(":[0-9]{1,7}")) {
+            selectLine(Integer.parseInt(query.substring(1)));
+            return;
         }
-        code.requestFocus(); code.setSelection(start,end); code.bringPointIntoView(start);
+        int start=code.getText().toString().indexOf(query,Math.max(0,code.getSelectionEnd()));
+        if(start==-1) { host.toast("No match"); return; }
+        code.requestFocus(); code.setSelection(start,start+query.length()); code.bringPointIntoView(start);
     }
 
     private boolean querying;

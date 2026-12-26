@@ -42,15 +42,36 @@ pub extern "system" fn Java_dev_jeg_mobile_PreviewActivity_themeChanged<'local>(
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
-static RELOAD: LazyLock<(async_channel::Sender<()>, async_channel::Receiver<()>)> =
-    LazyLock::new(|| async_channel::bounded(1));
+enum PreviewEvent {
+    Reload,
+    Script(String),
+}
+
+static EVENTS: LazyLock<(
+    async_channel::Sender<PreviewEvent>,
+    async_channel::Receiver<PreviewEvent>,
+)> = LazyLock::new(|| async_channel::bounded(4));
+
+#[no_mangle]
+pub extern "system" fn Java_dev_jeg_mobile_PreviewActivity_scriptResult<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    encoded: JString<'local>,
+) {
+    env.with_env(|env| -> Result<(), Error> {
+        let data = encoded.try_to_string(env)?;
+        let _ = EVENTS.0.try_send(PreviewEvent::Script(data));
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
 
 #[no_mangle]
 pub extern "system" fn Java_dev_jeg_mobile_PreviewActivity_reloadView(
     _env: EnvUnowned<'_>,
     _class: JClass<'_>,
 ) {
-    let _ = RELOAD.0.try_send(());
+    let _ = EVENTS.0.try_send(PreviewEvent::Reload);
 }
 
 enum Dialog {
@@ -116,10 +137,18 @@ fn android_main(app: android_activity::AndroidApp) {
                     });
                 cx.intercept_keystrokes(shortcut).detach();
                 cx.spawn(async move |this, cx| {
-                    while RELOAD.1.recv().await.is_ok() {
+                    while let Ok(event) = EVENTS.1.recv().await {
                         if this
                             .update(cx, |this: &mut Preview, cx| {
-                                this.reload(cx);
+                                match event {
+                                    PreviewEvent::Reload => this.reload(cx),
+                                    PreviewEvent::Script(data) => {
+                                        if let Some(view) = &mut this.view {
+                                            this.generation += 1;
+                                            this.error = view.script_result(data).err();
+                                        }
+                                    }
+                                }
                                 cx.notify();
                             })
                             .is_err()
@@ -404,6 +433,21 @@ pub(crate) fn propose_message(thread: &str, text: &str) -> Result<(), String> {
         env.call_method(
             &activity,
             ::jni::jni_str!("proposeMessage"),
+            ::jni::jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"),
+            &[::jni::objects::JValue::Object(&id), ::jni::objects::JValue::Object(&body)],
+        ).map_err(|e| { env.exception_clear(); e.to_string() })?;
+        Ok(())
+    })
+}
+
+pub(crate) fn run_script(name: &str, options: &str) -> Result<(), String> {
+    jni::with_env(|env| {
+        let activity = jni::activity(env)?;
+        let id = env.new_string(name).map_err(|e| e.to_string())?;
+        let body = env.new_string(options).map_err(|e| e.to_string())?;
+        env.call_method(
+            &activity,
+            ::jni::jni_str!("runScript"),
             ::jni::jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"),
             &[::jni::objects::JValue::Object(&id), ::jni::objects::JValue::Object(&body)],
         ).map_err(|e| { env.exception_clear(); e.to_string() })?;
